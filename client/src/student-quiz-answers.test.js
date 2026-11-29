@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   buildQuizSubmissionAnswers,
-  canNavigateToQuestion,
   getQuestionKey,
+  getQuizQuestionStatus,
   isQuizAnswerSaved,
   updateQuizAnswerMap,
   validateQuizQuestions,
@@ -48,7 +48,7 @@ test('quiz submission reports a genuinely missing answer by question number', ()
 
   assert.deepEqual(
     buildQuizSubmissionAnswers(questions, { [getQuestionKey(questions[1])]: [1] }),
-    { error: 'Please answer Question 1 before submitting.' },
+    { error: 'Save answers for Question 1 before submitting the quiz.' },
   )
 })
 
@@ -80,36 +80,32 @@ test('keeps five answers independent after navigating forward and backward', () 
   assert.deepEqual(validateQuizQuestions(questions), {})
 })
 
-test('blocks forward navigation until every preceding answer is saved', () => {
+test('reports all question numbers that do not have a saved current answer', () => {
   const questions = Array.from({ length: 3 }, (_, index) => ({
     _id: `abcdef0123456789abcdef0${index}`,
     type: 'multiple-choice',
     options: ['A', 'B'],
   }))
-  let selectedAnswers = {}
-  let savedAnswers = {}
-
-  assert.equal(canNavigateToQuestion(questions, selectedAnswers, savedAnswers, 0, 1), false)
-  assert.equal(canNavigateToQuestion(questions, selectedAnswers, savedAnswers, 1, 0), true)
-
-  selectedAnswers = updateQuizAnswerMap(selectedAnswers, questions[0], 0)
-  savedAnswers = { [getQuestionKey(questions[0])]: selectedAnswers[getQuestionKey(questions[0])] }
-  assert.equal(canNavigateToQuestion(questions, selectedAnswers, savedAnswers, 0, 1), true)
-  assert.equal(canNavigateToQuestion(questions, selectedAnswers, savedAnswers, 0, 2), false)
-
-  selectedAnswers = updateQuizAnswerMap(selectedAnswers, questions[1], 1)
-  savedAnswers = {
-    ...savedAnswers,
-    [getQuestionKey(questions[1])]: selectedAnswers[getQuestionKey(questions[1])],
+  const savedAnswers = {
+    [getQuestionKey(questions[0])]: [0],
+    [getQuestionKey(questions[2])]: [1],
   }
-  assert.equal(canNavigateToQuestion(questions, selectedAnswers, savedAnswers, 1, 2), true)
+  const selectedAnswers = {
+    ...savedAnswers,
+    [getQuestionKey(questions[2])]: [0],
+  }
+
+  assert.deepEqual(
+    buildQuizSubmissionAnswers(questions, savedAnswers, selectedAnswers),
+    { error: 'Save answers for Questions 2, 3 before submitting the quiz.' },
+  )
 })
 
 test('rejects a missing saved question ID before submitting answers', () => {
   assert.match(validateQuizQuestions([{ _id: 'local-question' }]).error, /valid saved question ID/)
 })
 
-test('switches from Save Answer to Next only after the current selection is confirmed saved', () => {
+test('tracks saved, opened, and unopened question states from confirmed answers', () => {
   const question = {
     _id: 'abcdef0123456789abcdef01',
     type: 'multiple-select',
@@ -117,12 +113,18 @@ test('switches from Save Answer to Next only after the current selection is conf
   }
   const selectedAnswers = { [getQuestionKey(question)]: [0, 2] }
 
-  assert.equal(isQuizAnswerSaved(question, selectedAnswers, {}), false)
-  assert.equal(isQuizAnswerSaved(question, selectedAnswers, { [getQuestionKey(question)]: [0, 2] }), true)
-  assert.equal(isQuizAnswerSaved(question, selectedAnswers, { [getQuestionKey(question)]: [1] }), false)
+  assert.equal(getQuizQuestionStatus(question, 0, new Set([0]), selectedAnswers, {}), 'opened')
+  assert.equal(
+    getQuizQuestionStatus(question, 0, new Set(), selectedAnswers, { [getQuestionKey(question)]: [0, 2] }),
+    'saved',
+  )
+  assert.equal(getQuizQuestionStatus(question, 1, new Set(), selectedAnswers, {}), 'unopened')
 
   const changedAnswers = updateQuizAnswerMap(selectedAnswers, question, 1)
-  assert.equal(isQuizAnswerSaved(question, changedAnswers, { [getQuestionKey(question)]: [0, 2] }), false)
+  assert.equal(
+    getQuizQuestionStatus(question, 0, new Set([0]), changedAnswers, { [getQuestionKey(question)]: [0, 2] }),
+    'opened',
+  )
   assert.equal(
     isQuizAnswerSaved(question, changedAnswers, { [getQuestionKey(question)]: changedAnswers[getQuestionKey(question)] }),
     true,

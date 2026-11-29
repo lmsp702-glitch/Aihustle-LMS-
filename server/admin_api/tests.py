@@ -87,6 +87,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
             "type": "video-lesson",
             "videoUrl": "https://res.cloudinary.com/test/video/upload/lesson.mp4",
             "videoPublicId": "aihustle-lms/course_video/lesson",
+            "transcriptStartOffsetSeconds": 1.25,
         }
         find_course.return_value = {
             "_id": course_id,
@@ -116,6 +117,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(first_response.status_code, 200)
         self.assertEqual(updated_response.status_code, 200)
         self.assertEqual(updated_response.json()["transcriptSource"], "manual")
+        self.assertEqual(updated_response.json()["transcriptStartOffsetSeconds"], 1.25)
         self.assertEqual(
             updated_response.json()["transcriptCues"],
             [
@@ -133,6 +135,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(saved["modules.0.contentItems.0.transcriptFormat"], "srt")
         self.assertEqual(saved["modules.0.contentItems.0.transcriptBytes"], len(updated_text.encode("utf-8")))
         self.assertEqual(saved["modules.0.contentItems.0.transcriptCues"], updated_response.json()["transcriptCues"])
+        self.assertEqual(saved["modules.0.contentItems.0.transcriptStartOffsetSeconds"], 1.25)
         self.assertEqual(saved["modules.0.contentItems.0.transcriptPublicId"], "")
         collection.return_value.insert_one.assert_not_called()
 
@@ -150,6 +153,18 @@ class AdminCloudinaryApiTests(SimpleTestCase):
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("transcript", response.json()["message"].lower())
+
+        invalid_offset = self._authenticated_request(
+            "put",
+            path,
+            {
+                "lesson": {**lesson, "transcriptStartOffsetSeconds": 43201},
+                "transcript": "1\n00:00:00,000 --> 00:00:01,000\nOpening line.",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_offset.status_code, 400)
+        self.assertIn("offset", invalid_offset.json()["message"].lower())
 
     @patch("admin_api.media_views._find_course")
     @patch("admin_api.media_views.collection")
@@ -269,6 +284,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
             "type": "video-lesson",
             "videoUrl": "https://res.cloudinary.com/test/video/upload/lesson.mp4",
             "videoPublicId": "aihustle-lms/course_video/lesson",
+            "transcriptStartOffsetSeconds": 3.5,
         }
         find_course.return_value = {
             "_id": course_id,
@@ -305,9 +321,11 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(response.json()["transcriptSource"], "srt")
         self.assertEqual(response.json()["transcriptText"], "")
         self.assertEqual(response.json()["transcriptCues"][0]["text"], "A transcript cue.")
+        self.assertEqual(response.json()["transcriptStartOffsetSeconds"], 3.5)
         upload.assert_called_once()
         saved = collection.return_value.update_one.call_args.args[1]["$set"]
         self.assertEqual(saved["modules.0.contentItems.0.transcriptSource"], "srt")
+        self.assertEqual(saved["modules.0.contentItems.0.transcriptStartOffsetSeconds"], 3.5)
         self.assertEqual(saved["modules.0.contentItems.0.transcriptText"], "")
 
     @patch("admin_api.media_views.check_cloudinary_connection", return_value={"status": "ok"})

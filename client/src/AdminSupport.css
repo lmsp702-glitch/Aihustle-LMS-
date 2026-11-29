@@ -600,11 +600,10 @@
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 160ms ease, transform 160ms ease;
+  transition: background 160ms ease;
 }
 
 .admin-support.is-main-admin .admin-support__hero-switch:hover {
-  transform: translateY(-1px);
   background: #e8c553;
 }
 

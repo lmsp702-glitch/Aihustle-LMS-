@@ -88,14 +88,13 @@
   font-size: 13px;
   font-weight: 650;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background 0.2s ease, border-color 0.2s ease;
   box-shadow: 0 2px 6px rgba(238, 189, 23, 0.25);
 }
 
 .admin-profile-edit-btn:hover:not(:disabled) {
   background: #dfad0e;
   border-color: #dfad0e;
-  transform: translateY(-1px);
 }
 
 .admin-profile-edit-btn:disabled {
@@ -585,7 +584,7 @@
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .admin-profile-quick-link svg {
@@ -597,7 +596,6 @@
   background: #edf3ed;
   border-color: #bcd4c1;
   color: #1a2a1f;
-  transform: translateX(2px);
 }
 
 .admin-profile-sidebar-logout {

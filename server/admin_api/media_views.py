@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -510,6 +511,19 @@ def _parse_manual_transcript(source):
     return "text", normalized_source, [], len(encoded_source)
 
 
+def _transcript_start_offset_seconds(lesson):
+    value = lesson.get("transcriptStartOffsetSeconds", 0)
+    if isinstance(value, bool):
+        return None
+    try:
+        offset = float(value) if value != "" else 0
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(offset) or abs(offset) > _MAX_TRANSCRIPT_DURATION_MS / 1000:
+        return None
+    return round(offset, 3)
+
+
 @extend_schema(exclude=True)
 class AdminCloudinaryHealthView(APIView):
     permission_classes = [IsAuthenticated]
@@ -810,6 +824,12 @@ class AdminCourseTranscriptView(APIView):
             return Response({"message": "Lesson details are invalid."}, status=status.HTTP_400_BAD_REQUEST)
         if not isinstance(lesson, dict) or str(lesson.get("_id") or "") != str(lesson_id):
             return Response({"message": "Lesson details are invalid."}, status=status.HTTP_400_BAD_REQUEST)
+        transcript_start_offset_seconds = _transcript_start_offset_seconds(lesson)
+        if transcript_start_offset_seconds is None:
+            return Response(
+                {"message": "Transcript video start offset must be between -43200 and 43200 seconds."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             cues = _parse_transcript(uploaded_file)
             metadata = upload_media(
@@ -836,6 +856,7 @@ class AdminCourseTranscriptView(APIView):
         )
         saved_lesson = {
             **lesson,
+            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
             "transcriptUrl": metadata["secureUrl"],
             "transcriptPublicId": metadata["publicId"],
             "transcriptFileName": metadata["originalName"],
@@ -893,6 +914,7 @@ class AdminCourseTranscriptView(APIView):
             "transcriptSource": "srt",
             "transcriptText": "",
             "transcriptCues": cues,
+            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
         })
 
     def put(self, request, course_id, module_id, lesson_id):
@@ -908,6 +930,12 @@ class AdminCourseTranscriptView(APIView):
             or not isinstance(transcript, str)
         ):
             return Response({"message": "Valid video lesson details and transcript text are required."}, status=status.HTTP_400_BAD_REQUEST)
+        transcript_start_offset_seconds = _transcript_start_offset_seconds(lesson)
+        if transcript_start_offset_seconds is None:
+            return Response(
+                {"message": "Transcript video start offset must be between -43200 and 43200 seconds."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             transcript_format, transcript_text, cues, transcript_bytes = _parse_manual_transcript(transcript)
         except MediaValidationError as exc:
@@ -947,6 +975,7 @@ class AdminCourseTranscriptView(APIView):
             "transcriptSource": "manual",
             "transcriptText": transcript_text,
             "transcriptCues": cues,
+            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
             "transcriptStored": True,
         }
         module_path = f"modules.{module_index}"
@@ -983,6 +1012,7 @@ class AdminCourseTranscriptView(APIView):
             "transcriptSource": "manual",
             "transcriptText": transcript_text,
             "transcriptCues": cues,
+            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
         })
 
     def delete(self, request, course_id, module_id, lesson_id):

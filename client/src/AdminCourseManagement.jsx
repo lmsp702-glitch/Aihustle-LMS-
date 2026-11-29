@@ -59,6 +59,12 @@ function formatManualTranscriptEditorValue(lesson) {
   return formatTranscriptCuesAsSrt(lesson.transcriptCues)
 }
 
+function normalizeTranscriptStartOffsetSeconds(value) {
+  const offset = Number(value)
+  if (!Number.isFinite(offset)) return 0
+  return Math.round(Math.max(-43200, Math.min(43200, offset)) * 1000) / 1000
+}
+
 function normalizeLessons(lessons) {
   if (Array.isArray(lessons)) return lessons
   if (!lessons) return []
@@ -260,6 +266,7 @@ function emptyContentItem(type) {
     transcriptSource: '',
     transcriptText: '',
     transcriptCues: [],
+    transcriptStartOffsetSeconds: 0,
     requiredForCertificate: true,
     resources: [],
     ...(type === 'video-lesson' ? { attentionCheck: emptyAttentionCheck() } : {}),
@@ -270,7 +277,7 @@ function emptyContentItem(type) {
 }
 
 function emptyLesson() {
-  return { _id: newMongoId(), title: '', description: '', content: '', videoUrl: '', videoPublicId: '', durationSeconds: 0, transcriptCues: [], resources: [], attentionCheck: emptyAttentionCheck() }
+  return { _id: newMongoId(), title: '', description: '', content: '', videoUrl: '', videoPublicId: '', durationSeconds: 0, transcriptCues: [], transcriptStartOffsetSeconds: 0, resources: [], attentionCheck: emptyAttentionCheck() }
 }
 
 function emptyQuestion() {
@@ -340,6 +347,7 @@ function courseFromServer(course) {
         lessons: moduleLessons.map((lesson) => ({
           ...lesson,
           _localId: lesson._id || localKey(),
+          transcriptStartOffsetSeconds: normalizeTranscriptStartOffsetSeconds(lesson.transcriptStartOffsetSeconds),
           attentionCheck: attentionCheckDraft(lesson.attentionCheck),
           resources: normalizeArray(lesson.resources).map((resource) => ({ ...resource, _localId: resource._id || localKey() })),
         })),
@@ -363,6 +371,7 @@ function courseFromServer(course) {
           ...(item.type === 'video-lesson' ? {
             attentionCheck: attentionCheckDraft(item.attentionCheck),
             transcriptCues: [...(item.transcriptCues || [])],
+            transcriptStartOffsetSeconds: normalizeTranscriptStartOffsetSeconds(item.transcriptStartOffsetSeconds),
             videoStored: Boolean(item.videoUrl && item.videoPublicId),
             transcriptStored: Boolean((item.transcriptUrl && item.transcriptPublicId) || item.transcriptSource === 'manual'),
           } : {}),
@@ -456,6 +465,7 @@ function serializeCourse(course, status = course.status) {
         transcriptBytes: Number(lesson.transcriptBytes) || 0,
         transcriptSource: lesson.transcriptSource || '',
         transcriptText: lesson.transcriptText || '',
+        transcriptStartOffsetSeconds: normalizeTranscriptStartOffsetSeconds(lesson.transcriptStartOffsetSeconds),
         transcriptCues: (lesson.transcriptCues || []).map((cue) => ({
           startTimeMs: cue.startTimeMs,
           endTimeMs: cue.endTimeMs,
@@ -521,6 +531,7 @@ function serializeCourse(course, status = course.status) {
           transcriptBytes: Number(item.transcriptBytes) || 0,
           transcriptSource: item.transcriptSource || '',
           transcriptText: item.transcriptText || '',
+          transcriptStartOffsetSeconds: normalizeTranscriptStartOffsetSeconds(item.transcriptStartOffsetSeconds),
           transcriptCues: (item.transcriptCues || []).map((cue) => ({
             startTimeMs: cue.startTimeMs,
             endTimeMs: cue.endTimeMs,
@@ -2885,6 +2896,18 @@ export default function AdminCourseManagement({ onLogout }) {
                           Video: {contentDraft.videoStored ? 'Uploaded' : contentDraft.videoPublicId ? 'Pending course save' : 'Not uploaded'}
                           {contentDraft.videoFileName ? ` · ${contentDraft.videoFileName}` : ''}
                         </small>
+                        <label className="ac-field">
+                          <span>Transcript video start offset (seconds)</span>
+                          <input
+                            type="number"
+                            min="-43200"
+                            max="43200"
+                            step="0.001"
+                            value={contentDraft.transcriptStartOffsetSeconds ?? 0}
+                            onChange={(event) => updateDraft('transcriptStartOffsetSeconds', event.target.value)}
+                          />
+                          <small>Use this when SRT time 00:00 starts later or earlier in the video. Positive values delay the cues; negative values move them earlier.</small>
+                        </label>
                         <label className="ac-resource-add ac-content-upload">
                           <span aria-hidden="true">↑</span>
                           {isUploading === 'transcript'
@@ -2944,7 +2967,7 @@ export default function AdminCourseManagement({ onLogout }) {
                           <section className="ac-ai-quiz" aria-labelledby="ac-manual-transcript-title">
                             <h5 id="ac-manual-transcript-title">Manual transcript</h5>
                             <p className="ac-manual-quiz-help">
-                              Paste plain text, or use SRT timestamps to keep transcript playback synchronized.
+                              Use timestamped SRT cues for synchronized highlighting. Correct individual cue times here if they drift; use the offset above only when all cues share the same shift.
                             </p>
                             <label className="ac-field">
                               <span>Transcript text</span>
@@ -2956,7 +2979,7 @@ export default function AdminCourseManagement({ onLogout }) {
                                   setManualTranscriptError('')
                                   setManualTranscriptStatus('')
                                 }}
-                                placeholder="Type or paste the transcript here. SRT timestamps are optional."
+                                placeholder="Paste plain text or timestamped SRT. Use one cue per sentence with accurate start and end times."
                                 aria-label="Manual transcript text"
                                 disabled={Boolean(isUploading)}
                               />

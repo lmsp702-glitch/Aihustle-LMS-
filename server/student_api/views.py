@@ -2253,15 +2253,28 @@ class StudentQuizAttemptView(StudentAPIView):
                     )
                 persisted_answers[str(persisted_id)] = persisted
 
+        questions_needing_answers = [
+            str(index + 1)
+            for index, question in enumerate(questions)
+            if not persisted_answers.get(
+                str(_object_id(question.get("_id") or question.get("id")))
+            )
+        ]
+        if questions_needing_answers:
+            question_label = "Question" if len(questions_needing_answers) == 1 else "Questions"
+            return Response(
+                {
+                    "message": (
+                        f"Save answers for {question_label} "
+                        f"{', '.join(questions_needing_answers)} before submitting the quiz."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         if set(answers_by_id) != set(questions_by_id):
             return Response(
                 {"message": "The final submission must include each quiz question exactly once."},
                 status=status.HTTP_400_BAD_REQUEST,
-            )
-        if set(persisted_answers) != set(questions_by_id):
-            return Response(
-                {"message": "Save an answer for every question before submitting the quiz."},
-                status=status.HTTP_409_CONFLICT,
             )
         score_points = 0.0
         total_points = 0.0

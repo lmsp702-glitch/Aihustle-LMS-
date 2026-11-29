@@ -51,3 +51,16 @@ test('finds the active cue using playback time, including backward and forward s
   assert.equal(findActiveTranscriptCueIndex(cues, 1.25), 0)
   assert.equal(findActiveTranscriptCueIndex(cues, 3.5), -1)
 })
+
+test('maps transcript-relative timestamps to video time using a start offset', () => {
+  const cues = [
+    { startTimeMs: 1000, endTimeMs: 2000, text: 'First.' },
+    { startTimeMs: 2000, endTimeMs: 3500, text: 'Second.' },
+  ]
+
+  assert.equal(findActiveTranscriptCueIndex(cues, 11.5, 10), 0)
+  assert.equal(findActiveTranscriptCueIndex(cues, 12.5, 10), 1)
+  assert.equal(findActiveTranscriptCueIndex(cues, 11.25, 10), 0)
+  assert.equal(findActiveTranscriptCueIndex(cues, 0.5, -1), 0)
+  assert.equal(findActiveTranscriptCueIndex(cues, 9.9, 10), -1)
+})

@@ -525,11 +525,10 @@
   padding: 16px;
   display: flex;
   flex-direction: column;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
+  transition: box-shadow 0.15s ease;
 }
 
 .student-project-card:hover {
-  transform: translateY(-2px);
   box-shadow: 0 6px 18px rgba(38, 51, 47, 0.08);
 }
 

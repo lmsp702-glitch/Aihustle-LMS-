@@ -20,6 +20,7 @@ import StudentQuizExperience from './StudentQuizPanel.jsx'
 import { clearStudentNotificationCache } from './student-notifications-cache.js'
 import { STUDENT_LEARNING_PROGRESS_UPDATED_EVENT } from './student-notifications-events.js'
 import { filterCoursesByCategory, getCourseCategoryNames, normalizeCourseCategory } from './course-categories.js'
+import { getCourseActivityProgress } from './student-course-progress.js'
 import { findActiveTranscriptCueIndex, formatTranscriptTime } from './srt-transcript.js'
 import { createAttentionCheckSchedule } from './video-attention-checks.js'
 import StudentProfile from './StudentProfile.jsx'
@@ -1115,15 +1116,7 @@ async function fetchStudentCertificates(onLogout, signal) {
 }
 
 function getCourseQuizTitle(course, quizId) {
-  const quizzes = [
-    ...(course.quizzes || []),
-    ...(course.modules || []).flatMap((module) => [
-      ...(module.quiz ? [module.quiz] : []),
-      ...(module.contentItems || [])
-        .filter((item) => item.type === 'quiz')
-        .map((item) => item.quiz || item),
-    ]),
-  ]
+  const quizzes = getCourseQuizzes(course)
   return quizzes.find((quiz) => String(quiz._id || quiz.quiz?._id) === String(quizId))?.title || 'Quiz'
 }
 
@@ -1153,6 +1146,42 @@ function getCourseAssignments(course) {
     ...assignment,
     description: assignment.description || assignment.content || '',
   }))
+}
+
+function getCourseQuizzes(course) {
+  const quizzes = [
+    ...(course.quizzes || []).map((quiz) => quiz.quiz || quiz),
+    ...(course.modules || []).flatMap((module) => [
+      ...(module.quiz ? [module.quiz.quiz || module.quiz] : []),
+      ...(module.contentItems || [])
+        .filter((item) => item.type === 'quiz')
+        .map((item) => item.quiz || item),
+    ]),
+  ]
+  const seenIds = new Set()
+  return quizzes.filter((quiz) => {
+    const id = String(quiz._id || quiz.id || '')
+    if (!id || seenIds.has(id)) return Boolean(!id)
+    seenIds.add(id)
+    return true
+  })
+}
+
+function getCourseActivityDefinitions(course) {
+  return [
+    ...getCourseLessons(course).map(({ lesson, lessonKey }) => ({
+      type: 'video-lesson',
+      id: String(lesson._id || lessonKey),
+    })),
+    ...getCourseQuizzes(course).map((quiz, index) => ({
+      type: 'quiz',
+      id: String(quiz._id || quiz.id || `course-quiz-${index}`),
+    })),
+    ...getCourseAssignments(course).map((assignment, index) => ({
+      type: 'assignment',
+      id: String(assignment._id || assignment.id || `course-assignment-${index}`),
+    })),
+  ]
 }
 
 function getAssignmentAcademicResult(submission, assignment) {
@@ -2129,9 +2158,17 @@ function StudentResultsPage({ onLogout }) {
 
   const courseRows = courseResults.map((result) => {
     const lessonEntries = getCourseLessons(result.course)
-    const completedLessonIds = new Set((result.enrollment.completedLessonIds || []).map(String))
-    const completedLessons = lessonEntries.filter(({ lesson }) => completedLessonIds.has(String(lesson._id))).length
-    const activityProgress = getCourseProgress(result.enrollment)
+    const activityProgress = getCourseActivityProgress({
+      activities: getCourseActivityDefinitions(result.course),
+      enrollment: result.enrollment,
+      quizAttempts: result.quizAttempts,
+      assignmentSubmissions: result.assignmentSubmissions,
+    })
+    const completedLessons = lessonEntries.filter(({ lesson, lessonKey }) => (
+      (result.enrollment.completedLessonIds || []).some((id) => (
+        String(id) === String(lesson._id || lessonKey)
+      ))
+    )).length
     const progress = activityProgress.percentage
     const submittedQuizzes = result.quizAttempts.filter((attempt) => attempt.status === 'submitted')
     const scores = submittedQuizzes.map(getAttemptScore).filter((score) => score !== null)
@@ -2152,7 +2189,7 @@ function StudentResultsPage({ onLogout }) {
       status: progress >= 100 ? 'completed' : progress > 0 ? 'in-progress' : 'not-started',
       submittedQuizzes,
       averageScore,
-      lastAttempt,
+      lastAttempt: activityProgress.lastActivity || lastAttempt,
     }
   })
   const allQuizAttempts = courseRows.flatMap((course) => course.submittedQuizzes.map((attempt) => ({
@@ -2500,38 +2537,6 @@ function createEmptyAttentionSession(lessonId = '') {
     questionsDuringVideo: 0,
     minIntervalSeconds: 0,
     maxIntervalSeconds: 0,
-  }
-}
-
-function getCourseProgress(enrollment) {
-  const progress = enrollment.courseProgress
-  const activityGroups = ['videos', 'quizzes', 'assignments'].map((type) => ({
-    completed: Math.max(0, Math.floor(Number(progress?.[type]?.completed) || 0)),
-    total: Math.max(0, Math.floor(Number(progress?.[type]?.total) || 0)),
-  }))
-  const activityCompletedCount = activityGroups.reduce((total, group) => total + group.completed, 0)
-  const activityTotalCount = activityGroups.reduce((total, group) => total + group.total, 0)
-  const hasReportedTotalCount = Number.isSafeInteger(Number(progress?.totalActivities))
-    && Number(progress.totalActivities) >= 0
-  const hasReportedCompletedCount = Number.isSafeInteger(Number(progress?.completedActivities))
-    && Number(progress.completedActivities) >= 0
-  const totalCount = hasReportedTotalCount
-    ? Number(progress.totalActivities)
-    : activityTotalCount
-  const completedCount = Math.min(
-    totalCount,
-    hasReportedCompletedCount ? Number(progress.completedActivities) : activityCompletedCount,
-  )
-  const isComplete = totalCount > 0 && completedCount === totalCount
-  const percentage = isComplete
-    ? 100
-    : totalCount
-      ? Math.min(99, Math.floor((completedCount / totalCount) * 100))
-      : 0
-  return {
-    completedCount,
-    totalCount,
-    percentage,
   }
 }
 
@@ -3185,7 +3190,12 @@ function EnrollmentCourseCard({ enrollment }) {
   const course = enrollment.courseId
   const courseId = String(course._id)
   const counts = getCourseCounts(course)
-  const { completedCount, totalCount, percentage } = getCourseProgress(enrollment)
+  const { completedCount, totalCount, percentage } = getCourseActivityProgress({
+    activities: getCourseActivityDefinitions(course),
+    enrollment,
+    quizAttempts: enrollment.quizAttempts,
+    assignmentSubmissions: enrollment.assignmentSubmissions,
+  })
   const difficultyLabels = {
     beginner: 'Beginner',
     intermediate: 'Intermediate',
@@ -3438,7 +3448,12 @@ function StudentDashboardCourseTable({
         {availableEnrollments.map((enrollment) => {
           const course = enrollment.courseId
           const courseId = String(course._id)
-          const { completedCount, totalCount, percentage } = getCourseProgress(enrollment)
+          const { completedCount, totalCount, percentage, status } = getCourseActivityProgress({
+            activities: getCourseActivityDefinitions(course),
+            enrollment,
+            quizAttempts: enrollment.quizAttempts,
+            assignmentSubmissions: enrollment.assignmentSubmissions,
+          })
           const averageScore = averageScores[courseId]
           return (
             <div className="student-dashboard-course-table__row" role="row" key={enrollment._id}>
@@ -3458,7 +3473,12 @@ function StudentDashboardCourseTable({
                 <span className="student-dashboard-course-table__mobile-label">Progress</span>
                 <div className="student-dashboard-course-table__progress-copy">
                   <strong>{percentage}%</strong>
-                  <small>{completedCount} of {totalCount} activities</small>
+                  <small>
+                    {status === 'completed'
+                      ? 'Completed'
+                      : status === 'in-progress' ? 'In Progress' : 'Not Started'}
+                    {' · '}{completedCount} of {totalCount} activities
+                  </small>
                 </div>
                 <div
                   className="student-dashboard-course-table__progress-track"
@@ -4114,9 +4134,14 @@ function StudentCourseLearning({
   const transcriptText = typeof activeEntry?.lesson?.transcriptText === 'string'
     ? activeEntry.lesson.transcriptText
     : ''
+  const configuredTranscriptStartOffset = Number(activeEntry?.lesson?.transcriptStartOffsetSeconds)
+  const transcriptStartOffsetSeconds = Number.isFinite(configuredTranscriptStartOffset)
+    && Math.abs(configuredTranscriptStartOffset) <= 43200
+    ? configuredTranscriptStartOffset
+    : 0
   const activeTranscriptCueIndex = transcriptPlayback.lessonKey === activeVideoKey
     ? transcriptPlayback.cueIndex
-    : findActiveTranscriptCueIndex(transcriptCues, 0)
+    : findActiveTranscriptCueIndex(transcriptCues, 0, transcriptStartOffsetSeconds)
   const activeContentItem = allContentItems.find((item) => item._learningKey === activeContentItemId)
   const showCourseCertificate = course.generateCertificate !== false
   const hasCurrentCourseCertificate = String(courseCertificate?.courseId || '') === String(course._id || '')
@@ -4293,13 +4318,17 @@ function StudentCourseLearning({
   function seekToTranscriptCue(cue) {
     const video = videoPlayerRef.current
     if (!video || !Number.isFinite(cue.startTimeMs)) return
-    video.currentTime = cue.startTimeMs / 1000
+    video.currentTime = Math.max(0, cue.startTimeMs / 1000 + transcriptStartOffsetSeconds)
     updateTranscriptPlaybackTime(video)
   }
 
   function updateTranscriptPlaybackTime(video) {
     if (!Number.isFinite(video.currentTime)) return
-    const cueIndex = findActiveTranscriptCueIndex(transcriptCues, video.currentTime)
+    const cueIndex = findActiveTranscriptCueIndex(
+      transcriptCues,
+      video.currentTime,
+      transcriptStartOffsetSeconds,
+    )
     setTranscriptPlayback((current) => (
       current.lessonKey === activeVideoKey && current.cueIndex === cueIndex
         ? current
@@ -6056,7 +6085,7 @@ function StudentCourseLearning({
                   >Next →</button>
                 </div>}
               </div>}
-              {detailsTab === 'overview' && !isActiveAssignment && (activeContentItem?.description || (!activeContentItem && activeEntry?.lesson?.content)) && (
+              {detailsTab === 'overview' && !showVideoPlayer && !isActiveAssignment && (activeContentItem?.description || (!activeContentItem && activeEntry?.lesson?.content)) && (
                 <p className="student-course-learning__active-description">
                   {activeContentItem?.description || activeEntry?.lesson?.content}
                 </p>
@@ -6127,7 +6156,7 @@ function StudentCourseLearning({
                                 ref={(element) => { transcriptScriptCueRefs.current[index] = element }}
                                 className={`student-course-learning__transcript-script-cue${index === activeTranscriptCueIndex ? ' is-active' : ''}`}
                                 aria-current={index === activeTranscriptCueIndex ? 'true' : undefined}
-                                aria-label={`Jump to ${formatTranscriptTime(cue.startTimeMs)}: ${cue.text}`}
+                                aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}: ${cue.text}`}
                                 onClick={() => seekToTranscriptCue(cue)}
                               >
                                 {cue.text}
@@ -6150,11 +6179,11 @@ function StudentCourseLearning({
                             className={`student-course-learning__transcript-cue${index === activeTranscriptCueIndex ? ' is-active' : ''}`}
                             aria-current={index === activeTranscriptCueIndex ? 'true' : undefined}
                           >
-                            <time>{formatTranscriptTime(cue.startTimeMs)}</time>
+                            <time>{formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}</time>
                             <button
                               type="button"
                               className="student-course-learning__transcript-text"
-                              aria-label={`Jump to ${formatTranscriptTime(cue.startTimeMs)}: ${cue.text}`}
+                              aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}: ${cue.text}`}
                               onClick={() => seekToTranscriptCue(cue)}
                             >
                               {cue.text}

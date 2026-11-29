@@ -730,11 +730,6 @@
 .admin-profile-dropdown__profile-btn svg {
   flex-shrink: 0;
   color: #a47d10;
-  transition: transform 0.15s ease;
-}
-
-.admin-profile-dropdown__profile-btn:hover svg {
-  transform: scale(1.05);
 }
 
 /* Logout button - clean, subtle neutral background */

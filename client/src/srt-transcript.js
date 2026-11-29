@@ -96,8 +96,9 @@ export function formatTranscriptTime(milliseconds) {
     : `${formattedMinutes}:${formattedSeconds}`
 }
 
-export function findActiveTranscriptCueIndex(cues, currentTimeSeconds) {
-  const currentTimeMs = Math.floor(currentTimeSeconds * 1000)
+export function findActiveTranscriptCueIndex(cues, currentTimeSeconds, transcriptStartOffsetSeconds = 0) {
+  const offsetSeconds = Number.isFinite(transcriptStartOffsetSeconds) ? transcriptStartOffsetSeconds : 0
+  const currentTimeMs = Math.floor((currentTimeSeconds - offsetSeconds) * 1000)
   let low = 0
   let high = cues.length
   while (low < high) {

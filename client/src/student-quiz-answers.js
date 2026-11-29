@@ -52,32 +52,46 @@ export function isQuizAnswerSaved(question, selectedAnswers, savedAnswers) {
   return selected.length === saved.length && selected.every((optionIndex, index) => optionIndex === saved[index])
 }
 
-export function canNavigateToQuestion(questions, selectedAnswers, savedAnswers, currentIndex, targetIndex) {
-  if (targetIndex <= currentIndex) return true
-  return questions.slice(0, targetIndex).every((question) => (
-    (selectedAnswers[getQuestionKey(question)] || []).length > 0
+export function getQuizQuestionStatus(question, index, openedQuestionIndices, selectedAnswers, savedAnswers) {
+  const questionId = getQuestionKey(question)
+  if (
+    (savedAnswers[questionId] || []).length > 0
     && isQuizAnswerSaved(question, selectedAnswers, savedAnswers)
-  ))
+  ) {
+    return 'saved'
+  }
+  return openedQuestionIndices.has(index) ? 'opened' : 'unopened'
 }
 
-export function buildQuizSubmissionAnswers(questions, answerMap, { allowUnanswered = false } = {}) {
+export function buildQuizSubmissionAnswers(questions, savedAnswers, selectedAnswers = savedAnswers) {
   const validation = validateQuizQuestions(questions)
   if (validation.error) return validation
+
+  const questionsNeedingAnswers = questions.reduce((missing, question, index) => {
+    const questionId = getQuestionKey(question)
+    if (
+      !(savedAnswers[questionId] || []).length
+      || !isQuizAnswerSaved(question, selectedAnswers, savedAnswers)
+    ) {
+      missing.push(index + 1)
+    }
+    return missing
+  }, [])
+  if (questionsNeedingAnswers.length) {
+    return {
+      error: `Save answers for Question${questionsNeedingAnswers.length === 1 ? '' : 's'} ${questionsNeedingAnswers.join(', ')} before submitting the quiz.`,
+    }
+  }
 
   const answers = []
 
   for (const [index, question] of questions.entries()) {
     const questionId = getQuestionKey(question)
-    const selectedOptionIndices = answerMap[questionId]
-
-    if ((!Array.isArray(selectedOptionIndices) || selectedOptionIndices.length === 0) && !allowUnanswered) {
-      return { error: `Please answer Question ${index + 1} before submitting.` }
-    }
-
-    const selected = selectedOptionIndices || []
+    const selectedOptionIndices = savedAnswers[questionId]
+    const selected = selectedOptionIndices
     if (
       !Array.isArray(question.options)
-      || (selectedOptionIndices !== undefined && !Array.isArray(selectedOptionIndices))
+      || !Array.isArray(selectedOptionIndices)
       || selected.some((optionIndex) => (
         !Number.isInteger(optionIndex)
         || optionIndex < 0

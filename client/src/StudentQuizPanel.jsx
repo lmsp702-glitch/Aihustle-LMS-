@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import {
   buildQuizSubmissionAnswers,
-  canNavigateToQuestion,
   getQuestionKey,
+  getQuizQuestionStatus,
   isQuizAnswerSaved,
   updateQuizAnswerMap,
   validateQuizQuestions,
@@ -26,6 +26,14 @@ function formatCooldown(seconds) {
   const minutes = Math.floor((seconds % 3600) / 60)
   const remainder = seconds % 60
   return `${hours}h ${minutes}m ${remainder}s`
+}
+
+function isMissingQuizAnswerMessage(message) {
+  return typeof message === 'string'
+    && (
+      message.startsWith('Save answers for Question')
+      || message === 'Save an answer for every question before submitting the quiz.'
+    )
 }
 
 export default function StudentQuizPanel({
@@ -63,6 +71,7 @@ export default function StudentQuizPanel({
     ]),
   ))
   const [questionIndex, setQuestionIndex] = useState(0)
+  const [openedQuestionIndices, setOpenedQuestionIndices] = useState(() => new Set([0]))
   const [view, setView] = useState(savedActiveAttempt ? 'quiz' : latestSubmittedAttempt ? 'results' : 'intro')
   const [secondsRemaining, setSecondsRemaining] = useState(null)
   const [submitting, setSubmitting] = useState(false)
@@ -94,10 +103,9 @@ export default function StudentQuizPanel({
   const currentAnswerIsSaved = isQuizAnswerSaved(currentQuestion, answers, savedAnswers)
   const isFinalQuestion = questionIndex === questionCount - 1
   const hasSavedCurrentSelection = currentAnswerIsSaved && currentSelection.length > 0
-  const canSubmitCurrentQuestion = isFinalQuestion && hasSavedCurrentSelection
   const questionValidation = validateQuizQuestions(questions)
-  const answeredCount = questions.filter((question) => (
-    (savedAnswers[getQuestionKey(question)] || []).length > 0
+  const answeredCount = questions.filter((question, index) => (
+    getQuizQuestionStatus(question, index, openedQuestionIndices, answers, savedAnswers) === 'saved'
   )).length
   const isLocked = Boolean(quizStatus.lockedUntil && lockSecondsRemaining > 0)
   const hasAttemptsLeft = quizStatus.attemptsRemaining > 0 && !isLocked
@@ -176,6 +184,7 @@ export default function StudentQuizPanel({
       savedAnswersRef.current = savedAnswers
       setSavedAnswers(savedAnswers)
       setQuestionIndex(0)
+      setOpenedQuestionIndices(new Set([0]))
       setView('quiz')
       return
     }
@@ -247,10 +256,21 @@ export default function StudentQuizPanel({
         return false
       }
       if (!response.ok) throw new Error(result.message || 'Your answer could not be saved.')
-      if (!result.attempt?._id || result.attempt.status !== 'started') {
+      const confirmedAnswer = result.attempt?.answers?.find((answer) => (
+        getQuestionKey({ _id: answer.questionId }) === questionId
+      ))
+      const confirmedSelection = confirmedAnswer?.selectedOptionIndices
+      const expectedSelection = [...selectedOptionIndices].sort((a, b) => a - b)
+      if (
+        !result.attempt?._id
+        || result.attempt.status !== 'started'
+        || !Array.isArray(confirmedSelection)
+        || confirmedSelection.length !== expectedSelection.length
+        || !confirmedSelection.every((optionIndex, index) => optionIndex === expectedSelection[index])
+      ) {
         throw new Error('The server did not confirm that your answer was saved.')
       }
-      const saved = { ...savedAnswersRef.current, [questionId]: [...selectedOptionIndices] }
+      const saved = { ...savedAnswersRef.current, [questionId]: confirmedSelection }
       savedAnswersRef.current = saved
       setSavedAnswers(saved)
       setActiveAttempt(result.attempt)
@@ -341,9 +361,11 @@ export default function StudentQuizPanel({
       savedAnswersRef.current = savedAnswers
       timerSubmissionRequested.current = false
       setQuestionIndex(0)
+      setOpenedQuestionIndices(new Set([0]))
       setView('quiz')
       setError('')
       onAttemptAdded(result.attempt)
+      onLearningDataChanged()
     } catch (startError) {
       setError(startError instanceof Error ? startError.message : 'This quiz could not be started.')
     } finally {
@@ -351,14 +373,14 @@ export default function StudentQuizPanel({
     }
   }
 
-  async function submitQuiz({ allowUnanswered = false } = {}) {
+  async function submitQuiz() {
     if (!activeAttempt?._id || submitLock.current) return
     submitLock.current = true
     setSubmitting(true)
     setError('')
-    const submission = buildQuizSubmissionAnswers(questions, savedAnswersRef.current, { allowUnanswered })
+    const submission = buildQuizSubmissionAnswers(questions, savedAnswersRef.current, answersRef.current)
     if (submission.error) {
-      setError(submission.error)
+      if (!isMissingQuizAnswerMessage(submission.error)) setError(submission.error)
       submitLock.current = false
       setSubmitting(false)
       return
@@ -394,13 +416,19 @@ export default function StudentQuizPanel({
       onAttemptAdded(result.attempt, result.courseProgress)
       onLearningDataChanged()
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'Your quiz answers could not be submitted.')
+      const message = submitError instanceof Error ? submitError.message : 'Your quiz answers could not be submitted.'
+      if (!isMissingQuizAnswerMessage(message)) setError(message)
     } finally {
       submitLock.current = false
       setSubmitting(false)
     }
   }
-  submitRef.current = () => submitQuiz({ allowUnanswered: true })
+  submitRef.current = () => submitQuiz()
+
+  function openQuestion(index) {
+    setOpenedQuestionIndices((opened) => new Set([...opened, index]))
+    setQuestionIndex(index)
+  }
 
   useEffect(() => {
     if (view !== 'quiz' || !activeAttempt || timeLimitMinutes <= 0) {
@@ -491,20 +519,25 @@ export default function StudentQuizPanel({
           </div>
           <nav className="student-quiz-question-nav" aria-label="Quiz questions">
             {questions.map((question, index) => {
-              const isAnswered = (savedAnswers[getQuestionKey(question)] || []).length > 0
+              const questionStatus = getQuizQuestionStatus(
+                question,
+                index,
+                openedQuestionIndices,
+                answers,
+                savedAnswers,
+              )
+              const statusLabel = questionStatus === 'saved'
+                ? 'answered'
+                : questionStatus === 'opened' ? 'opened, unanswered' : 'not opened'
               return (
                 <button
                   key={question._id || index}
                   type="button"
-                  className={`${index === questionIndex ? 'is-current' : ''}${isAnswered ? ' is-answered' : ''}`}
-                  aria-label={`Question ${index + 1}, ${isAnswered ? 'answered' : 'unanswered'}`}
+                  className={`is-${questionStatus}${index === questionIndex ? ' is-current' : ''}`}
+                  aria-label={`Question ${index + 1}, ${statusLabel}`}
                   aria-current={index === questionIndex ? 'step' : undefined}
-                  disabled={
-                    Boolean(savingQuestionId)
-                    || Boolean(questionValidation.error)
-                    || !canNavigateToQuestion(questions, answers, savedAnswers, questionIndex, index)
-                  }
-                  onClick={() => setQuestionIndex(index)}
+                  disabled={submitting || Boolean(questionValidation.error)}
+                  onClick={() => openQuestion(index)}
                 >
                   {index + 1}
                 </button>
@@ -536,37 +569,46 @@ export default function StudentQuizPanel({
             })}
           </fieldset>
           <div className="student-quiz-running__actions">
-            <button type="button" className="student-button student-button--secondary" disabled={questionIndex === 0 || Boolean(savingQuestionId) || Boolean(questionValidation.error)} onClick={() => setQuestionIndex((index) => index - 1)}>
+            <button type="button" className="student-button student-button--secondary" disabled={submitting || questionIndex === 0 || Boolean(questionValidation.error)} onClick={() => openQuestion(questionIndex - 1)}>
               Previous
             </button>
-            {canSubmitCurrentQuestion ? (
-              <button type="button" className="student-button" onClick={() => void submitQuiz()} disabled={submitting || Boolean(savingQuestionId) || Boolean(questionValidation.error)}>
-                {submitting ? 'Submitting…' : 'Submit Quiz'}
-              </button>
-            ) : hasSavedCurrentSelection ? (
+            <div className="student-quiz-running__actions-group">
               <button
                 type="button"
-                className="student-button"
-                onClick={() => setQuestionIndex((index) => Math.min(index + 1, questionCount - 1))}
-                disabled={submitting || Boolean(savingQuestionId) || Boolean(questionValidation.error)}
-              >
-                Next
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="student-button"
+                className="student-button student-button--secondary"
                 onClick={() => void saveAnswer(currentQuestion, currentSelection)}
                 disabled={
                   submitting
                   || Boolean(savingQuestionId)
                   || Boolean(questionValidation.error)
                   || !currentSelection.length
+                  || hasSavedCurrentSelection
                 }
               >
-                {savingQuestionId === currentQuestionKey ? 'Saving…' : 'Save Answer'}
+                {savingQuestionId === currentQuestionKey
+                  ? 'Saving…'
+                  : hasSavedCurrentSelection ? 'Saved' : 'Save Answer'}
               </button>
-            )}
+              {isFinalQuestion ? (
+                <button
+                  type="button"
+                  className="student-button"
+                  onClick={() => void submitQuiz()}
+                  disabled={submitting || Boolean(savingQuestionId) || Boolean(questionValidation.error)}
+                >
+                  {submitting ? 'Submitting…' : 'Submit Quiz'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="student-button"
+                  onClick={() => openQuestion(questionIndex + 1)}
+                  disabled={submitting || Boolean(questionValidation.error)}
+                >
+                  Next
+                </button>
+              )}
+            </div>
           </div>
           <p className="student-quiz-running__hint">You can revisit any question and change your answers before submitting.</p>
         </div>

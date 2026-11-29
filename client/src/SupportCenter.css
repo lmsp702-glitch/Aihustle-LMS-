@@ -41,11 +41,10 @@
   gap: 14px;
   color: inherit;
   text-decoration: none;
-  transition: transform 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+  transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
 .support-option-card:hover {
-  transform: translateY(-3px);
   border-color: #bfb294;
   box-shadow: 0 9px 22px rgba(53, 65, 53, 0.09);
 }
@@ -102,11 +101,6 @@
 .support-option-card > svg {
   flex: 0 0 19px;
   color: var(--student-teal, #34796e);
-  transition: transform 180ms ease;
-}
-
-.support-option-card:hover > svg {
-  transform: translateX(3px);
 }
 
 .support-center-page:has(.support-page-panel) {
@@ -1005,12 +999,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .support-option-card,
-  .support-option-card > svg {
+  .support-option-card {
     transition: none;
-  }
-
-  .support-option-card:hover {
-    transform: none;
   }
 }

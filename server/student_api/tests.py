@@ -794,7 +794,24 @@ class StudentApiTests(SimpleTestCase):
         selections = [0, 1, 2, 3, 0]
         policy_id = f"{self.user_id}:{course_id}:{quiz_id}"
 
-        for question, selected_index in zip(questions, selections):
+        unsaved_submission = self._request(
+            "post",
+            f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{start.json()['attempt']['_id']}/submit",
+            {"answers": [
+                {"questionId": question["_id"], "selectedOptionIndices": [selected_index]}
+                for question, selected_index in zip(questions, selections)
+            ]},
+            format="json",
+        )
+        self.assertEqual(unsaved_submission.status_code, 409)
+        self.assertEqual(
+            unsaved_submission.json()["message"],
+            "Save answers for Questions 1, 2, 3, 4, 5 before submitting the quiz.",
+        )
+
+        for question_index in [4, 1, 3, 0, 2]:
+            question = questions[question_index]
+            selected_index = selections[question_index]
             saved = self._request(
                 "patch",
                 f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{start.json()['attempt']['_id']}/answers",
@@ -813,8 +830,20 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(len(saved_answers), 5)
         self.assertEqual(len({answer["questionId"] for answer in saved_answers}), 5)
         self.assertEqual(
-            [answer["selectedOptionIndices"] for answer in saved_answers],
-            [[0], [1], [2], [3], [0]],
+            {answer["questionId"]: answer["selectedOptionIndices"] for answer in saved_answers},
+            {question["_id"]: [selected] for question, selected in zip(questions, selections)},
+        )
+
+        resumed = self._request(
+            "post",
+            f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/start",
+            {"enrollmentId": str(enrollment["_id"])},
+            format="json",
+        )
+        self.assertEqual(resumed.status_code, 200)
+        self.assertEqual(
+            {answer["questionId"]: answer["selectedOptionIndices"] for answer in resumed.json()["attempt"]["answers"]},
+            {question["_id"]: [selected] for question, selected in zip(questions, selections)},
         )
 
         submission = self._request(

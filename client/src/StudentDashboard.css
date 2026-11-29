@@ -549,11 +549,6 @@
 .student-profile-dropdown__profile-btn svg {
   flex-shrink: 0;
   color: #a47d10;
-  transition: transform 0.15s ease;
-}
-
-.student-profile-dropdown__profile-btn:hover svg {
-  transform: scale(1.05);
 }
 
 /* Logout button - clean, subtle neutral background */
@@ -761,16 +756,12 @@
   color: #343c39;
   font-family: inherit;
   text-decoration: none;
-  transition: border-color 150ms ease, background 150ms ease, transform 150ms ease;
+  transition: border-color 150ms ease, background 150ms ease;
 }
 
 .student-category-link.is-selected {
   border-color: #c9d8d1;
   background: #e5eeea;
-}
-
-.student-category-link:active {
-  transform: translateY(0);
 }
 
 button.student-category {
@@ -779,7 +770,6 @@ button.student-category {
 }
 
 .student-category-link:hover {
-  transform: translateY(-1px);
   border-color: #c9d8d1;
   background: #e5eeea;
 }
@@ -3063,13 +3053,12 @@ button.student-category {
   min-height: 100%;
   position: relative;
   border: 1.25px solid #393b37;
-  transition: transform 275ms ease, box-shadow 275ms ease, border-color 275ms ease;
+  transition: box-shadow 275ms ease, border-color 275ms ease;
 }
 
 .student-profile-overview > .student-route-page:hover,
 .student-profile-sections > .student-route-page:hover {
   z-index: 1;
-  transform: translateY(-8px);
   border-color: #242622;
   box-shadow: 0 15px 28px rgba(38, 42, 37, 0.14), 0 5px 10px rgba(38, 42, 37, 0.08);
 }
@@ -3089,13 +3078,12 @@ button.student-category {
 .student-profile-stat-link {
   color: inherit;
   text-decoration: none;
-  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .student-profile-stat-link:hover {
   border-color: #b6cbbb !important;
   box-shadow: 0 6px 15px rgba(53, 65, 53, 0.1);
-  transform: translateY(-2px);
 }
 
 .student-achievements-list {
@@ -4208,11 +4196,10 @@ button.student-category {
   scroll-margin-top: 90px;
   color: inherit;
   text-decoration: none;
-  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .student-tool-card:hover {
-  transform: translateY(-1px);
   border-color: #c9d8d1;
   box-shadow: 0 8px 18px rgba(53, 65, 53, 0.08);
 }
@@ -4899,12 +4886,6 @@ button.student-category {
   .student-profile-sections > .student-route-page,
   .student-profile-stat-link {
     transition: none;
-  }
-
-  .student-profile-overview > .student-route-page:hover,
-  .student-profile-sections > .student-route-page:hover,
-  .student-profile-stat-link:hover {
-    transform: none;
   }
 }
 
@@ -6785,15 +6766,26 @@ button.student-category {
   cursor: pointer;
 }
 
-.student-quiz-question-nav button.is-answered {
-  border-color: #9dc7ae;
-  background: #edf5ef;
-}
-
-.student-quiz-question-nav button.is-current {
+.student-quiz-question-nav button.is-saved {
   border-color: #287452;
   background: #287452;
   color: #fff;
+}
+
+.student-quiz-question-nav button.is-opened {
+  border-color: #d99a3b;
+  background: #fff2dc;
+  color: #6d4a12;
+}
+
+.student-quiz-question-nav button.is-unopened {
+  border-color: #c9cbc9;
+  background: #e7e9e7;
+  color: #626a66;
+}
+
+.student-quiz-question-nav button.is-current {
+  box-shadow: 0 0 0 2px rgba(38, 51, 47, 0.28);
 }
 
 .student-quiz-running__status {
@@ -6848,6 +6840,14 @@ button.student-category {
   border: 1px solid var(--student-line);
   background: var(--student-paper);
   color: var(--student-ink);
+}
+
+.student-quiz-running__actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
 }
 
 .student-quiz-running__hint {
@@ -7304,15 +7304,25 @@ button.student-category {
 }
 
 :root[data-theme='dark'] .student-dashboard .student-quiz-question label.is-selected,
-:root[data-theme='dark'] .student-dashboard .student-quiz-question-nav button.is-answered {
+:root[data-theme='dark'] .student-dashboard .student-quiz-question-nav button.is-saved {
   border-color: #4a8062;
   background: #344a3c;
 }
 
+:root[data-theme='dark'] .student-dashboard .student-quiz-question-nav button.is-opened {
+  border-color: #9b7335;
+  background: #493a26;
+  color: #f0d99c;
+}
+
+:root[data-theme='dark'] .student-dashboard .student-quiz-question-nav button.is-unopened {
+  border-color: var(--theme-border);
+  background: #303633;
+  color: var(--theme-muted);
+}
+
 :root[data-theme='dark'] .student-dashboard .student-quiz-question-nav button.is-current {
-  border-color: #287452;
-  background: #287452;
-  color: #fff;
+  box-shadow: 0 0 0 2px rgba(205, 222, 209, 0.42);
 }
 
 :root[data-theme='dark'] .student-dashboard .student-quiz-results__status.is-passed {
@@ -9402,11 +9412,10 @@ button.student-category {
 button.student-results__summary-card {
   cursor: pointer;
   font: inherit;
-  transition: transform 140ms ease, box-shadow 140ms ease;
+  transition: box-shadow 140ms ease;
 }
 
 button.student-results__summary-card:hover {
-  transform: translateY(-2px);
   box-shadow: 0 8px 18px rgba(37, 51, 82, .09);
 }
 
@@ -10050,13 +10059,12 @@ button.student-results__summary-card:hover {
   border-radius: 14px;
   padding: 18px 20px;
   box-shadow: 0 2px 8px rgba(23, 30, 27, 0.04);
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
   position: relative;
   overflow: hidden;
 }
 
 .student-resource-card:hover {
-  transform: translateY(-2px);
   box-shadow: 0 8px 24px rgba(23, 30, 27, 0.09);
   border-color: rgba(75, 115, 92, 0.35);
 }
@@ -10079,11 +10087,6 @@ button.student-results__summary-card:hover {
   justify-content: center;
   gap: 3px;
   border: 1px solid;
-  transition: transform 0.2s ease;
-}
-
-.student-resource-card:hover .student-resource-card__icon-box {
-  transform: scale(1.05);
 }
 
 .student-resource-card__format-tag {
