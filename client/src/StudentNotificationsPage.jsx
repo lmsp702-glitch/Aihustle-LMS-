@@ -65,7 +65,6 @@ export default function StudentNotificationsPage({ onLogout }) {
   const [loading, setLoading] = useState(!cachedNotifications)
   const [error, setError] = useState('')
   const [markingAll, setMarkingAll] = useState(false)
-  const [busyIds, setBusyIds] = useState([])
 
   const loadNotifications = useCallback(async (signal) => {
     if (!getCachedStudentNotifications(studentUserId)) setLoading(true)
@@ -221,27 +220,6 @@ export default function StudentNotificationsPage({ onLogout }) {
     }
   }
 
-  async function deleteNotification(notification) {
-    if (!notification || busyIds.includes(notification.id)) return
-    setBusyIds((current) => [...current, notification.id])
-    setError('')
-    try {
-      await sendAction(`/notifications/${encodeURIComponent(notification.id)}`, 'DELETE')
-      setNotifications((current) => current.filter((entry) => entry.id !== notification.id))
-      if (!notification.isRead) setUnreadCount((current) => Math.max(0, current - 1))
-      updateStudentNotificationCache(studentUserId, (current) => ({
-        notifications: current.notifications.filter((entry) => entry.id !== notification.id),
-        unreadCount: notification.isRead
-          ? current.unreadCount
-          : Math.max(0, current.unreadCount - 1),
-      }))
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'This notification could not be deleted.')
-    } finally {
-      setBusyIds((current) => current.filter((id) => id !== notification.id))
-    }
-  }
-
   async function openNotification(notification) {
     await markAsRead(notification)
     navigate(getStudentLink(notification))
@@ -299,16 +277,6 @@ export default function StudentNotificationsPage({ onLogout }) {
                           </span>
                           <time dateTime={notification.createdAt}>{notificationDate(notification.createdAt)}</time>
                           {!notification.isRead && <span className="student-notifications__unread-dot" aria-label="Unread" />}
-                        </button>
-                        <button
-                          className="student-notifications__delete"
-                          type="button"
-                          aria-label="Delete notification"
-                          title="Delete notification"
-                          disabled={busyIds.includes(notification.id)}
-                          onClick={() => void deleteNotification(notification)}
-                        >
-                          <NotificationIcon name="delete" />
                         </button>
                       </li>
                     )

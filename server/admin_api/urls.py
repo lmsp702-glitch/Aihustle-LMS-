@@ -81,6 +81,11 @@ urlpatterns = [
         name="admin-generate-quiz-questions",
     ),
     path(
+        "courses/generate-quiz-questions/<uuid:job_id>",
+        AdminQuizQuestionGenerationView.as_view(),
+        name="admin-quiz-question-generation-status",
+    ),
+    path(
         "courses/<str:course_id>/status",
         AdminCourseStatusView.as_view(),
         name="admin-course-status",

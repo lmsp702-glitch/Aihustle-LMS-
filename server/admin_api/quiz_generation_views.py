@@ -1,17 +1,24 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import logging
 import random
 import time
+from uuid import uuid4
 
 from google import genai
 from google.genai import types
-from httpx import TimeoutException
+from httpx import NetworkError, TimeoutException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from rest_framework import serializers, status
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from authentication.permissions import IsMainAdmin
+from core.mongodb import collection
 from django.conf import settings
 
 
@@ -19,15 +26,24 @@ logger = logging.getLogger(__name__)
 
 QUESTION_TYPES = ("multiple-choice", "multiple-select", "true-false")
 DIFFICULTIES = ("beginner", "intermediate", "advanced", "all-levels")
-GEMINI_503_RETRIES = 2
-GEMINI_RETRY_INITIAL_DELAY_SECONDS = 1
-GEMINI_RETRY_MAX_DELAY_SECONDS = 8
+GEMINI_MAX_RETRIES = 1
+GEMINI_HTTP_TIMEOUT_MS = 60_000
+GEMINI_RETRY_INITIAL_DELAY_SECONDS = 0.5
+GEMINI_RETRY_MAX_DELAY_SECONDS = 3
+GENERATION_BATCH_SIZE = 10
+GENERATION_JOB_STALE_SECONDS = 300
+GENERATION_JOBS_COLLECTION = "quiz_generation_jobs"
+GENERATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2,
+    thread_name_prefix="gemini-quiz-generation",
+)
 
 
 class QuizQuestionGenerationRequestSerializer(serializers.Serializer):
     lessonContent = serializers.CharField(min_length=1, max_length=30000)
     questionCount = serializers.IntegerField(min_value=1, max_value=100)
     difficulty = serializers.ChoiceField(choices=DIFFICULTIES)
+    requestId = serializers.UUIDField(required=False)
     questionTypes = serializers.ListField(
         child=serializers.ChoiceField(choices=QUESTION_TYPES),
         min_length=1,
@@ -85,14 +101,21 @@ def _sleep_before_gemini_retry(attempt, model):
     )
     delay = random.uniform(0, delay_ceiling)
     logger.info(
-        "Gemini quiz generation for model %s received 503; retrying in %.2f seconds.",
+        "Gemini quiz generation for model %s failed transiently; retrying in %.2f seconds.",
         model,
         delay,
     )
     time.sleep(delay)
 
 
-def _generate_with_503_retries(client, model, prompt, config, max_retries):
+def _is_retryable_gemini_error(exc):
+    return (
+        isinstance(exc, (NetworkError, TimeoutException, TimeoutError))
+        or getattr(exc, "code", None) in {429, 500, 502, 503, 504}
+    )
+
+
+def _generate_with_retries(client, model, prompt, config, max_retries=GEMINI_MAX_RETRIES):
     for attempt in range(max_retries + 1):
         try:
             return client.models.generate_content(
@@ -101,7 +124,7 @@ def _generate_with_503_retries(client, model, prompt, config, max_retries):
                 config=config,
             )
         except Exception as exc:
-            if getattr(exc, "code", None) != 503 or attempt == max_retries:
+            if not _is_retryable_gemini_error(exc) or attempt == max_retries:
                 raise
             _sleep_before_gemini_retry(attempt, model)
 
@@ -121,58 +144,49 @@ def _generate_with_gemini(lesson_content, question_count, difficulty, question_t
         "correctOptionIndices to zero-based option indices.\n\n"
         f"Lesson content:\n{lesson_content}"
     )
-    max_output_tokens = min(32768, max(2048, question_count * 350))
-    config = types.GenerateContentConfig(
-        response_mime_type="application/json",
-        response_schema=_response_schema(question_types),
-        temperature=0.2,
-        max_output_tokens=max_output_tokens,
-        thinking_config=types.ThinkingConfig(
-            thinking_level=types.ThinkingLevel.LOW,
-        ),
-    )
+    max_output_tokens = min(8192, max(1024, question_count * 280))
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY,
         http_options=types.HttpOptions(
-            timeout=120_000,
+            timeout=GEMINI_HTTP_TIMEOUT_MS,
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
     try:
-        try:
-            response = _generate_with_503_retries(
-                client,
-                settings.GEMINI_MODEL,
-                prompt,
-                config,
-                max_retries=0,
+        models = [settings.GEMINI_MODEL]
+        fallback_model = settings.GEMINI_FALLBACK_MODEL
+        if fallback_model and fallback_model not in models:
+            models.append(fallback_model)
+
+        for model_index, model in enumerate(models):
+            thinking_level = (
+                types.ThinkingLevel.MINIMAL
+                if model == "gemini-3.5-flash-lite"
+                else types.ThinkingLevel.LOW
             )
-        except Exception as primary_error:
-            fallback_model = settings.GEMINI_FALLBACK_MODEL
-            if (
-                getattr(primary_error, "code", None) != 503
-                or not fallback_model
-                or fallback_model == settings.GEMINI_MODEL
-            ):
-                raise
-            error_detail = str(primary_error)
-            if settings.GEMINI_API_KEY:
-                error_detail = error_detail.replace(settings.GEMINI_API_KEY, "[redacted]")
+            config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=_response_schema(question_types),
+                temperature=0.2,
+                max_output_tokens=max_output_tokens,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=thinking_level,
+                ),
+            )
+            try:
+                response = _generate_with_retries(client, model, prompt, config)
+                return response.text
+            except Exception as model_error:
+                if (
+                    model_index + 1 >= len(models)
+                    or getattr(model_error, "code", None) not in {500, 502, 503}
+                ):
+                    raise
             logger.warning(
-                "Primary Gemini model %s returned 503; retrying with fallback model %s (detail=%s).",
-                settings.GEMINI_MODEL,
-                fallback_model,
-                error_detail,
+                "Gemini quiz generation is switching from model %s to fallback model %s.",
+                model,
+                models[model_index + 1],
             )
-            _sleep_before_gemini_retry(0, settings.GEMINI_MODEL)
-            response = _generate_with_503_retries(
-                client,
-                fallback_model,
-                prompt,
-                config,
-                max_retries=GEMINI_503_RETRIES,
-            )
-        return response.text
     finally:
         client.close()
 
@@ -233,6 +247,159 @@ def _validated_questions(response_text, question_count, question_types):
     return validated
 
 
+def _generation_fingerprint(data):
+    fingerprint_data = {
+        "lessonContent": data["lessonContent"],
+        "questionCount": data["questionCount"],
+        "difficulty": data["difficulty"],
+        "questionTypes": data["questionTypes"],
+    }
+    return sha256(
+        json.dumps(fingerprint_data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _generation_job_response(job):
+    response = {
+        "jobId": job["_id"],
+        "status": job["status"],
+        "completedCount": job.get("completedCount", 0),
+        "questionCount": job["questionCount"],
+    }
+    if job["status"] == "completed":
+        response["questions"] = job.get("questions", [])
+    elif job["status"] == "failed":
+        response["message"] = job.get(
+            "failureMessage",
+            "Gemini could not generate questions. No questions were added.",
+        )
+    return response
+
+
+def _generation_failure_message(exc):
+    error_code = getattr(exc, "code", None)
+    if error_code == 429:
+        return "Gemini quota or rate limit reached. Wait briefly and try again; no questions were added."
+    if error_code == 504 or isinstance(exc, (NetworkError, TimeoutException, TimeoutError)):
+        return "Gemini generation timed out after a retry. Try again or add questions manually; no questions were added."
+    if error_code in {500, 502, 503} or isinstance(exc, NetworkError):
+        return "Gemini is temporarily unavailable. Please try again shortly; no questions were added."
+    if error_code in {401, 403}:
+        return "Gemini rejected the server credentials or API access. Check the server configuration; no questions were added."
+    if isinstance(exc, ValueError):
+        return "Gemini returned invalid question data. Please try again; no questions were added."
+    return "Gemini could not generate questions. Check the server configuration and try again; no questions were added."
+
+
+def _run_generation_job(job_id, worker_id, payload):
+    jobs = collection(GENERATION_JOBS_COLLECTION)
+    question_count = payload["questionCount"]
+    generated_questions = []
+    try:
+        for batch_start in range(0, question_count, GENERATION_BATCH_SIZE):
+            batch_count = min(GENERATION_BATCH_SIZE, question_count - batch_start)
+            response_text = _generate_with_gemini(
+                payload["lessonContent"],
+                batch_count,
+                payload["difficulty"],
+                payload["questionTypes"],
+            )
+            generated_questions.extend(
+                _validated_questions(
+                    response_text,
+                    batch_count,
+                    payload["questionTypes"],
+                )
+            )
+            jobs.update_one(
+                {"_id": job_id, "workerId": worker_id},
+                {
+                    "$set": {
+                        "completedCount": len(generated_questions),
+                        "updatedAt": datetime.now(timezone.utc),
+                    }
+                },
+            )
+
+        jobs.update_one(
+            {"_id": job_id, "workerId": worker_id},
+            {
+                "$set": {
+                    "status": "completed",
+                    "completedCount": question_count,
+                    "questions": generated_questions,
+                    "updatedAt": datetime.now(timezone.utc),
+                },
+                "$unset": {"payload": "", "workerId": ""},
+            },
+        )
+    except Exception as exc:
+        error_code = getattr(exc, "code", None)
+        logger.warning(
+            "Gemini quiz generation job failed (type=%s, code=%s).",
+            type(exc).__name__,
+            error_code if isinstance(error_code, int) else "unavailable",
+        )
+        jobs.update_one(
+            {"_id": job_id, "workerId": worker_id},
+            {
+                "$set": {
+                    "status": "failed",
+                    "failureMessage": _generation_failure_message(exc),
+                    "updatedAt": datetime.now(timezone.utc),
+                },
+                "$unset": {"payload": "", "workerId": ""},
+            },
+        )
+
+
+def _schedule_generation_job(job_id):
+    jobs = collection(GENERATION_JOBS_COLLECTION)
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(seconds=GENERATION_JOB_STALE_SECONDS)
+    jobs.update_one(
+        {
+            "_id": job_id,
+            "status": "running",
+            "updatedAt": {"$lt": stale_before},
+        },
+        {
+            "$set": {"status": "queued", "updatedAt": now},
+            "$unset": {"workerId": ""},
+        },
+    )
+    worker_id = str(uuid4())
+    job = jobs.find_one_and_update(
+        {"_id": job_id, "status": "queued"},
+        {
+            "$set": {
+                "status": "running",
+                "workerId": worker_id,
+                "updatedAt": now,
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if not job:
+        return
+    try:
+        GENERATION_EXECUTOR.submit(
+            _run_generation_job,
+            job_id,
+            worker_id,
+            job["payload"],
+        )
+    except Exception:
+        jobs.update_one(
+            {"_id": job_id, "workerId": worker_id},
+            {
+                "$set": {"status": "queued", "updatedAt": datetime.now(timezone.utc)},
+                "$unset": {"workerId": ""},
+            },
+        )
+        raise
+
+
 class AdminQuizQuestionGenerationView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsMainAdmin]
     serializer_class = QuizQuestionGenerationRequestSerializer
@@ -247,59 +414,115 @@ class AdminQuizQuestionGenerationView(GenericAPIView):
             )
 
         data = serializer.validated_data
-        try:
-            response_text = _generate_with_gemini(
-                data["lessonContent"],
-                data["questionCount"],
-                data["difficulty"],
-                data["questionTypes"],
+        request_id = str(data.get("requestId") or uuid4())
+        owner_id = request.user.id
+        fingerprint = _generation_fingerprint(data)
+        jobs = collection(GENERATION_JOBS_COLLECTION)
+        active_job = jobs.find_one(
+            {
+                "ownerId": owner_id,
+                "requestFingerprint": fingerprint,
+                "status": {"$in": ["queued", "running"]},
+            }
+        )
+        if active_job is not None:
+            request_id = active_job["_id"]
+        job = jobs.find_one({"_id": request_id})
+        if job is not None and (
+            job.get("ownerId") != owner_id
+            or job.get("requestFingerprint") != fingerprint
+        ):
+            return Response(
+                {"message": "This generation request ID is already in use. Start a new request."},
+                status=status.HTTP_409_CONFLICT,
             )
+
+        if job is None:
+            now = datetime.now(timezone.utc)
+            job_document = {
+                "_id": request_id,
+                "ownerId": owner_id,
+                "requestFingerprint": fingerprint,
+                "status": "queued",
+                "completedCount": 0,
+                "questionCount": data["questionCount"],
+                "payload": {
+                    "lessonContent": data["lessonContent"],
+                    "questionCount": data["questionCount"],
+                    "difficulty": data["difficulty"],
+                    "questionTypes": data["questionTypes"],
+                },
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            try:
+                jobs.insert_one(job_document)
+                job = job_document
+            except DuplicateKeyError:
+                job = jobs.find_one({"_id": request_id})
+                if job is None:
+                    raise
+                if (
+                    job.get("ownerId") != owner_id
+                    or job.get("requestFingerprint") != fingerprint
+                ):
+                    return Response(
+                        {"message": "This generation request ID is already in use. Start a new request."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+        try:
+            _schedule_generation_job(request_id)
         except Exception as exc:
             error_code = getattr(exc, "code", None)
-            error_detail = str(exc)
-            if settings.GEMINI_API_KEY:
-                error_detail = error_detail.replace(settings.GEMINI_API_KEY, "[redacted]")
             logger.warning(
-                "Gemini quiz generation request failed (type=%s, code=%s, detail=%s).",
+                "Gemini quiz generation job could not be scheduled (type=%s, code=%s).",
                 type(exc).__name__,
                 error_code if isinstance(error_code, int) else "unavailable",
-                error_detail,
             )
-            if error_code == 504 or isinstance(exc, (TimeoutException, TimeoutError)):
-                return Response(
-                    {"message": "Gemini generation timed out. Check the quiz draft before trying again."},
-                    status=status.HTTP_504_GATEWAY_TIMEOUT,
-                )
-            if error_code == 429:
-                return Response(
-                    {"message": "Gemini quota or rate limit reached. Wait briefly and try again."},
-                    status=status.HTTP_429_TOO_MANY_REQUESTS,
-                )
-            if error_code in {500, 502, 503, 504}:
-                return Response(
-                    {"message": "Gemini is temporarily unavailable. Please try again shortly."},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
-            if error_code in {401, 403}:
-                return Response(
-                    {"message": "Gemini rejected the server credentials or API access. Check the server configuration."},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
             return Response(
-                {"message": "Gemini could not generate questions. Check the model configuration and try again."},
-                status=status.HTTP_502_BAD_GATEWAY,
+                {"message": "Question generation could not start. Retry safely; duplicate requests will not generate duplicate questions."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        job = jobs.find_one({"_id": request_id})
+        if job is None:
+            return Response(
+                {"message": "Question generation status is unavailable. Retry with the same request ID."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(
+            _generation_job_response(job),
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+    def get(self, request, job_id):
+        request_id = str(job_id)
+        jobs = collection(GENERATION_JOBS_COLLECTION)
+        job = jobs.find_one({"_id": request_id, "ownerId": request.user.id})
+        if job is None:
+            return Response(
+                {"message": "Question generation job was not found."},
+                status=status.HTTP_404_NOT_FOUND,
             )
 
         try:
-            questions = _validated_questions(
-                response_text,
-                data["questionCount"],
-                data["questionTypes"],
+            _schedule_generation_job(request_id)
+        except Exception as exc:
+            error_code = getattr(exc, "code", None)
+            logger.warning(
+                "Gemini quiz generation job could not be resumed (type=%s, code=%s).",
+                type(exc).__name__,
+                error_code if isinstance(error_code, int) else "unavailable",
             )
-        except ValueError:
-            logger.warning("Gemini returned invalid quiz question data.")
             return Response(
-                {"message": "Gemini returned invalid question data. Please try generating the questions again."},
-                status=status.HTTP_502_BAD_GATEWAY,
+                {"message": "Question generation could not resume. Retry checking the job shortly."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        return Response({"questions": questions}, status=status.HTTP_200_OK)
+        job = jobs.find_one({"_id": request_id, "ownerId": request.user.id})
+        if job is None:
+            return Response(
+                {"message": "Question generation job was not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(_generation_job_response(job), status=status.HTTP_200_OK)

@@ -15,6 +15,7 @@ from rest_framework.test import APIClient
 from pymongo.errors import PyMongoError
 
 from core.cloudinary_storage import CloudinaryStorageError
+from admin_api.quiz_generation_views import _generate_with_gemini
 
 
 class AdminCloudinaryApiTests(SimpleTestCase):
@@ -1446,6 +1447,51 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
             start_response.json()["questions"][0],
         )
 
+    @patch("admin_api.directory_views.create_student_notification")
+    @patch("admin_api.directory_views.collection")
+    def test_course_update_notifies_enrolled_hustlers(self, collection, create_notification):
+        course_id = ObjectId()
+        student_id = ObjectId()
+        updated_at = datetime.now(timezone.utc)
+        saved_course = {
+            "_id": course_id,
+            "title": self.payload["title"],
+            "updated_at": updated_at,
+        }
+        course_collection = MagicMock()
+        course_collection.find_one_and_update.return_value = saved_course
+        enrollment_cursor = MagicMock()
+        enrollment_cursor.limit.return_value = [{
+            "studentId": str(student_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+        }]
+        enrollment_collection = MagicMock(find=MagicMock(return_value=enrollment_cursor))
+        users_collection = MagicMock(find_one=MagicMock(return_value={
+            "_id": student_id,
+            "role": "student",
+            "accountType": "hustler",
+        }))
+        collection.side_effect = lambda name: {
+            "courses": course_collection,
+            "enrollments": enrollment_collection,
+            "users": users_collection,
+        }[name]
+
+        response = self._request(
+            "put",
+            f"/api/admin/courses/{course_id}",
+            self.payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        notification = create_notification.call_args.kwargs
+        self.assertEqual(notification["recipient_id"], str(student_id))
+        self.assertEqual(notification["notification_type"], "course_updated")
+        self.assertEqual(notification["metadata"]["courseId"], str(course_id))
+        self.assertEqual(notification["metadata"]["updatedAt"], updated_at.isoformat())
+
     @patch("admin_api.directory_views.collection")
     def test_course_update_supports_legacy_string_object_ids(self, collection):
         course_id = str(ObjectId())
@@ -1483,8 +1529,58 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertNotIn("database detail", response.content.decode())
 
 
+class InMemoryQuizGenerationJobs:
+    def __init__(self):
+        self.documents = {}
+
+    def _matches(self, document, query):
+        for field, expected in query.items():
+            actual = document.get(field)
+            if isinstance(expected, dict) and "$lt" in expected:
+                if actual is None or actual >= expected["$lt"]:
+                    return False
+            elif isinstance(expected, dict) and "$in" in expected:
+                if actual not in expected["$in"]:
+                    return False
+            elif actual != expected:
+                return False
+        return True
+
+    def find_one(self, query):
+        if "_id" in query:
+            candidates = [self.documents.get(query["_id"])]
+        else:
+            candidates = self.documents.values()
+        for document in candidates:
+            if document is not None and self._matches(document, query):
+                return dict(document)
+        return None
+
+    def insert_one(self, document):
+        self.documents[document["_id"]] = dict(document)
+
+    def find_one_and_update(self, query, update, return_document=None):
+        document = self.documents.get(query.get("_id"))
+        if document is None or not self._matches(document, query):
+            return None
+        document.update(update.get("$set", {}))
+        for field in update.get("$unset", {}):
+            document.pop(field, None)
+        return dict(document)
+
+    def update_one(self, query, update):
+        document = self.documents.get(query.get("_id"))
+        if document is None or not self._matches(document, query):
+            return None
+        document.update(update.get("$set", {}))
+        for field in update.get("$unset", {}):
+            document.pop(field, None)
+        return None
+
+
 class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
     path = "/api/admin/courses/generate-quiz-questions"
+    request_id = "123e4567-e89b-12d3-a456-426614174000"
 
     def setUp(self):
         self.client = APIClient()
@@ -1507,17 +1603,36 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
             "questionCount": 3,
             "difficulty": "intermediate",
             "questionTypes": ["multiple-choice", "multiple-select", "true-false"],
+            "requestId": self.request_id,
         }
+        self.jobs = InMemoryQuizGenerationJobs()
+        self.scheduled_tasks = []
+
+    def _capture_task(self, function, *args, **kwargs):
+        self.scheduled_tasks.append((function, args, kwargs))
+        return MagicMock()
 
     def _request(self, method, *args, **kwargs):
-        with patch(
-            "authentication.jwt.collection",
-            return_value=MagicMock(find_one=MagicMock(return_value=self.admin_document)),
+        with (
+            patch(
+                "authentication.jwt.collection",
+                return_value=MagicMock(find_one=MagicMock(return_value=self.admin_document)),
+            ),
+            patch("admin_api.quiz_generation_views.collection", return_value=self.jobs),
+            patch(
+                "admin_api.quiz_generation_views.GENERATION_EXECUTOR.submit",
+                side_effect=self._capture_task,
+            ),
         ):
-            return getattr(self.client, method)(self.path, *args, **kwargs)
+            return getattr(self.client, method)(*args, **kwargs)
 
-    def _generated_questions(self):
-        return [
+    def _run_scheduled_task(self):
+        function, args, kwargs = self.scheduled_tasks.pop(0)
+        with patch("admin_api.quiz_generation_views.collection", return_value=self.jobs):
+            function(*args, **kwargs)
+
+    def _generated_questions(self, count=3):
+        templates = [
             {
                 "type": "multiple-choice",
                 "prompt": "Which process changes liquid water into vapor?",
@@ -1540,27 +1655,43 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
                 "explanation": "Condensation forms cloud droplets.",
             },
         ]
+        return [dict(templates[index % len(templates)]) for index in range(count)]
 
-    def _mock_gemini_client(self, response_text):
-        client = MagicMock()
-        client.models.generate_content.return_value.text = response_text
-        return client
-
-    def test_admin_post_generates_expected_types_and_count(self):
-        gemini_client = self._mock_gemini_client(
-            json.dumps({"questions": self._generated_questions()})
+    def _status(self, job_id=None):
+        return self._request(
+            "get",
+            f"{self.path}/{job_id or self.request_id}",
         )
+
+    def test_post_queues_generation_and_poll_returns_validated_questions(self):
+        response_text = json.dumps({"questions": self._generated_questions()})
         with (
-            override_settings(GEMINI_API_KEY="test-key"),
+            override_settings(
+                GEMINI_API_KEY="test-key",
+                GEMINI_MODEL="gemini-3.5-flash-lite",
+                GEMINI_FALLBACK_MODEL="gemini-3.8-flash",
+            ),
             patch(
                 "admin_api.quiz_generation_views.genai.Client",
-                return_value=gemini_client,
             ) as gemini_client_factory,
+            patch(
+                "admin_api.quiz_generation_views._generate_with_gemini",
+                return_value=response_text,
+            ) as generate,
         ):
-            response = self._request("post", self.payload, format="json")
+            response = self._request("post", self.path, self.payload, format="json")
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json()["jobId"], self.request_id)
+            self.assertEqual(response.json()["status"], "running")
+            gemini_client_factory.assert_not_called()
+            generate.assert_not_called()
 
-        self.assertEqual(response.status_code, 200)
-        questions = response.json()["questions"]
+            self._run_scheduled_task()
+            status_response = self._status()
+
+        self.assertEqual(status_response.status_code, 200)
+        questions = status_response.json()["questions"]
+        self.assertEqual(status_response.json()["status"], "completed")
         self.assertEqual(len(questions), self.payload["questionCount"])
         self.assertEqual(
             [question["type"] for question in questions],
@@ -1569,19 +1700,72 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
         self.assertEqual(questions[0]["correctOptionIndices"], [1])
         self.assertEqual(questions[1]["correctOptionIndices"], [0, 2])
         self.assertEqual(questions[2]["options"], ["True", "False"])
-        gemini_client.models.generate_content.assert_called_once()
-        request = gemini_client.models.generate_content.call_args.kwargs
-        self.assertEqual(request["model"], settings.GEMINI_MODEL)
-        self.assertIn("exactly 3 questions", request["contents"])
-        self.assertIn(
-            "multiple-select",
-            request["config"].response_schema["properties"]["questions"]["items"]["properties"]["type"]["enum"],
+        generate.assert_called_once_with(
+            self.payload["lessonContent"],
+            self.payload["questionCount"],
+            self.payload["difficulty"],
+            self.payload["questionTypes"],
         )
-        self.assertEqual(request["config"].thinking_config.thinking_level, "LOW")
-        gemini_client.close.assert_called_once()
-        http_options = gemini_client_factory.call_args.kwargs["http_options"]
-        self.assertEqual(http_options.timeout, 120_000)
-        self.assertEqual(http_options.retry_options.attempts, 1)
+
+    def test_large_generation_is_split_into_bounded_batches(self):
+        payload = {**self.payload, "questionCount": 11}
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch(
+                "admin_api.quiz_generation_views._generate_with_gemini",
+                side_effect=lambda content, count, difficulty, types: json.dumps({
+                    "questions": self._generated_questions(count),
+                }),
+            ) as generate,
+        ):
+            response = self._request("post", self.path, payload, format="json")
+            self.assertEqual(response.status_code, 202)
+            self._run_scheduled_task()
+            status_response = self._status()
+
+        self.assertEqual(status_response.json()["status"], "completed")
+        self.assertEqual(len(status_response.json()["questions"]), 11)
+        self.assertEqual(
+            [call.args[1] for call in generate.call_args_list],
+            [10, 1],
+        )
+
+    def test_duplicate_post_with_same_request_id_does_not_schedule_twice(self):
+        with override_settings(GEMINI_API_KEY="test-key"):
+            first = self._request("post", self.path, self.payload, format="json")
+            second = self._request("post", self.path, self.payload, format="json")
+
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 202)
+        self.assertEqual(first.json()["jobId"], second.json()["jobId"])
+        self.assertEqual(len(self.scheduled_tasks), 1)
+
+    def test_retry_with_new_request_id_reuses_active_matching_job(self):
+        retry_payload = {
+            **self.payload,
+            "requestId": "123e4567-e89b-12d3-a456-426614174001",
+        }
+        with override_settings(GEMINI_API_KEY="test-key"):
+            first = self._request("post", self.path, self.payload, format="json")
+            retry = self._request("post", self.path, retry_payload, format="json")
+
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(retry.status_code, 202)
+        self.assertEqual(first.json()["jobId"], retry.json()["jobId"])
+        self.assertEqual(len(self.scheduled_tasks), 1)
+
+    def test_request_id_cannot_be_reused_for_different_generation_parameters(self):
+        with override_settings(GEMINI_API_KEY="test-key"):
+            self._request("post", self.path, self.payload, format="json")
+            response = self._request(
+                "post",
+                self.path,
+                {**self.payload, "questionCount": 4},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(len(self.scheduled_tasks), 1)
 
     def test_generation_requires_authenticated_main_admin(self):
         self.client.credentials()
@@ -1595,86 +1779,70 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
             algorithm="HS256",
         )
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
-        response = self._request("post", self.payload, format="json")
+        response = self._request("post", self.path, self.payload, format="json")
         self.assertEqual(response.status_code, 403)
+
+    def test_generation_status_is_scoped_to_the_requesting_admin(self):
+        with override_settings(GEMINI_API_KEY="test-key"):
+            self._request("post", self.path, self.payload, format="json")
+        self.jobs.documents[self.request_id]["ownerId"] = "another-admin"
+
+        response = self._status()
+
+        self.assertEqual(response.status_code, 404)
 
     def test_missing_gemini_key_returns_configuration_error(self):
         with (
             override_settings(GEMINI_API_KEY=""),
             patch("admin_api.quiz_generation_views.genai.Client") as gemini_client,
         ):
-            response = self._request("post", self.payload, format="json")
+            response = self._request("post", self.path, self.payload, format="json")
 
         self.assertEqual(response.status_code, 503)
         self.assertIn("GEMINI_API_KEY", response.json()["message"])
         gemini_client.assert_not_called()
+        self.assertEqual(self.scheduled_tasks, [])
 
-    def test_invalid_gemini_output_returns_safe_error(self):
-        gemini_client = self._mock_gemini_client("not valid JSON")
+    def test_failed_background_generation_reports_timeout_without_questions(self):
         with (
             override_settings(GEMINI_API_KEY="test-key"),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-        ):
-            response = self._request("post", self.payload, format="json")
-
-        self.assertEqual(response.status_code, 502)
-        self.assertIn("invalid question data", response.json()["message"])
-
-    def test_gemini_quota_error_returns_retryable_status_without_provider_details(self):
-        class QuotaError(Exception):
-            code = 429
-
-        gemini_client = MagicMock()
-        gemini_client.models.generate_content.side_effect = QuotaError("private provider detail")
-        with (
-            override_settings(GEMINI_API_KEY="test-key"),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-        ):
-            response = self._request("post", self.payload, format="json")
-
-        self.assertEqual(response.status_code, 429)
-        self.assertIn("quota", response.json()["message"].lower())
-        self.assertNotIn("private provider detail", response.content.decode())
-
-    def test_gemini_service_outage_returns_retryable_status(self):
-        class ServiceUnavailableError(Exception):
-            code = 503
-
-        gemini_client = MagicMock()
-        gemini_client.models.generate_content.side_effect = ServiceUnavailableError(
-            "private provider detail test-key"
-        )
-        with (
-            override_settings(
-                GEMINI_API_KEY="test-key",
-                GEMINI_MODEL="gemini-primary-test",
-                GEMINI_FALLBACK_MODEL="gemini-fallback-test",
+            patch(
+                "admin_api.quiz_generation_views._generate_with_gemini",
+                side_effect=TimeoutError("provider timeout"),
             ),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-            patch("admin_api.quiz_generation_views.time.sleep") as sleep,
-            patch("admin_api.quiz_generation_views.random.uniform", return_value=0.25),
-            self.assertLogs("admin_api.quiz_generation_views", level="WARNING") as logs,
         ):
-            response = self._request("post", self.payload, format="json")
+            response = self._request("post", self.path, self.payload, format="json")
+            self.assertEqual(response.status_code, 202)
+            self._run_scheduled_task()
+            status_response = self._status()
 
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("temporarily unavailable", response.json()["message"])
-        self.assertNotIn("private provider detail", response.content.decode())
-        self.assertEqual(gemini_client.models.generate_content.call_count, 4)
-        self.assertEqual(sleep.call_count, 3)
-        self.assertEqual(
-            [call.kwargs["model"] for call in gemini_client.models.generate_content.call_args_list],
-            ["gemini-primary-test", "gemini-fallback-test", "gemini-fallback-test", "gemini-fallback-test"],
-        )
-        self.assertTrue(any("private provider detail" in entry for entry in logs.output))
-        self.assertTrue(all("test-key" not in entry for entry in logs.output))
+        self.assertEqual(status_response.json()["status"], "failed")
+        self.assertIn("timed out", status_response.json()["message"])
+        self.assertNotIn("questions", status_response.json())
 
-    def test_gemini_primary_503_uses_fallback_model_and_returns_questions(self):
+    def test_invalid_gemini_output_is_reported_as_failure_not_success(self):
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch(
+                "admin_api.quiz_generation_views._generate_with_gemini",
+                return_value="not valid JSON",
+            ),
+        ):
+            response = self._request("post", self.path, self.payload, format="json")
+            self.assertEqual(response.status_code, 202)
+            self._run_scheduled_task()
+            status_response = self._status()
+
+        self.assertEqual(status_response.json()["status"], "failed")
+        self.assertIn("invalid question data", status_response.json()["message"])
+        self.assertNotIn("questions", status_response.json())
+
+    def test_gemini_request_retries_transient_error_with_fast_supported_model(self):
         class ServiceUnavailableError(Exception):
             code = 503
 
         response_text = json.dumps({"questions": self._generated_questions()})
-        gemini_client = self._mock_gemini_client(response_text)
+        gemini_client = MagicMock()
         gemini_client.models.generate_content.side_effect = [
             ServiceUnavailableError("temporary overload"),
             MagicMock(text=response_text),
@@ -1682,98 +1850,121 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
         with (
             override_settings(
                 GEMINI_API_KEY="test-key",
+                GEMINI_MODEL="gemini-3.5-flash-lite",
+                GEMINI_FALLBACK_MODEL="gemini-3.8-flash",
+            ),
+            patch(
+                "admin_api.quiz_generation_views.genai.Client",
+                return_value=gemini_client,
+            ) as gemini_client_factory,
+            patch("admin_api.quiz_generation_views.time.sleep") as sleep,
+            patch("admin_api.quiz_generation_views.random.uniform", return_value=0.25),
+        ):
+            generated = _generate_with_gemini(
+                self.payload["lessonContent"],
+                self.payload["questionCount"],
+                self.payload["difficulty"],
+                self.payload["questionTypes"],
+            )
+
+        self.assertEqual(generated, response_text)
+        requests = gemini_client.models.generate_content.call_args_list
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(
+            [call.kwargs["model"] for call in requests],
+            ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"],
+        )
+        self.assertIn("exactly 3 questions", requests[0].kwargs["contents"])
+        config = requests[0].kwargs["config"]
+        self.assertEqual(config.max_output_tokens, 1024)
+        self.assertEqual(config.thinking_config.thinking_level, "MINIMAL")
+        self.assertEqual(gemini_client_factory.call_args.kwargs["http_options"].timeout, 60_000)
+        sleep.assert_called_once_with(0.25)
+        gemini_client.close.assert_called_once()
+
+    def test_fallback_model_uses_its_supported_thinking_level(self):
+        class ServiceUnavailableError(Exception):
+            code = 503
+
+        response_text = json.dumps({"questions": self._generated_questions()})
+        gemini_client = MagicMock()
+        gemini_client.models.generate_content.side_effect = [
+            ServiceUnavailableError("temporary overload"),
+            ServiceUnavailableError("temporary overload"),
+            MagicMock(text=response_text),
+        ]
+        with (
+            override_settings(
+                GEMINI_API_KEY="test-key",
+                GEMINI_MODEL="gemini-3.5-flash-lite",
+                GEMINI_FALLBACK_MODEL="gemini-3.8-flash",
+            ),
+            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
+            patch("admin_api.quiz_generation_views.time.sleep"),
+        ):
+            generated = _generate_with_gemini(
+                self.payload["lessonContent"],
+                self.payload["questionCount"],
+                self.payload["difficulty"],
+                self.payload["questionTypes"],
+            )
+
+        self.assertEqual(generated, response_text)
+        requests = gemini_client.models.generate_content.call_args_list
+        self.assertEqual(
+            [call.kwargs["model"] for call in requests],
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash",
+            ],
+        )
+        self.assertEqual(
+            [call.kwargs["config"].thinking_config.thinking_level for call in requests],
+            ["MINIMAL", "MINIMAL", "LOW"],
+        )
+
+    def test_gateway_timeout_retries_once_without_repeated_fallback_call(self):
+        class GatewayTimeoutError(Exception):
+            code = 504
+
+        gemini_client = MagicMock()
+        gemini_client.models.generate_content.side_effect = GatewayTimeoutError("provider timeout")
+        with (
+            override_settings(
+                GEMINI_API_KEY="test-key",
                 GEMINI_MODEL="gemini-primary-test",
                 GEMINI_FALLBACK_MODEL="gemini-fallback-test",
             ),
             patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
             patch("admin_api.quiz_generation_views.time.sleep") as sleep,
-            patch("admin_api.quiz_generation_views.random.uniform", return_value=0.5),
+            self.assertRaises(GatewayTimeoutError),
         ):
-            response = self._request("post", self.payload, format="json")
+            _generate_with_gemini(
+                self.payload["lessonContent"],
+                self.payload["questionCount"],
+                self.payload["difficulty"],
+                self.payload["questionTypes"],
+            )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.json()["questions"]), self.payload["questionCount"])
         self.assertEqual(gemini_client.models.generate_content.call_count, 2)
-        requests = gemini_client.models.generate_content.call_args_list
         self.assertEqual(
-            [call.kwargs["model"] for call in requests],
-            ["gemini-primary-test", "gemini-fallback-test"],
+            [call.kwargs["model"] for call in gemini_client.models.generate_content.call_args_list],
+            ["gemini-primary-test", "gemini-primary-test"],
         )
-        self.assertEqual(requests[0].kwargs["contents"], requests[1].kwargs["contents"])
-        self.assertEqual(
-            requests[0].kwargs["config"].response_schema,
-            requests[1].kwargs["config"].response_schema,
-        )
-        self.assertEqual(requests[1].kwargs["config"].thinking_config.thinking_level, "LOW")
-        sleep.assert_called_once_with(0.5)
+        sleep.assert_called_once()
 
-    def test_gemini_primary_503_does_not_repeat_if_fallback_matches_primary(self):
-        class ServiceUnavailableError(Exception):
-            code = 503
-
-        gemini_client = MagicMock()
-        gemini_client.models.generate_content.side_effect = ServiceUnavailableError(
-            "temporary overload"
-        )
-        with (
-            override_settings(
-                GEMINI_API_KEY="test-key",
-                GEMINI_MODEL="gemini-same-test",
-                GEMINI_FALLBACK_MODEL="gemini-same-test",
-            ),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-            patch("admin_api.quiz_generation_views.time.sleep") as sleep,
-        ):
-            response = self._request("post", self.payload, format="json")
-
-        self.assertEqual(response.status_code, 503)
-        gemini_client.models.generate_content.assert_called_once()
-        sleep.assert_not_called()
-
-    def test_gemini_504_returns_timeout_without_retrying(self):
-        class GatewayTimeoutError(Exception):
-            code = 504
-
-        gemini_client = MagicMock()
-        gemini_client.models.generate_content.side_effect = GatewayTimeoutError("provider timed out")
-        with (
-            override_settings(GEMINI_API_KEY="test-key"),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-            patch("admin_api.quiz_generation_views.time.sleep") as sleep,
-        ):
-            response = self._request("post", self.payload, format="json")
-
-        self.assertEqual(response.status_code, 504)
-        self.assertIn("timed out", response.json()["message"])
-        gemini_client.models.generate_content.assert_called_once()
-        sleep.assert_not_called()
-
-    def test_gemini_transport_timeout_returns_timeout_without_retrying(self):
-        from httpx import ReadTimeout
-
-        gemini_client = MagicMock()
-        gemini_client.models.generate_content.side_effect = ReadTimeout("read timed out")
-        with (
-            override_settings(GEMINI_API_KEY="test-key"),
-            patch("admin_api.quiz_generation_views.genai.Client", return_value=gemini_client),
-            patch("admin_api.quiz_generation_views.time.sleep") as sleep,
-        ):
-            response = self._request("post", self.payload, format="json")
-
-        self.assertEqual(response.status_code, 504)
-        gemini_client.models.generate_content.assert_called_once()
-        sleep.assert_not_called()
-
-    def test_invalid_request_is_rejected_before_gemini_call(self):
+    def test_invalid_request_is_rejected_before_a_background_job_is_created(self):
         payload = {**self.payload, "questionCount": 0}
         with (
             override_settings(GEMINI_API_KEY="test-key"),
             patch("admin_api.quiz_generation_views.genai.Client") as gemini_client,
         ):
-            response = self._request("post", payload, format="json")
+            response = self._request("post", self.path, payload, format="json")
 
         self.assertEqual(response.status_code, 400)
         gemini_client.assert_not_called()
+        self.assertEqual(self.jobs.documents, {})
 
 
 class HustlerApprovalApiTests(SimpleTestCase):
@@ -2180,6 +2371,9 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         with patch(
             "authentication.jwt.collection",
             return_value=MagicMock(find_one=MagicMock(return_value=self.admin_document)),
+        ), patch(
+            "core.student_notifications.collection",
+            return_value=MagicMock(find_one=MagicMock(return_value=None)),
         ):
             return getattr(self.client, method)(path, *args, **kwargs)
 
@@ -2318,8 +2512,9 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(response.json()["reviews"][0]["maximumMarks"], 100)
         self.assertEqual(response.json()["reviews"][0]["passingMarks"], 70)
 
+    @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 100})
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_can_save_manual_marks_feedback_and_decision(self, collection):
+    def test_admin_can_save_manual_marks_feedback_and_decision(self, collection, refresh_course_progress):
         submissions, _policies, policy, stored = self._review_database(collection)
 
         response = self._request(
@@ -2337,18 +2532,55 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(response.json()["review"]["status"], "approved")
         self.assertEqual(response.json()["review"]["marks"], 70)
         self.assertEqual(response.json()["review"]["feedback"], "Clear and correct solution.")
+        self.assertEqual(response.json()["courseProgress"], 100)
         stored_update = submissions.find_one_and_update.call_args.args[1]["$set"]
         self.assertEqual(stored_update["reviewedBy"], str(self.admin_id))
         self.assertEqual(stored_update["gradingStatus"], "Admin Reviewed")
         self.assertEqual(stored_update["attemptNumber"], 1)
         self.assertEqual(stored_update["academicStatus"], "Passed")
+        self.assertTrue(stored_update["passed"])
         self.assertEqual(stored["reviewDate"], stored["reviewedAt"])
         self.assertEqual(policy["attemptsUsed"], 1)
         self.assertTrue(policy["hasPassed"])
         self.assertIsNone(policy["activeSubmissionId"])
+        refresh_course_progress.assert_called_once_with(
+            str(self.student_id),
+            self.enrollment,
+            self.course,
+        )
 
+    @patch("admin_api.assignment_review_views.create_student_notification")
+    @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_can_reject_submission_and_save_marks_and_feedback(self, collection):
+    def test_assignment_review_creates_student_notification_with_feedback(
+        self,
+        collection,
+        _refresh_course_progress,
+        create_notification,
+    ):
+        self._review_database(collection)
+
+        response = self._request(
+            "put",
+            f"/api/admin/assignment-reviews/{self.submission_id}",
+            {
+                "decision": "rejected",
+                "marks": 42,
+                "feedback": "Please correct the calculation output.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        notification = create_notification.call_args.kwargs
+        self.assertEqual(notification["recipient_id"], str(self.student_id))
+        self.assertEqual(notification["notification_type"], "assignment_rejected")
+        self.assertIn("Please correct the calculation output.", notification["message"])
+        self.assertIn(str(self.submission_id), notification["event_key"])
+
+    @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
+    @patch("admin_api.assignment_review_views.collection")
+    def test_admin_can_reject_submission_and_save_marks_and_feedback(self, collection, refresh_course_progress):
         submissions, _policies, policy, stored = self._review_database(collection)
 
         response = self._request(

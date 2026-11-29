@@ -9,7 +9,12 @@ import ThemeToggle from './ThemeToggle.jsx'
 import WorkspaceTopbar from './WorkspaceTopbar.jsx'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
-import { isInvalidSessionResponse, refreshAuthSession } from './auth-session.js'
+import {
+  fetchWithAuth,
+  hasActiveAuthSessionOperation,
+  isInvalidSessionResponse,
+  refreshAuthSession,
+} from './auth-session.js'
 import './App.css'
 
 function getPasswordStrength(password) {
@@ -677,7 +682,11 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       ) {
         throw new Error('The server returned incomplete or mismatched login details.')
       }
-      sessionStorage.setItem('lms.auth', JSON.stringify({ token: result.token, user: result.user }))
+      sessionStorage.setItem('lms.auth', JSON.stringify({
+        token: result.token,
+        refreshToken: result.refresh,
+        user: result.user,
+      }))
       window.location.assign(DASHBOARD_PATHS[result.user.role])
     } catch (error) {
       setLoginOtpError(
@@ -1769,6 +1778,8 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
   const [error, setError] = useState('')
   const [mainAdminSidebarOpen, setMainAdminSidebarOpen] = useState(false)
   const [mainAdminSidebarCollapsed, setMainAdminSidebarCollapsed] = useState(true)
+  const signOutStarted = useRef(false)
+  const pendingSignOut = useRef(false)
   const roleLabels = {
     student: 'Student',
     main_admin: 'Main Admin',
@@ -1782,39 +1793,30 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
       try {
         const storedAuth = sessionStorage.getItem('lms.auth')
         let auth = storedAuth ? JSON.parse(storedAuth) : null
-        if (typeof auth?.token !== 'string' && role === 'student') {
+        if (typeof auth?.token !== 'string') {
           auth = await refreshAuthSession(API_BASE_URL)
         }
         if (typeof auth?.token !== 'string') {
           if (role === 'student') clearStudentDashboardCaches()
+          if (storedAuth) {
+            sessionStorage.removeItem('lms.auth')
+            sessionStorage.setItem('lms.auth.notice', 'Your session expired. Please sign in again.')
+          }
           window.location.replace('/')
           return
         }
 
-        let response = await fetch(`${API_BASE_URL}/auth/dashboard/${DASHBOARD_API_ROLES[role]}`, {
+        const response = await fetchWithAuth(`${API_BASE_URL}/auth/dashboard/${DASHBOARD_API_ROLES[role]}`, {
           headers: { Authorization: `Bearer ${auth.token}` },
           signal: controller.signal,
-        })
-        let result = await readApiResponse(response)
+        }, API_BASE_URL, auth.token)
+        const result = await readApiResponse(response)
         if (isInvalidSessionResponse(response, result)) {
-          const refreshed = role === 'student' ? await refreshAuthSession(API_BASE_URL) : null
-          if (!refreshed) {
-            if (role === 'student') clearStudentDashboardCaches()
-            sessionStorage.removeItem('lms.auth')
-            window.location.replace('/')
-            return
-          }
-          response = await fetch(`${API_BASE_URL}/auth/dashboard/${DASHBOARD_API_ROLES[role]}`, {
-            headers: { Authorization: `Bearer ${refreshed.token}` },
-            signal: controller.signal,
-          })
-          result = await readApiResponse(response)
-          if (isInvalidSessionResponse(response, result)) {
-            if (role === 'student') clearStudentDashboardCaches()
-            sessionStorage.removeItem('lms.auth')
-            window.location.replace('/')
-            return
-          }
+          if (role === 'student') clearStudentDashboardCaches()
+          sessionStorage.removeItem('lms.auth')
+          sessionStorage.setItem('lms.auth.notice', 'Your session expired. Please sign in again.')
+          window.location.replace('/')
+          return
         }
         const userIsActive =
           result.user?.isActive === true &&
@@ -1845,6 +1847,13 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
   }, [role])
 
   const signOut = useCallback(() => {
+    if (hasActiveAuthSessionOperation()) {
+      pendingSignOut.current = true
+      return
+    }
+    pendingSignOut.current = false
+    if (signOutStarted.current) return
+    signOutStarted.current = true
     if (role === 'student') clearStudentDashboardCaches()
     sessionStorage.removeItem('lms.auth')
     void fetch(`${API_BASE_URL}/auth/logout`, {
@@ -1856,6 +1865,28 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
       console.error('The server session could not be revoked because the backend is unreachable.')
     }).finally(() => window.location.replace('/'))
   }, [role])
+
+  useEffect(() => {
+    const handleAuthOperationIdle = () => {
+      if (pendingSignOut.current) signOut()
+    }
+    window.addEventListener('lms:auth-operation-idle', handleAuthOperationIdle)
+    return () => window.removeEventListener('lms:auth-operation-idle', handleAuthOperationIdle)
+  }, [signOut])
+
+  useEffect(() => {
+    const handleExpiredSession = (event) => {
+      try {
+        sessionStorage.setItem(
+          'lms.auth.notice',
+          event.detail?.message || 'Your session expired. Please sign in again.',
+        )
+      } catch {}
+      signOut()
+    }
+    window.addEventListener('lms:auth-expired', handleExpiredSession)
+    return () => window.removeEventListener('lms:auth-expired', handleExpiredSession)
+  }, [signOut])
 
   function updateAccount(updatedAccount) {
     setUser((current) => current ? { ...current, ...updatedAccount } : current)
@@ -2044,6 +2075,11 @@ function App() {
       if (deletedNotice && location.pathname === '/') {
         sessionStorage.removeItem('lms.account_deleted_notice')
         setMessage({ text: deletedNotice, type: 'success' })
+      }
+      const authNotice = sessionStorage.getItem('lms.auth.notice')
+      if (authNotice && location.pathname === '/') {
+        sessionStorage.removeItem('lms.auth.notice')
+        setMessage({ text: authNotice, type: 'error' })
       }
     } catch {}
   }, [location.pathname])

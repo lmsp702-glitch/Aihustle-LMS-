@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
-import { isInvalidSessionResponse } from './auth-session.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import './AdminCertificateTemplateSettings.css'
 
 const allowedTypes = ['image/png', 'image/jpeg']
@@ -19,13 +19,13 @@ async function certificateTemplateRequest(path, onLogout, { method = 'GET', form
     throw new Error('Your administrator session has ended.')
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${auth.token}`,
     },
     ...(formData ? { body: formData } : {}),
-  })
+  }, API_BASE_URL, auth.token)
   if (!response.ok) {
     const responseBody = await response.json().catch(() => ({}))
     if (isInvalidSessionResponse(response, responseBody)) onLogout()

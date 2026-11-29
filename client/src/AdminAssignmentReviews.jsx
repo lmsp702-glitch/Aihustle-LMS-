@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './AdminAssignmentReviews.css'
 
 async function adminRequest(path, onLogout, { method = 'GET', body, signal } = {}) {
@@ -15,7 +16,7 @@ async function adminRequest(path, onLogout, { method = 'GET', body, signal } = {
     onLogout()
     throw new Error('Your admin session has expired. Sign in again.')
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${auth.token}`,
@@ -23,7 +24,7 @@ async function adminRequest(path, onLogout, { method = 'GET', body, signal } = {
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
     signal,
-  })
+  }, API_BASE_URL, auth.token)
   const text = await response.text()
   let result
   try {
@@ -51,9 +52,11 @@ async function downloadSubmission(review, onLogout) {
     onLogout()
     throw new Error('Your admin session has expired. Sign in again.')
   }
-  const response = await fetch(
+  const response = await fetchWithAuth(
     `${API_BASE_URL}/admin/assignment-reviews/${encodeURIComponent(review.id)}/file`,
     { headers: { Authorization: `Bearer ${auth.token}` } },
+    API_BASE_URL,
+    auth.token,
   )
   if (response.status === 401 || response.status === 403) {
     onLogout()

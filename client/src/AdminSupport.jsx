@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import WorkspaceTopbar from './WorkspaceTopbar.jsx'
 import './AdminDashboard.css'
 import './AdminSupport.css'
@@ -88,7 +89,12 @@ async function adminSupportRequest(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${getToken()}`)
   if (options.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}/support${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/support${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   let result
   try {
     result = await response.json()
@@ -103,7 +109,12 @@ async function adminComplaintRequest(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${getToken()}`)
   if (options.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}/complaints${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/complaints${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   let result
   try {
     result = await response.json()
@@ -375,9 +386,11 @@ function AdminSupport({
 
   async function downloadAttachment() {
     try {
-      const response = await fetch(
+      const response = await fetchWithAuth(
         `${API_BASE_URL}/support/admin/tickets/${encodeURIComponent(ticketId)}/attachment?id=${encodeURIComponent(ticket.attachment.id)}`,
         { headers: { Authorization: `Bearer ${getToken()}` } },
+        API_BASE_URL,
+        getToken(),
       )
       if (!response.ok) {
         const result = await response.json().catch(() => ({}))

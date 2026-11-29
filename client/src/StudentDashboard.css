@@ -6836,6 +6836,12 @@ button.student-category {
   accent-color: var(--student-teal);
 }
 
+.student-quiz-running__actions .student-button {
+  min-height: 44px;
+  padding: 0 18px;
+  font-size: 12px;
+}
+
 .student-quiz-running__actions .student-button--secondary {
   border: 1px solid var(--student-line);
   background: var(--student-paper);
@@ -8429,16 +8435,32 @@ button.student-category {
 .student-course-learning__attention-overlay--question {
   inset: 50% auto auto 50%;
   z-index: 4;
-  width: min(520px, calc(100% - 32px));
-  max-height: calc(100% - 32px);
+  width: min(500px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
   box-sizing: border-box;
-  padding: clamp(16px, 3vw, 28px);
+  gap: 10px;
+  padding: clamp(16px, 2.5vw, 22px);
   transform: translate(-50%, -50%);
-  border: 1px solid #cbd5e1;
-  border-radius: 12px;
-  background: #fff;
-  color: #111827;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
+  border: 1px solid var(--student-line, #dedace);
+  border-radius: 14px;
+  background: #fffaf0;
+  color: var(--student-ink, #26332f);
+  box-shadow: 0 12px 34px rgba(18, 30, 24, .28);
+}
+
+.student-course-learning__attention-overlay--question h3 {
+  font-size: 1.1rem;
+  line-height: 1.4;
+}
+
+.student-course-learning__attention-overlay--question p[role="timer"] {
+  align-self: flex-end;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #f2eddf;
+  color: var(--student-soft, #68746e);
+  font-size: .78rem;
+  line-height: 1.3;
 }
 
 .student-course-learning__attention-overlay h3,
@@ -8448,22 +8470,31 @@ button.student-category {
 
 .student-course-learning__attention-options {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .student-course-learning__attention-options label {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 9px;
+  padding: 8px 10px;
   border: 1px solid rgba(255, 255, 255, .35);
   border-radius: 8px;
   cursor: pointer;
 }
 
 .student-course-learning__attention-overlay--question .student-course-learning__attention-options label {
-  border-color: #9ca3af;
-  color: #111827;
+  border-color: #e4dcc9;
+  background: #fffdf8;
+  color: var(--student-ink, #26332f);
+  font-size: .94rem;
+  line-height: 1.35;
+}
+
+.student-course-learning__attention-overlay--question .student-course-learning__attention-options label:hover,
+.student-course-learning__attention-overlay--question .student-course-learning__attention-options label:focus-within {
+  border-color: var(--student-gold-border, #c49a36);
+  background: #fff8e6;
 }
 
 .student-course-learning__attention-options input {
@@ -8471,7 +8502,7 @@ button.student-category {
 }
 
 .student-course-learning__attention-overlay--question .student-course-learning__attention-options input {
-  accent-color: #1f2937;
+  accent-color: #254b39;
 }
 
 .student-course-learning__attention-overlay button {
@@ -8488,13 +8519,21 @@ button.student-category {
 }
 
 .student-course-learning__attention-overlay--question button {
-  border: 1px solid #9ca3af;
-  background: #f3f4f6;
-  color: #111827;
+  min-height: 38px;
+  padding: 7px 14px;
+  border: 1px solid #254b39;
+  background: #254b39;
+  color: #fffaf0;
 }
 
 .student-course-learning__attention-overlay--question button:not(:disabled):hover {
-  background: #e5e7eb;
+  border-color: #1d3d2e;
+  background: #1d3d2e;
+}
+
+.student-course-learning__attention-overlay--question button:focus-visible {
+  outline: 2px solid var(--student-gold, #d9b34d);
+  outline-offset: 2px;
 }
 
 .student-course-learning__attention-overlay button:disabled {
@@ -8644,6 +8683,12 @@ button.student-category {
 }
 
 @media (max-width: 700px) {
+  .student-course-learning__attention-overlay--question {
+    width: min(500px, calc(100% - 20px));
+    max-height: calc(100% - 20px);
+    padding: 16px;
+  }
+
   .student-dashboard.is-course-learning .student-topbar {
     min-height: 112px;
     flex-basis: auto;

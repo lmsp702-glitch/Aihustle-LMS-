@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './IndependentStudentApprovals.css'
 
 const filters = [
@@ -96,10 +97,10 @@ export default function IndependentStudentApprovals({
         return
       }
       const query = new URLSearchParams({ status, page: String(page), pageSize: '25' })
-      const response = await fetch(`${API_BASE_URL}/admin/independent-student-approvals?${query}`, {
+      const response = await fetchWithAuth(`${API_BASE_URL}/admin/independent-student-approvals?${query}`, {
         headers: { Authorization: `Bearer ${auth.token}` },
         signal,
-      })
+      }, API_BASE_URL, auth.token)
       if (response.status === 401 || response.status === 403) {
         onLogout()
         return
@@ -188,9 +189,11 @@ export default function IndependentStudentApprovals({
     try {
       const auth = await getAuthorization()
       if (!auth) return
-      const response = await fetch(
+      const response = await fetchWithAuth(
         `${API_BASE_URL}/admin/independent-students/${encodeURIComponent(student._id)}/approval-details`,
         { headers: { Authorization: `Bearer ${auth.token}` } },
+        API_BASE_URL,
+        auth.token,
       )
       if (response.status === 401 || response.status === 403) {
         onLogout()
@@ -228,7 +231,7 @@ export default function IndependentStudentApprovals({
     try {
       const auth = await getAuthorization()
       if (!auth) return
-      const response = await fetch(
+      const response = await fetchWithAuth(
         `${API_BASE_URL}/admin/independent-students/${encodeURIComponent(student._id)}/approval`,
         {
           method: 'PATCH',
@@ -238,6 +241,8 @@ export default function IndependentStudentApprovals({
           },
           body: JSON.stringify({ decision, ...(decision === 'reject' ? { reason } : {}) }),
         },
+        API_BASE_URL,
+        auth.token,
       )
       if (response.status === 401 || response.status === 403) {
         onLogout()

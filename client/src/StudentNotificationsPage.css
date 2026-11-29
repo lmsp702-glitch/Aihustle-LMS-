@@ -107,8 +107,7 @@
   opacity: .65;
 }
 
-.student-notifications-card__toolbar > button svg,
-.student-notifications__delete svg {
+.student-notifications-card__toolbar > button svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -291,50 +290,6 @@
   background: #28683f;
 }
 
-.student-notifications__delete {
-  position: absolute;
-  top: 50%;
-  right: 42px;
-  display: grid;
-  width: 27px;
-  height: 27px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid #e1dfd3;
-  border-radius: 7px;
-  background: #fffefa;
-  color: #64736a;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-50%);
-  transition: opacity .12s ease;
-}
-
-.student-notifications__item:hover .student-notifications__delete,
-.student-notifications__item:focus-within .student-notifications__delete {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.student-notifications__item:hover .student-notifications__open time,
-.student-notifications__item:focus-within .student-notifications__open time,
-.student-notifications__item:hover .student-notifications__unread-dot,
-.student-notifications__item:focus-within .student-notifications__unread-dot {
-  opacity: 0;
-}
-
-.student-notifications__delete:hover {
-  border-color: #d8aaa1;
-  background: #fff6f3;
-  color: #a34a3d;
-}
-
-.student-notifications__delete:disabled {
-  cursor: wait;
-  opacity: .5;
-}
-
 .student-notifications__empty {
   margin: 0;
   padding: 38px 16px;
@@ -426,8 +381,7 @@
   color: #f0d7a2;
 }
 
-:root[data-theme='dark'] .student-notifications-card__toolbar > button,
-:root[data-theme='dark'] .student-notifications__delete {
+:root[data-theme='dark'] .student-notifications-card__toolbar > button {
   border-color: #526856;
   background: #2a342e;
   color: #b7ddbf;
@@ -493,26 +447,10 @@
     grid-row: 1;
   }
 
-  .student-notifications__delete {
-    right: 26px;
-  }
-}
-
-@media (hover: none) {
-  .student-notifications__delete {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .student-notifications__open time,
-  .student-notifications__unread-dot {
-    opacity: 0;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .student-notifications__item,
-  .student-notifications__delete,
   .student-notifications__skeleton span {
     animation: none;
     transition: none;

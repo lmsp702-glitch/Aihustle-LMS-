@@ -467,6 +467,27 @@ class AuthenticationTests(SimpleTestCase):
         self.assertEqual(response.json()["user"]["accountType"], "hustler")
         refresh_access.assert_called_once_with(pair["refresh"])
 
+    def test_expired_access_token_returns_a_refreshable_authentication_error(self):
+        user_id = ObjectId()
+        expired_token = jwt.encode(
+            {
+                "sub": str(user_id),
+                "type": "access",
+                "role": "main_admin",
+                "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
+            },
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+
+        response = self.client.get(
+            "/api/auth/me/",
+            HTTP_AUTHORIZATION=f"Bearer {expired_token}",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"], "Invalid or expired access token.")
+
     @patch("authentication.jwt.collection")
     def test_student_dashboard_session_returns_user_envelope(self, collection):
         user = {

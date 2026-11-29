@@ -10,9 +10,39 @@ function isActivitySubmitted(attempts, id) {
   ))
 }
 
-function hasAssignmentSubmission(submissions, id) {
+function isAssignmentPassed(submission) {
+  const reviewStatus = String(submission.reviewStatus ?? '').trim().toLowerCase()
+  const academicStatus = String(submission.academicStatus ?? '').trim().toLowerCase()
+  if (
+    reviewStatus !== 'approved'
+    || ['rejected', 'failed'].includes(String(submission.status ?? '').trim().toLowerCase())
+    || submission.passed === false
+    || (academicStatus && academicStatus !== 'passed')
+    || (submission.passed !== true && academicStatus !== 'passed')
+  ) return false
+
+  const rawMarks = submission.finalMarks ?? submission.marksObtained
+  const rawPassingMarks = submission.passingMarks ?? submission.passing_marks
+  if (rawMarks !== undefined && rawMarks !== null && rawPassingMarks !== undefined && rawPassingMarks !== null) {
+    const marks = Number(rawMarks)
+    const passingMarks = Number(rawPassingMarks)
+    if (
+      rawMarks === ''
+      || rawPassingMarks === ''
+      || !Number.isFinite(marks)
+      || !Number.isFinite(passingMarks)
+      || marks < 0
+      || passingMarks <= 0
+      || marks < passingMarks
+    ) return false
+  }
+  return true
+}
+
+function hasPassedAssignment(submissions, id) {
   return submissions.some((submission) => (
     String(submission.assignmentId ?? submission.assignment_id ?? '') === String(id)
+    && isAssignmentPassed(submission)
   ))
 }
 
@@ -40,7 +70,7 @@ export function getCourseActivityProgress({
       return isActivitySubmitted(quizAttempts, activity.id)
     }
     return activity.type === 'assignment'
-      && hasAssignmentSubmission(assignmentSubmissions, activity.id)
+      && hasPassedAssignment(assignmentSubmissions, activity.id)
   }).length
   const totalCount = activities.length
   const hasStartedVideo = activities.some((activity) => (

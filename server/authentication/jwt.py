@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import logging
 
 import jwt
 from bson import ObjectId
@@ -9,6 +10,9 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from authentication.approval import hustler_access_error, normalize_account_type
 from core.mongodb import collection
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,12 +45,15 @@ class JWTAuthentication(BaseAuthentication):
                 raise AuthenticationFailed("An access token is required.")
             user_id = ObjectId(payload["sub"])
         except (jwt.InvalidTokenError, InvalidId, KeyError, TypeError) as exc:
+            logger.info("JWT access authentication rejected an invalid or expired token.")
             raise AuthenticationFailed("Invalid or expired access token.") from exc
 
         document = collection("users").find_one({"_id": user_id})
         if not document or not document.get("is_active", True):
+            logger.warning("JWT access authentication rejected an unavailable account.")
             raise AuthenticationFailed("User account is unavailable.")
         if payload.get("role") != document.get("role"):
+            logger.warning("JWT access authentication rejected a changed account role.")
             raise AuthenticationFailed("Token role is no longer valid.")
         approval_error = hustler_access_error(document)
         if approval_error:

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { CollegesManagement, EnrollmentManagement } from './AdminDataViews.jsx'
 import AdminCourseManagement from './AdminCourseManagement.jsx'
 import { API_BASE_URL } from './api-base-url.js'
-import { isInvalidSessionResponse } from './auth-session.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import IndependentStudentApprovals from './IndependentStudentApprovals.jsx'
 import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
 import AdminProgressReports from './AdminProgressReports.jsx'
@@ -136,6 +136,12 @@ const reportColumns = [
   ['totalSubAdmins', 'Sub-Admins'],
   ['totalEnrollments', 'College enrollments'],
 ]
+
+async function dashboardFetch(url, options = {}) {
+  const storedAuth = sessionStorage.getItem('lms.auth')
+  const auth = storedAuth ? JSON.parse(storedAuth) : null
+  return fetchWithAuth(url, options, API_BASE_URL, auth?.token)
+}
 
 async function readResponse(response, onLogout) {
   const text = await response.text()
@@ -653,7 +659,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/notifications/me`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/notifications/me`, {
         headers: { Authorization: `Bearer ${auth.token}` },
         signal,
       })
@@ -704,7 +710,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/overview`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/overview`, {
         headers: { Authorization: `Bearer ${auth.token}` },
         signal,
       })
@@ -826,7 +832,7 @@ function AdminDashboard({
           return
         }
         const params = new URLSearchParams({ period: engagementPeriod })
-        const response = await fetch(`${API_BASE_URL}/admin/engagement?${params}`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/engagement?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
         })
@@ -870,7 +876,7 @@ function AdminDashboard({
           onLogout()
           return
         }
-        const response = await fetch(`${API_BASE_URL}/admin/colleges`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/colleges`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
         })
@@ -913,7 +919,7 @@ function AdminDashboard({
         if (studentFilter.startsWith('college-name:')) {
           params.set('collegeId', studentFilter.slice(studentFilter.indexOf(':') + 1))
         }
-        const response = await fetch(`${API_BASE_URL}/admin/students?${params}`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/students?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
         })
@@ -1014,7 +1020,7 @@ function AdminDashboard({
           filterType: 'all',
           search: studentManageSearch.trim(),
         })
-        const response = await fetch(`${API_BASE_URL}/admin/students?${params}`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/students?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
         })
@@ -1074,7 +1080,7 @@ function AdminDashboard({
             filterType: 'all',
             collegeId: bulkCollegeId,
           })
-          const response = await fetch(`${API_BASE_URL}/admin/students?${params}`, {
+          const response = await dashboardFetch(`${API_BASE_URL}/admin/students?${params}`, {
             headers: { Authorization: 'Bearer ' + auth.token },
             signal: controller.signal,
           })
@@ -1175,7 +1181,7 @@ function AdminDashboard({
           return
         }
         const params = new URLSearchParams({ studentType: selectedStudent.studentType })
-        const response = await fetch(
+        const response = await dashboardFetch(
           `${API_BASE_URL}/admin/students/${encodeURIComponent(selectedStudent._id)}/details?${params}`,
           {
             headers: { Authorization: 'Bearer ' + auth.token },
@@ -1225,7 +1231,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(
+      const response = await dashboardFetch(
         `${API_BASE_URL}/admin/students/${encodeURIComponent(student._id)}/referral-codes?studentType=${encodeURIComponent(student.studentType)}`,
         { headers: { Authorization: 'Bearer ' + auth.token } },
       )
@@ -1272,7 +1278,7 @@ function AdminDashboard({
           return
         }
         const params = new URLSearchParams({ search: query })
-        const response = await fetch(`${API_BASE_URL}/admin/reports/lookup?${params}`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/reports/lookup?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
         })
@@ -1316,7 +1322,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/colleges`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/colleges`, {
         headers: { Authorization: 'Bearer ' + auth.token },
       })
       if (response.status === 401 || response.status === 403) {
@@ -1364,7 +1370,7 @@ function AdminDashboard({
           params.set('studentId', selectedReportStudent.id)
           params.set('accountCollection', selectedReportStudent.accountCollection)
         }
-        const response = await fetch(`${API_BASE_URL}/admin/reports?${params}`, {
+        const response = await dashboardFetch(`${API_BASE_URL}/admin/reports?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
         })
         if (response.status === 401 || response.status === 403) {
@@ -1431,7 +1437,7 @@ function AdminDashboard({
         return
       }
       const csvText = await readStudentFile(studentCsv)
-      const response = await fetch(`${API_BASE_URL}/admin/students/import/preview`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/students/import/preview`, {
         method: 'POST',
         headers: {
           Authorization: 'Bearer ' + auth.token,
@@ -1469,7 +1475,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/students/import`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/students/import`, {
         method: 'POST',
         headers: {
           Authorization: 'Bearer ' + auth.token,
@@ -1532,7 +1538,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/students`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/students`, {
         method: 'POST',
         headers: {
           Authorization: 'Bearer ' + auth.token,
@@ -1609,7 +1615,7 @@ function AdminDashboard({
         return
       }
       const params = new URLSearchParams({ studentType: studentToEdit.studentType })
-      const response = await fetch(
+      const response = await dashboardFetch(
         `${API_BASE_URL}/admin/students/${encodeURIComponent(studentToEdit._id)}?${params}`,
         {
           method: 'PATCH',
@@ -1648,7 +1654,7 @@ function AdminDashboard({
         return
       }
       const params = new URLSearchParams({ studentType: studentToDelete.studentType })
-      const response = await fetch(
+      const response = await dashboardFetch(
         `${API_BASE_URL}/admin/students/${encodeURIComponent(studentToDelete._id)}?${params}`,
         { method: 'DELETE', headers: { Authorization: 'Bearer ' + auth.token } },
       )
@@ -1725,7 +1731,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/students/bulk`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/students/bulk`, {
         method: 'PATCH',
         headers: {
           Authorization: 'Bearer ' + auth.token,
@@ -1770,7 +1776,7 @@ function AdminDashboard({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/admin/students/bulk`, {
+      const response = await dashboardFetch(`${API_BASE_URL}/admin/students/bulk`, {
         method: 'DELETE',
         headers: {
           Authorization: 'Bearer ' + auth.token,

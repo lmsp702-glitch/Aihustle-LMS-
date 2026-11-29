@@ -88,7 +88,6 @@ export default function StudentNotificationBell({ onLogout }) {
   const [loading, setLoading] = useState(!cachedNotifications)
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
-  const [busyIds, setBusyIds] = useState([])
   const [markingAll, setMarkingAll] = useState(false)
 
   const loadNotifications = useCallback((forceRefresh = false) => {
@@ -265,36 +264,6 @@ export default function StudentNotificationBell({ onLogout }) {
     }
   }
 
-  async function deleteNotification(notificationId) {
-    const notification = notifications.find((entry) => entry.id === notificationId)
-    if (!notification) return
-    setBusyIds((current) => [...current, notificationId])
-    setError('')
-    try {
-      const response = await sendStudentNotificationAction(notificationId, 'DELETE')
-      const result = await response.json()
-      if (isInvalidSessionResponse(response, result)) {
-        onLogout()
-        return
-      }
-      if (!response.ok) {
-        throw new Error(getNotificationActionError(response, result, 'This notification could not be deleted.'))
-      }
-      setNotifications((current) => current.filter((entry) => entry.id !== notificationId))
-      if (!notification.isRead) setUnreadCount((current) => Math.max(0, current - 1))
-      updateStudentNotificationCache(studentUserId, (current) => ({
-        notifications: current.notifications.filter((entry) => entry.id !== notificationId),
-        unreadCount: notification.isRead
-          ? current.unreadCount
-          : Math.max(0, current.unreadCount - 1),
-      }))
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'This notification could not be deleted.')
-    } finally {
-      setBusyIds((current) => current.filter((id) => id !== notificationId))
-    }
-  }
-
   function openNotification(notification) {
     if (!notification.isRead) void markAsRead(notification.id)
     setOpen(false)
@@ -362,17 +331,6 @@ export default function StudentNotificationBell({ onLogout }) {
                       <NotificationIcon name="chevron" />
                     </span>
                   </button>
-                  <div className="student-notification-bell__item-actions">
-                    <button
-                      type="button"
-                      aria-label="Delete notification"
-                      title="Delete notification"
-                      disabled={busyIds.includes(notification.id)}
-                      onClick={() => void deleteNotification(notification.id)}
-                    >
-                      <NotificationIcon name="delete" />
-                    </button>
-                  </div>
                 </li>
               ))}
             </ul>
@@ -419,7 +377,6 @@ function NotificationIcon({ name }) {
     chart: <><path d="M4 20V10m5 10V4m5 16v-7m5 7V7" /><path d="M2 20h20" /></>,
     check: <><path d="m5 12 4 4L19 6" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
-    delete: <><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3" /></>,
     document: <><path d="M7 3h7l5 5v13H7z" /><path d="M14 3v6h5M10 13h6m-6 4h6" /></>,
     megaphone: <><path d="m3 11 18-5v12L3 13z" /><path d="M7 14v4a2 2 0 0 0 2 2h2l-2-5m12-6a3 3 0 0 1 0 6" /></>,
     chevron: <><path d="m9 18 6-6-6-6" /></>,

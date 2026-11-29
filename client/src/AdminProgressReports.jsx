@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './AdminProgressReports.css'
 
 const STUDENT_PAGE_SIZE = 100
@@ -18,7 +19,7 @@ async function requestAdminJson(path, onLogout, signal, { method = 'GET', body: 
     throw new Error('Your admin session has expired. Sign in again.')
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${auth.token}`,
@@ -26,7 +27,7 @@ async function requestAdminJson(path, onLogout, signal, { method = 'GET', body: 
     },
     ...(requestBody ? { body: JSON.stringify(requestBody) } : {}),
     signal,
-  })
+  }, API_BASE_URL, auth.token)
   const text = await response.text()
   let body
   try {
@@ -56,9 +57,9 @@ async function requestAdminFile(path, onLogout) {
     throw new Error('Your admin session has expired. Sign in again.')
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     headers: { Authorization: `Bearer ${auth.token}` },
-  })
+  }, API_BASE_URL, auth.token)
   if (response.status === 401 || response.status === 403) {
     let message
     try {

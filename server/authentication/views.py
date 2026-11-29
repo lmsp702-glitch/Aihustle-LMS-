@@ -1,3 +1,5 @@
+import logging
+
 import jwt
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -52,6 +54,9 @@ from authentication.google_oauth import (
     GoogleOAuthProviderError,
     authenticate_google_authorization_code,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class GoogleLoginSerializer(serializers.Serializer):
@@ -272,13 +277,16 @@ class RefreshView(GenericAPIView):
             )
             user = collection("users").find_one({"_id": ObjectId(payload["sub"])})
         except (jwt.InvalidTokenError, InvalidId, KeyError, TypeError, ValueError):
+            logger.warning("JWT refresh rejected an invalid or expired refresh token.")
             return Response(
                 {"detail": "Invalid or expired refresh token."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
         if not user:
+            logger.warning("JWT refresh rejected because the account is unavailable.")
             return Response({"detail": "Invalid or expired refresh token."}, status=status.HTTP_401_UNAUTHORIZED)
         if hustler_access_error(user):
+            logger.warning("JWT refresh rejected because the account is not eligible.")
             return Response(
                 {"detail": "Invalid or expired refresh token."},
                 status=status.HTTP_401_UNAUTHORIZED,

@@ -21,6 +21,7 @@ from core.cloudinary_storage import (
     upload_media,
 )
 from core.assignment_attempts import assignment_policy_status, get_assignment_policy
+from core.course_progress import calculate_course_progress
 
 
 class CloudinaryStorageTests(SimpleTestCase):
@@ -689,6 +690,64 @@ class AssignmentAttemptPolicyTests(SimpleTestCase):
             now=enrollment_at + timedelta(days=15),
         )
         self.assertTrue(deadline_state["deadlineExpired"])
+
+
+class CourseProgressTests(SimpleTestCase):
+    activities = [
+        {"type": "video-lesson", "id": "video-1"},
+        {"type": "quiz", "id": "quiz-1"},
+        {"type": "assignment", "id": "assignment-1"},
+    ]
+
+    def test_assignment_counts_only_after_admin_approval_and_passing_result(self):
+        activities = self.activities
+        enrollment = {"completedLessonIds": ["video-1"]}
+        quiz_attempts = [{
+            "quizId": "quiz-1",
+            "status": "submitted",
+            "passed": True,
+        }]
+
+        for submission in (
+            {"assignmentId": "assignment-1", "status": "submitted", "reviewStatus": "pending"},
+            {"assignmentId": "assignment-1", "status": "rejected", "reviewStatus": "rejected", "academicStatus": "Failed"},
+            {
+                "assignmentId": "assignment-1",
+                "status": "approved",
+                "reviewStatus": "approved",
+                "academicStatus": "Passed",
+                "passed": True,
+                "finalMarks": 69,
+                "passingMarks": 70,
+            },
+        ):
+            progress = calculate_course_progress(
+                activities,
+                enrollment,
+                quiz_attempts,
+                [submission],
+            )
+            self.assertEqual(progress["completedCount"], 2)
+            self.assertEqual(progress["percentage"], 67)
+            self.assertEqual(progress["status"], "in-progress")
+
+        passed_progress = calculate_course_progress(
+            activities,
+            enrollment,
+            quiz_attempts,
+            [{
+                "assignmentId": "assignment-1",
+                "status": "approved",
+                "reviewStatus": "approved",
+                "academicStatus": "Passed",
+                "passed": True,
+                "finalMarks": 70,
+                "passingMarks": 70,
+            }],
+        )
+        self.assertEqual(passed_progress["completedCount"], 3)
+        self.assertEqual(passed_progress["percentage"], 100)
+        self.assertEqual(passed_progress["status"], "completed")
 
 
 class HealthCheckTests(SimpleTestCase):

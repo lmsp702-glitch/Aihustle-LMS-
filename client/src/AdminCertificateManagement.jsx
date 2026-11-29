@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
-import { isInvalidSessionResponse } from './auth-session.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
 import './AdminCertificateManagement.css'
 
@@ -17,14 +17,14 @@ async function adminCertificateRequest(path, onLogout, { method = 'GET', body } 
     throw new Error('Your administrator session has ended.')
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${auth.token}`,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
-  })
+  }, API_BASE_URL, auth.token)
   const text = await response.text()
   let result
   try {

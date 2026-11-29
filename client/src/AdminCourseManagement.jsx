@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { isInvalidSessionResponse } from './auth-session.js'
+import {
+  beginAuthSessionOperation,
+  fetchWithAuth,
+  getFreshAccessToken,
+  isInvalidSessionResponse,
+  refreshAuthSession,
+} from './auth-session.js'
 import { API_BASE_URL } from './api-base-url.js'
 import { parseManualTranscript } from './srt-transcript.js'
 import AdminCertificateManagement from './AdminCertificateManagement.jsx'
@@ -198,7 +204,7 @@ function emptyCourse() {
     generateCertificate: true,
     assignments: [],
     quizzes: [],
-    status: 'draft',
+    status: 'published',
     modules: [],
   }
 }
@@ -240,7 +246,7 @@ function emptyContentItem(type) {
         title: 'New quiz',
         passingPercentage: 70,
         maxAttempts: 3,
-        timeLimitMinutes: 0,
+        timeLimitMinutes: 30,
         requiredForCertificate: true,
         questions: [],
       },
@@ -272,7 +278,7 @@ function emptyContentItem(type) {
     ...(type === 'video-lesson' ? { attentionCheck: emptyAttentionCheck() } : {}),
     dueDate: '',
     points: type === 'assignment' ? 100 : 0,
-    ...(type === 'assignment' ? { passingMarks: '', rubric: [] } : {}),
+    ...(type === 'assignment' ? { passingMarks: 70, rubric: [] } : {}),
   }
 }
 
@@ -587,6 +593,19 @@ function apiErrorMessage(result) {
   return firstErrorMessage(result)
 }
 
+function createQuizGenerationRequestId() {
+  const bytes = new Uint8Array(16)
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    bytes.forEach((_, index) => { bytes[index] = Math.floor(Math.random() * 256) })
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 async function adminCourseRequest(path, onLogout, { method = 'GET', body, signal } = {}) {
   let auth
   try {
@@ -599,7 +618,7 @@ async function adminCourseRequest(path, onLogout, { method = 'GET', body, signal
     onLogout()
     throw new Error('Your administrator session has ended.')
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${auth.token}`,
@@ -607,7 +626,7 @@ async function adminCourseRequest(path, onLogout, { method = 'GET', body, signal
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
     ...(signal ? { signal } : {}),
-  })
+  }, API_BASE_URL, auth.token)
   const text = await response.text()
   let result
   try {
@@ -624,7 +643,7 @@ async function adminCourseRequest(path, onLogout, { method = 'GET', body, signal
   return result
 }
 
-function adminToken(onLogout) {
+async function adminToken(onLogout) {
   let auth
   try {
     auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
@@ -636,63 +655,101 @@ function adminToken(onLogout) {
     onLogout()
     throw new Error('Your administrator session has ended.')
   }
-  return auth.token
+  const token = await getFreshAccessToken(API_BASE_URL, auth.token)
+  let latestAuth
+  try {
+    latestAuth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
+  } catch {
+    onLogout()
+    throw new Error('Your saved administrator session is invalid. Please sign in again.')
+  }
+  if (latestAuth?.user?.role !== 'main_admin') {
+    onLogout()
+    throw new Error('Your administrator session has ended.')
+  }
+  return token
 }
 
-function uploadWithProgress(path, file, onLogout, onProgress, fields = {}, timeout = 10 * 60 * 1000) {
+async function uploadWithProgress(path, file, onLogout, onProgress, fields = {}, timeout = 10 * 60 * 1000) {
+  const token = await adminToken(onLogout)
+  const formData = new FormData()
+  formData.append('file', file)
+  for (const [name, value] of Object.entries(fields)) formData.append(name, value)
+  const uploadUrl = `${API_BASE_URL}${path}`
+  const isCourseVideoUpload = /\/media\/video\/?$/.test(path)
+  const logVideoStage = (stage, details = {}) => {
+    if (isCourseVideoUpload) console.info('[course-video-upload]', { stage, ...details })
+  }
+
   return new Promise((resolve, reject) => {
-    let token
-    try {
-      token = adminToken(onLogout)
-    } catch (error) {
-      reject(error)
-      return
+    const send = (accessToken, retried = false) => {
+      const request = new XMLHttpRequest()
+      request.open('POST', uploadUrl)
+      request.setRequestHeader('Authorization', `Bearer ${accessToken}`)
+      request.upload.addEventListener('progress', (event) => {
+        if (event.lengthComputable) {
+          onProgress(Math.round((event.loaded / event.total) * 100))
+          if (event.loaded === event.total) logVideoStage('browser_request_body_sent', { bytes: event.total })
+        }
+      })
+      request.addEventListener('load', () => {
+        logVideoStage('server_response_received', { status: request.status })
+        let result
+        try {
+          result = request.responseText ? JSON.parse(request.responseText) : {}
+        } catch {
+          reject(new Error(`The server returned an invalid upload response (HTTP ${request.status || 'unknown'}).`))
+          return
+        }
+        if (isInvalidSessionResponse({ status: request.status }, result)) {
+          if (!retried) {
+            let currentAuth
+            try {
+              currentAuth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
+            } catch {
+              currentAuth = null
+            }
+            void refreshAuthSession(API_BASE_URL, {
+              ...currentAuth,
+              token: accessToken,
+            }).then((refreshedAuth) => {
+              if (refreshedAuth?.token && refreshedAuth.token !== accessToken) {
+                send(refreshedAuth.token, true)
+                return
+              }
+              onLogout()
+              reject(new Error('Your session expired. Please sign in again.'))
+            }).catch((refreshError) => {
+              onLogout()
+              reject(refreshError instanceof Error
+                ? refreshError
+                : new Error('Your session could not be refreshed. Please sign in again.'))
+            })
+            return
+          }
+          onLogout()
+        }
+        if (request.status < 200 || request.status >= 300) {
+          reject(new Error(apiErrorMessage(result) || `The upload failed (HTTP ${request.status || 'unknown'}).`))
+          return
+        }
+        resolve(result)
+      })
+      request.addEventListener('error', () => {
+        logVideoStage('network_error')
+        reject(new Error('The upload connection failed. Check your connection and try again.'))
+      })
+      request.addEventListener('abort', () => reject(new Error('The upload was cancelled.')))
+      request.addEventListener('timeout', () => {
+        logVideoStage('request_timeout', { timeout_ms: timeout })
+        reject(new Error('The upload timed out before the server confirmed it. Retry the upload.'))
+      })
+      request.timeout = timeout
+      logVideoStage('request_started', { url: uploadUrl, bytes: file.size })
+      request.send(formData)
     }
-    const formData = new FormData()
-    formData.append('file', file)
-    for (const [name, value] of Object.entries(fields)) formData.append(name, value)
-    const request = new XMLHttpRequest()
-    const uploadUrl = `${API_BASE_URL}${path}`
-    const isCourseVideoUpload = /\/media\/video\/?$/.test(path)
-    const logVideoStage = (stage, details = {}) => {
-      if (isCourseVideoUpload) console.info('[course-video-upload]', { stage, ...details })
-    }
-    request.open('POST', uploadUrl)
-    request.setRequestHeader('Authorization', `Bearer ${token}`)
-    request.upload.addEventListener('progress', (event) => {
-      if (event.lengthComputable) {
-        onProgress(Math.round((event.loaded / event.total) * 100))
-        if (event.loaded === event.total) logVideoStage('browser_request_body_sent', { bytes: event.total })
-      }
-    })
-    request.addEventListener('load', () => {
-      logVideoStage('server_response_received', { status: request.status })
-      let result
-      try {
-        result = request.responseText ? JSON.parse(request.responseText) : {}
-      } catch {
-        reject(new Error(`The server returned an invalid upload response (HTTP ${request.status || 'unknown'}).`))
-        return
-      }
-      if (isInvalidSessionResponse({ status: request.status }, result)) onLogout()
-      if (request.status < 200 || request.status >= 300) {
-        reject(new Error(apiErrorMessage(result) || `The upload failed (HTTP ${request.status || 'unknown'}).`))
-        return
-      }
-      resolve(result)
-    })
-    request.addEventListener('error', () => {
-      logVideoStage('network_error')
-      reject(new Error('The upload connection failed. Check your connection and try again.'))
-    })
-    request.addEventListener('abort', () => reject(new Error('The upload was cancelled.')))
-    request.addEventListener('timeout', () => {
-      logVideoStage('request_timeout', { timeout_ms: timeout })
-      reject(new Error('The upload timed out before the server confirmed it. Retry the upload.'))
-    })
-    request.timeout = timeout
-    logVideoStage('request_started', { url: uploadUrl, bytes: file.size })
-    request.send(formData)
+
+    send(token)
   })
 }
 
@@ -1367,6 +1424,7 @@ export default function AdminCourseManagement({ onLogout }) {
   const [aiQuestionTypes, setAiQuestionTypes] = useState(['multiple-choice'])
   const [aiLessonContent, setAiLessonContent] = useState('')
   const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false)
+  const [quizGenerationStatus, setQuizGenerationStatus] = useState('')
   const [panelError, setPanelError] = useState('')
   const [transcriptUploadError, setTranscriptUploadError] = useState('')
   const [manualTranscriptEditorOpen, setManualTranscriptEditorOpen] = useState(false)
@@ -1381,7 +1439,14 @@ export default function AdminCourseManagement({ onLogout }) {
   const pendingAssets = useRef([])
   const thumbnailPreviewUrl = useRef('')
   const activeVideoUploadRef = useRef(null)
+  const activeContentEditorRef = useRef(activeContentEditor)
+  const quizGenerationActive = useRef(false)
+  const quizGenerationRequestIds = useRef(new Map())
   const pendingVideoVerificationsRef = useRef(new Map())
+
+  useEffect(() => {
+    activeContentEditorRef.current = activeContentEditor
+  }, [activeContentEditor])
 
   useEffect(() => {
     setManualTranscriptEditorOpen(false)
@@ -1617,7 +1682,7 @@ export default function AdminCourseManagement({ onLogout }) {
           body: draftPayload,
         })
         setEditingId(result.course._id)
-        setCourse((current) => ({ ...current, _id: result.course._id, status: 'draft' }))
+        setCourse((current) => ({ ...current, _id: result.course._id }))
         originalAssets.current = collectCourseAssets(draftPayload)
       }
       setStep(2)
@@ -1862,6 +1927,7 @@ export default function AdminCourseManagement({ onLogout }) {
     setActiveContentEditor({ moduleIndex, itemIndex: -1 })
     setContentDraft(emptyContentItem('video-lesson'))
     setAiLessonContent('')
+    setQuizGenerationStatus('')
     setPanelError('')
     setError('')
   }
@@ -1891,6 +1957,7 @@ export default function AdminCourseManagement({ onLogout }) {
     setAiQuestionCount(5)
     setAiDifficulty('intermediate')
     setAiQuestionTypes(['multiple-choice'])
+    setQuizGenerationStatus('')
     setTranscriptUploadError('')
     setPanelError('')
   }
@@ -2021,6 +2088,8 @@ export default function AdminCourseManagement({ onLogout }) {
   }
 
   async function generateQuizQuestions() {
+    if (quizGenerationActive.current) return
+    const generationEditor = activeContentEditor
     if (!aiLessonContent.trim()) {
       setPanelError('Add lesson content for the AI to use when generating questions.')
       return
@@ -2029,32 +2098,107 @@ export default function AdminCourseManagement({ onLogout }) {
       setPanelError('Choose at least one question type.')
       return
     }
+    quizGenerationActive.current = true
     setIsGeneratingQuiz(true)
     setPanelError('')
+    if (activeContentEditorRef.current === generationEditor) {
+      setQuizGenerationStatus('Starting Gemini question generation…')
+    }
     try {
-      const questions = await fetchGeneratedQuestions(aiLessonContent)
+      const questions = await fetchGeneratedQuestions(aiLessonContent, Number(aiQuestionCount), generationEditor)
+      if (activeContentEditorRef.current !== generationEditor) return
       setContentDraft((current) => ({ ...current, quiz: { ...current.quiz, questions: [...current.quiz.questions, ...questions] } }))
     } catch (generationError) {
-      setPanelError(generationError instanceof Error ? generationError.message : 'Quiz questions could not be generated.')
+      if (activeContentEditorRef.current === generationEditor) {
+        setPanelError(generationError instanceof Error ? generationError.message : 'Quiz questions could not be generated.')
+        setQuizGenerationStatus('Question generation failed. No new questions were added; review the error and retry.')
+      }
     } finally {
+      quizGenerationActive.current = false
       setIsGeneratingQuiz(false)
     }
   }
 
-  async function fetchGeneratedQuestions(lessonContent, questionCount = Number(aiQuestionCount)) {
-    const result = await adminCourseRequest('/admin/courses/generate-quiz-questions', onLogout, {
-      method: 'POST',
-      body: { lessonContent, questionCount, difficulty: aiDifficulty, questionTypes: aiQuestionTypes },
-    })
-    return (result.questions || []).map((question) => ({
+  async function fetchGeneratedQuestions(
+    lessonContent,
+    questionCount = Number(aiQuestionCount),
+    editorSession = activeContentEditor,
+  ) {
+    const questionTypes = [...aiQuestionTypes]
+    const difficulty = aiDifficulty
+    const requestFingerprint = JSON.stringify({ lessonContent, questionCount, difficulty, questionTypes })
+    let requestId = quizGenerationRequestIds.current.get(requestFingerprint)
+    if (!requestId) {
+      requestId = createQuizGenerationRequestId()
+      quizGenerationRequestIds.current.set(requestFingerprint, requestId)
+    }
+
+    let job
+    try {
+      job = await adminCourseRequest('/admin/courses/generate-quiz-questions', onLogout, {
+        method: 'POST',
+        body: { lessonContent, questionCount, difficulty, questionTypes, requestId },
+      })
+    } catch (requestError) {
+      if (requestError?.status === 409) {
+        quizGenerationRequestIds.current.delete(requestFingerprint)
+      }
+      throw requestError
+    }
+    if (typeof job.jobId !== 'string' || !job.jobId) {
+      throw new Error('The server did not return a question-generation job ID. Retry to safely check the same request.')
+    }
+
+    while (job.status === 'queued' || job.status === 'running') {
+      const completedCount = Number.isInteger(job.completedCount) ? job.completedCount : 0
+      if (activeContentEditorRef.current === editorSession) {
+        setQuizGenerationStatus(
+          job.status === 'queued'
+            ? 'Gemini question generation is queued…'
+            : `Generating with Gemini… ${completedCount} of ${questionCount} questions ready.`,
+        )
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 1200))
+      job = await adminCourseRequest(
+        `/admin/courses/generate-quiz-questions/${encodeURIComponent(job.jobId)}`,
+        onLogout,
+      )
+    }
+
+    if (job.status === 'failed') {
+      quizGenerationRequestIds.current.delete(requestFingerprint)
+      throw new Error(job.message || 'Gemini could not generate questions. No questions were added.')
+    }
+    if (job.status !== 'completed') {
+      throw new Error('Gemini did not return the requested questions. No questions were added; retry to check the same request.')
+    }
+    const questionsAreValid = Array.isArray(job.questions)
+      && job.questions.length === questionCount
+      && job.questions.every((question) => (
+        question
+        && typeof question.prompt === 'string'
+        && Array.isArray(question.options)
+        && Array.isArray(question.correctOptionIndices)
+      ))
+    if (!questionsAreValid) {
+      quizGenerationRequestIds.current.delete(requestFingerprint)
+      throw new Error('Gemini returned invalid question data. No questions were added; please retry.')
+    }
+
+    quizGenerationRequestIds.current.delete(requestFingerprint)
+    if (activeContentEditorRef.current === editorSession) {
+      setQuizGenerationStatus(`Generated ${job.questions.length} questions. Review and edit them before saving.`)
+    }
+    return job.questions.map((question) => ({
       ...question,
       _localId: localKey(),
-      correctOptionIndices: question.correctOptionIndices || [],
     }))
   }
 
   async function generateAttentionQuestions() {
+    if (quizGenerationActive.current) return
     if (!activeContentEditor || !contentDraft) return
+    const generationEditor = activeContentEditor
     const module = course.modules[activeContentEditor.moduleIndex]
     const questionCount = Number(contentDraft.attentionCheck.questionsDuringVideo)
     const lessonContent = buildAttentionLessonContent(contentDraft, module)
@@ -2070,10 +2214,15 @@ export default function AdminCourseManagement({ onLogout }) {
       setPanelError('Choose at least one question type.')
       return
     }
+    quizGenerationActive.current = true
     setIsGeneratingQuiz(true)
     setPanelError('')
+    if (activeContentEditorRef.current === generationEditor) {
+      setQuizGenerationStatus('Starting Gemini attention-question generation…')
+    }
     try {
-      const questions = await fetchGeneratedQuestions(lessonContent, questionCount)
+      const questions = await fetchGeneratedQuestions(lessonContent, questionCount, generationEditor)
+      if (activeContentEditorRef.current !== generationEditor) return
       setContentDraft((current) => ({
         ...current,
         attentionCheck: {
@@ -2085,8 +2234,12 @@ export default function AdminCourseManagement({ onLogout }) {
         },
       }))
     } catch (generationError) {
-      setPanelError(generationError instanceof Error ? generationError.message : 'Attention check questions could not be generated.')
+      if (activeContentEditorRef.current === generationEditor) {
+        setPanelError(generationError instanceof Error ? generationError.message : 'Attention check questions could not be generated.')
+        setQuizGenerationStatus('Question generation failed. No new questions were added; review the error and retry.')
+      }
     } finally {
+      quizGenerationActive.current = false
       setIsGeneratingQuiz(false)
     }
   }
@@ -2097,6 +2250,7 @@ export default function AdminCourseManagement({ onLogout }) {
     if (!file || !activeContentEditor) return
     const operation = startVideoUpload()
     if (!operation) return
+    const finishAuthOperation = beginAuthSessionOperation()
     setIsUploading('video')
     setPanelError('')
     setVideoUploadStatus('Preparing secure video upload…')
@@ -2138,6 +2292,7 @@ export default function AdminCourseManagement({ onLogout }) {
       if (activeVideoUploadRef.current === operation) activeVideoUploadRef.current = null
       setIsUploading('')
       setUploadProgress(0)
+      finishAuthOperation()
     }
   }
 
@@ -2370,6 +2525,7 @@ export default function AdminCourseManagement({ onLogout }) {
     if (!file) return
     const operation = startVideoUpload()
     if (!operation) return
+    const finishAuthOperation = beginAuthSessionOperation()
     setIsUploading('video')
     setPanelError('')
     setVideoUploadStatus('Preparing secure video upload…')
@@ -2402,6 +2558,7 @@ export default function AdminCourseManagement({ onLogout }) {
       if (activeVideoUploadRef.current === operation) activeVideoUploadRef.current = null
       setIsUploading('')
       setUploadProgress(0)
+      finishAuthOperation()
     }
   }
 
@@ -2460,7 +2617,7 @@ export default function AdminCourseManagement({ onLogout }) {
       title: `${course.modules[moduleIndex].title} Quiz`,
       passingPercentage: 70,
       maxAttempts: 3,
-      timeLimitMinutes: 0,
+      timeLimitMinutes: 30,
       questions: [],
     }
     setQuizTarget({ moduleIndex })
@@ -3022,6 +3179,7 @@ export default function AdminCourseManagement({ onLogout }) {
                           </div>
                           <div className="ac-ai-quiz__types"><span>Question types</span>{[['multiple-choice', 'MCQ'], ['multiple-select', 'Multiple select'], ['true-false', 'True / False']].map(([value, label]) => <label key={value}><input type="checkbox" checked={aiQuestionTypes.includes(value)} onChange={(event) => setAiQuestionTypes((current) => event.target.checked ? [...current, value] : current.filter((type) => type !== value))} />{label}</label>)}</div>
                           <button type="button" className="ac-button ac-button--outline" disabled={isGeneratingQuiz || !isAttentionQuestionCountValid} onClick={generateAttentionQuestions}>{isGeneratingQuiz ? 'Generating…' : `Generate ${attentionQuestionCount} question${attentionQuestionCount === 1 ? '' : 's'} with AI`}</button>
+                          {quizGenerationStatus && <p className="ac-quiz-generation-status" role="status">{quizGenerationStatus}</p>}
                           <h5 className="ac-manual-quiz-heading">Questions (optional)</h5>
                           <p className="ac-manual-quiz-help">Choose exactly {contentDraft.attentionCheck.questionsDuringVideo} question{Number(contentDraft.attentionCheck.questionsDuringVideo) === 1 ? '' : 's'} for playback. Review generated questions or add and edit questions manually. Correct answers are not sent to students.</p>
                           <p className="ac-manual-quiz-help">Selected for playback: {contentDraft.attentionCheck.questions.filter((question) => question.selectedForPlayback).length} / {contentDraft.attentionCheck.questionsDuringVideo}</p>
@@ -3088,6 +3246,7 @@ export default function AdminCourseManagement({ onLogout }) {
                           <div className="ac-form-columns"><label className="ac-field"><span>Questions</span><input type="number" min="1" max="20" value={aiQuestionCount} onChange={(event) => setAiQuestionCount(event.target.value)} /></label><label className="ac-field"><span>Difficulty</span><select value={aiDifficulty} onChange={(event) => setAiDifficulty(event.target.value)}>{Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
                           <div className="ac-ai-quiz__types"><span>Question types</span>{[['multiple-choice', 'MCQ'], ['multiple-select', 'Multiple select'], ['true-false', 'True / False']].map(([value, label]) => <label key={value}><input type="checkbox" checked={aiQuestionTypes.includes(value)} onChange={(event) => setAiQuestionTypes((current) => event.target.checked ? [...current, value] : current.filter((type) => type !== value))} />{label}</label>)}</div>
                           <button type="button" className="ac-button ac-button--outline" disabled={isGeneratingQuiz} onClick={generateQuizQuestions}>{isGeneratingQuiz ? 'Generating…' : 'Generate questions'}</button>
+                          {quizGenerationStatus && <p className="ac-quiz-generation-status" role="status">{quizGenerationStatus}</p>}
                         </section>
                         <h5 className="ac-manual-quiz-heading">Manual questions (optional)</h5>
                         <p className="ac-manual-quiz-help">Generate questions above or add them manually. Review and edit any questions before saving; the quiz needs at least one valid question.</p>

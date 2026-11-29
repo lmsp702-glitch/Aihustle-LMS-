@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './AdminSupport.css'
 import './SupportCenter.css'
 import './AdminFeedback.css'
@@ -20,7 +21,12 @@ async function feedbackRequest(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${getToken()}`)
   if (options.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}/feedback${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/feedback${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   let result
   try {
     result = await response.json()

@@ -162,9 +162,12 @@ export default function NotificationFeed({
             headers: { Authorization: `Bearer ${auth.token}` },
             ...(role === 'student' ? {} : { signal: controller.signal }),
           }
-          const response = role === 'student'
-            ? await fetchWithAuth(`${API_BASE_URL}/notifications/me`, requestOptions, API_BASE_URL, auth.token)
-            : await fetch(`${API_BASE_URL}/notifications/me`, requestOptions)
+          const response = await fetchWithAuth(
+            `${API_BASE_URL}/notifications/me`,
+            requestOptions,
+            API_BASE_URL,
+            auth.token,
+          )
           const result = await response.json()
           if (response.status === 401 || response.status === 403) {
             onLogout()
@@ -232,10 +235,15 @@ export default function NotificationFeed({
         onLogout()
         return
       }
-      const response = await fetch(`${API_BASE_URL}/notifications/${encodeURIComponent(notificationId)}/read`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${auth.token}` },
-      })
+      const response = await fetchWithAuth(
+        `${API_BASE_URL}/notifications/${encodeURIComponent(notificationId)}/read`,
+        {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${auth.token}` },
+        },
+        API_BASE_URL,
+        auth.token,
+      )
       let result
       try {
         result = await response.json()

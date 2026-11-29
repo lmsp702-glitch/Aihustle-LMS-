@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './SupportCenter.css'
 
 const ticketCategories = [
@@ -34,10 +35,10 @@ async function supportRequest(path, options = {}) {
   if (options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
-  const response = await fetch(`${API_BASE_URL}/support${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}/support${path}`, {
     ...options,
     headers,
-  })
+  }, API_BASE_URL, headers.get('Authorization')?.replace(/^Bearer\s+/i, ''))
   let result
   try {
     result = await response.json()
@@ -54,7 +55,12 @@ async function complaintRequest(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${getToken()}`)
   if (options.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}/complaints${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/complaints${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   let result
   try {
     result = await response.json()
@@ -611,9 +617,11 @@ export function SupportTicketDetailPage() {
 
   async function downloadAttachment() {
     try {
-      const response = await fetch(
+      const response = await fetchWithAuth(
         `${API_BASE_URL}/support/tickets/mine/${encodeURIComponent(ticketId)}/attachment?id=${encodeURIComponent(ticket.attachment.id)}`,
         { headers: { Authorization: `Bearer ${getToken()}` } },
+        API_BASE_URL,
+        getToken(),
       )
       if (!response.ok) {
         const result = await response.json().catch(() => ({}))

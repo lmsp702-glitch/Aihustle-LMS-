@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { isInvalidSessionResponse } from './auth-session.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { API_BASE_URL } from './api-base-url.js'
 
 async function adminRequest(path, onLogout, options = {}) {
@@ -9,14 +9,14 @@ async function adminRequest(path, onLogout, options = {}) {
     onLogout()
     throw new Error('Your administrator session has ended.')
   }
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       Authorization: `Bearer ${auth.token}`,
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...options.headers,
     },
-  })
+  }, API_BASE_URL, auth.token)
   const text = await response.text()
   let result
   try {

@@ -181,7 +181,6 @@
 
 .student-notification-bell__icon svg,
 .student-notification-bell__chevron svg,
-.student-notification-bell__item-actions svg,
 .student-notification-bell__view-all svg {
   width: 16px;
   height: 16px;
@@ -238,50 +237,6 @@
   border-radius: 50%;
   background: #d9b34d;
   content: '';
-}
-
-.student-notification-bell__item-actions {
-  position: absolute;
-  top: 15px;
-  right: 24px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .12s ease;
-}
-
-.student-notification-bell__item:hover .student-notification-bell__item-actions,
-.student-notification-bell__item:focus-within .student-notification-bell__item-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.student-notification-bell__item:hover .student-notification-bell__chevron,
-.student-notification-bell__item:focus-within .student-notification-bell__chevron {
-  opacity: 0;
-}
-
-.student-notification-bell__item-actions button {
-  display: grid;
-  width: 23px;
-  height: 23px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid #e5e1d7;
-  border-radius: 6px;
-  background: var(--student-paper, #fffdf7);
-  color: #64736a;
-  cursor: pointer;
-}
-
-.student-notification-bell__item-actions button:hover {
-  border-color: #d8aaa1;
-  background: #fff6f3;
-  color: #a34a3d;
-}
-
-.student-notification-bell__item-actions button:disabled {
-  cursor: wait;
-  opacity: .5;
 }
 
 .student-notification-bell__view-all {
@@ -365,11 +320,6 @@
   color: #b0b9af;
 }
 
-:root[data-theme='dark'] .student-notification-bell__item-actions button {
-  border-color: #45534a;
-  background: #2a342e;
-}
-
 :root[data-theme='dark'] .student-notification-bell__view-all {
   border-color: #456752;
   background: #2b4034;
@@ -391,19 +341,7 @@
   }
 }
 
-@media (hover: none) {
-  .student-notification-bell__item-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .student-notification-bell__chevron {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .student-notification-bell__item-actions,
   .student-notification-bell__skeleton-row {
     animation: none;
     transition: none;

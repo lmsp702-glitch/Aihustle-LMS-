@@ -57,7 +57,12 @@ urlpatterns = [
         name="student-certificate-pdf",
     ),
     path("notifications/me", StudentNotificationsView.as_view(), name="student-notifications"),
-    path("notifications/read-all", StudentNotificationActionView.as_view(), name="student-notifications-read-all"),
+    path(
+        "notifications/read-all",
+        StudentNotificationActionView.as_view(),
+        {"notification_id": "read-all"},
+        name="student-notifications-read-all",
+    ),
     path("notifications/<str:notification_id>/read", StudentNotificationActionView.as_view(), name="student-notification-read"),
     path("notifications/<str:notification_id>", StudentNotificationActionView.as_view(), name="student-notification-delete"),
     path("referrals/me", StudentReferralsView.as_view(), name="student-referrals"),

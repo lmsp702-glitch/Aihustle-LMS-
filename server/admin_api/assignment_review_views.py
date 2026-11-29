@@ -24,6 +24,8 @@ from core.assignment_attempts import (
 )
 from core.cloudinary_storage import is_cloudinary_delivery_url
 from core.mongodb import collection, get_database
+from core.student_notifications import create_student_notification
+from student_api.views import refresh_course_progress
 
 
 logger = logging.getLogger(__name__)
@@ -335,6 +337,7 @@ class AdminAssignmentReviewDetailView(APIView):
                 "reviewStatus": decision,
                 "status": decision,
                 "academicStatus": "Passed" if decision == "approved" else "Failed",
+                "passed": decision == "approved",
                 "finalMarks": marks,
                 "marksObtained": marks,
                 "maximumMarks": maximum_marks,
@@ -366,6 +369,33 @@ class AdminAssignmentReviewDetailView(APIView):
                     {"message": "This assignment submission has already been reviewed or is no longer pending."},
                     status=status.HTTP_409_CONFLICT,
                 )
+            feedback = values["feedback"] or "No additional feedback was provided."
+            try:
+                create_student_notification(
+                    recipient_id=student_id,
+                    event_key=f"assignment-review:{student_id}:{object_id}",
+                    notification_type=f"assignment_{decision}",
+                    title=f"Assignment {decision}"[:160],
+                    message=(
+                        f"{assignment.get('title') or 'Your assignment'} was {decision} "
+                        f"with {marks:g} of {maximum_marks:g} marks. Feedback: {feedback}"
+                    )[:1200],
+                    link=f"/student/assignments?courseId={course_id}",
+                    metadata={
+                        "courseId": str(course_id),
+                        "assignmentId": str(assignment_id),
+                        "submissionId": str(object_id),
+                        "decision": decision,
+                        "marks": marks,
+                        "maximumMarks": maximum_marks,
+                        "feedback": values["feedback"],
+                    },
+                )
+            except (PyMongoError, RuntimeError):
+                logger.exception(
+                    "Assignment review was saved but its Hustler notification could not be created.",
+                    extra={"submission_id": str(object_id)},
+                )
             policy = get_assignment_policy(
                 policies,
                 submission_collections,
@@ -382,6 +412,14 @@ class AdminAssignmentReviewDetailView(APIView):
                     status=status.HTTP_503_SERVICE_UNAVAILABLE,
                 )
             updated["attemptState"] = assignment_policy_status(policy, now=now)
+            try:
+                course_progress = refresh_course_progress(student_id, enrollment, course)
+            except (PyMongoError, RuntimeError):
+                logger.exception("Assignment review was saved but course progress could not be updated.")
+                return Response(
+                    {"message": "The review was saved, but course progress could not be updated. Refresh and retry."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
         except (PyMongoError, RuntimeError):
             logger.exception("Could not save an Admin assignment review.")
             return Response(
@@ -391,7 +429,10 @@ class AdminAssignmentReviewDetailView(APIView):
         review = _public_review(updated)
         if review is None:
             return Response({"message": "The reviewed submission is not available."}, status=status.HTTP_404_NOT_FOUND)
-        return Response({"review": review})
+        return Response({
+            "review": review,
+            "courseProgress": course_progress["percentage"],
+        })
 
 
 class AdminAssignmentReviewFileView(APIView):

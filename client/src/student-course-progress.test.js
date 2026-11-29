@@ -45,11 +45,66 @@ test('updates progress and status from completed and in-progress course activity
     ],
   })
 
-  assert.equal(progress.completedCount, 3)
+  assert.equal(progress.completedCount, 2)
   assert.equal(progress.totalCount, 4)
-  assert.equal(progress.percentage, 75)
+  assert.equal(progress.percentage, 50)
   assert.equal(progress.status, 'in-progress')
   assert.equal(progress.lastActivity, '2026-11-28T12:00:00Z')
+})
+
+test('only an Admin-approved passing assignment counts as complete', () => {
+  const assignment = [{ type: 'assignment', id: 'assignment-1' }]
+  const submissions = [
+    { status: 'submitted', reviewStatus: 'pending', assignmentId: 'assignment-1' },
+    { status: 'rejected', reviewStatus: 'rejected', academicStatus: 'Failed', assignmentId: 'assignment-1' },
+    {
+      status: 'approved',
+      reviewStatus: 'approved',
+      academicStatus: 'Passed',
+      passed: true,
+      finalMarks: 70,
+      passingMarks: 70,
+      assignmentId: 'assignment-1',
+    },
+  ]
+
+  for (const submission of submissions.slice(0, 2)) {
+    const progress = getCourseActivityProgress({
+      activities: assignment,
+      enrollment: {},
+      assignmentSubmissions: [submission],
+    })
+    assert.equal(progress.completedCount, 0)
+    assert.equal(progress.percentage, 0)
+  }
+
+  const approvedProgress = getCourseActivityProgress({
+    activities: assignment,
+    enrollment: {},
+    assignmentSubmissions: [submissions[2]],
+  })
+  assert.equal(approvedProgress.completedCount, 1)
+  assert.equal(approvedProgress.percentage, 100)
+  assert.equal(approvedProgress.status, 'completed')
+})
+
+test('does not count an approved assignment when marks are below the passing threshold', () => {
+  const progress = getCourseActivityProgress({
+    activities: [{ type: 'assignment', id: 'assignment-1' }],
+    enrollment: {},
+    assignmentSubmissions: [{
+      status: 'approved',
+      reviewStatus: 'approved',
+      academicStatus: 'Passed',
+      passed: true,
+      finalMarks: 69,
+      passingMarks: 70,
+      assignmentId: 'assignment-1',
+    }],
+  })
+
+  assert.equal(progress.completedCount, 0)
+  assert.equal(progress.percentage, 0)
 })
 
 test('shows a started failed quiz as in progress without counting it as complete', () => {

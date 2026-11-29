@@ -164,11 +164,11 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 
     try {
       setIsUploadingAvatar(true)
-      const response = await fetch(`${API_BASE_URL}/student/profile/avatar`, {
+      const response = await fetchWithAuth(`${API_BASE_URL}/student/profile/avatar`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${auth.token}` },
         body: formData,
-      })
+      }, API_BASE_URL, auth.token)
       const result = await response.json()
       if (!response.ok) throw new Error(result.message || 'Could not upload avatar.')
 

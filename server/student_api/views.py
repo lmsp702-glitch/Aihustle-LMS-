@@ -3,11 +3,15 @@ import logging
 import math
 import re
 import secrets
+import urllib.error
+import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from bson import ObjectId
 from bson.errors import InvalidId
+from cloudinary.utils import private_download_url
 from drf_spectacular.utils import extend_schema
 from django.http import FileResponse, HttpResponse, HttpResponseRedirect
 from gridfs import GridFSBucket
@@ -23,20 +27,28 @@ from rest_framework.views import APIView
 
 from authentication.approval import is_hustler_account
 from core.assignment_attempts import (
+    ASSIGNMENT_DEADLINE_DAYS,
     AssignmentPolicyError,
     assignment_policy_status,
+    enrollment_started_at,
     get_assignment_policy,
+)
+from core.course_progress import (
+    assignment_submission_is_passed,
+    calculate_course_progress,
 )
 from core.cloudinary_storage import (
     CloudinaryConfigurationError,
     CloudinaryStorageError,
     MediaValidationError,
+    configure_cloudinary,
     delete_media,
     is_cloudinary_delivery_url,
     upload_media,
 )
 from core.mongo import serialize_document
 from core.mongodb import collection, get_database
+from core.student_notifications import create_student_notification
 from student_api.certificate_generation import (
     CertificateRenderError,
     issue_course_completion_certificate,
@@ -45,6 +57,13 @@ from student_api.certificate_generation import (
 
 
 logger = logging.getLogger(__name__)
+
+REFERRAL_CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+REFERRAL_CODE_LENGTH = 6
+REFERRAL_CODE_EXPIRY_DAYS = 15
+REFERRAL_CODE_DAILY_LIMIT = 5
+REFERRAL_CODE_TOTAL_LIMIT = 20
+REFERRAL_CODE_GENERATION_ATTEMPTS = 10
 
 
 def _id_value(value):
@@ -94,8 +113,9 @@ def _object_id(value):
 
 
 def _user_query(user):
-    values = [user.id]
-    object_id = _object_id(user.id)
+    user_id = getattr(user, "id", user)
+    values = [user_id]
+    object_id = _object_id(user_id)
     if object_id is not None:
         values.append(object_id)
     return {
@@ -317,6 +337,22 @@ def _course_quizzes(course):
         key = str(quiz.get("_id") or quiz.get("id") or quiz.get("title"))
         unique[key] = quiz
     return list(unique.values())
+
+
+def _course_activity_definitions(course_id, course):
+    activities = []
+    for activity_type, items in (
+        ("video-lesson", _course_lessons(course or {})),
+        ("quiz", _course_quizzes(course or {})),
+        ("assignment", _course_assignments(course_id, course) if course_id else []),
+    ):
+        for item in items:
+            if activity_type == "quiz" and isinstance(item.get("quiz"), dict):
+                item = item["quiz"]
+            activity_id = item.get("_id") or item.get("id")
+            if activity_id is not None:
+                activities.append({"type": activity_type, "id": str(activity_id)})
+    return activities
 
 
 def _quiz_attempts_for(user, course_id, quiz_id):
@@ -679,6 +715,7 @@ def _decorate_enrollment(user, enrollment):
     course = _course_document(course_id) if course_id else None
     public_course = _public_course(course) if course else None
     assignment_submissions = _student_submissions(user, course_id, course) if course_id else []
+    quiz_attempts = _student_quiz_attempts(user, course_id) if course_id else []
     if public_course and _is_hustler_user(user):
         states = _assignment_policy_states(user, course_id, course, enrollment)
         _attach_assignment_policy_states(public_course, states)
@@ -686,12 +723,60 @@ def _decorate_enrollment(user, enrollment):
             assignment_id = submission.get("assignmentId") or submission.get("assignment_id")
             if assignment_id and str(assignment_id) in states:
                 submission["attemptState"] = states[str(assignment_id)]
+    progress = calculate_course_progress(
+        _course_activity_definitions(course_id, course),
+        enrollment,
+        quiz_attempts,
+        assignment_submissions,
+    )
+    progress_fields = _persist_course_progress(enrollment, progress)
     result["courseId"] = public_course if public_course else _id_value(
         enrollment.get("courseId", enrollment.get("course_id"))
     )
+    result.update(progress_fields)
     result["assignmentSubmissions"] = assignment_submissions
-    result["quizAttempts"] = _student_quiz_attempts(user, course_id) if course_id else []
+    result["quizAttempts"] = quiz_attempts
     return result
+
+
+def _course_progress_fields(enrollment, progress):
+    status_value = "completed" if progress["status"] == "completed" else enrollment.get("status")
+    if status_value == "completed" and progress["status"] != "completed":
+        status_value = "in-progress"
+    return {
+        "courseProgress": progress["percentage"],
+        "status": status_value or "in-progress",
+    }
+
+
+def _persist_course_progress(enrollment, progress):
+    fields = _course_progress_fields(enrollment, progress)
+    if any(enrollment.get(key) != value for key, value in fields.items()):
+        if enrollment.get("_id") is None:
+            raise RuntimeError("The enrollment could not be updated with course progress.")
+        result = collection("enrollments").update_one(
+            {"_id": enrollment["_id"]},
+            {"$set": fields},
+        )
+        if isinstance(getattr(result, "matched_count", None), int) and result.matched_count == 0:
+            raise RuntimeError("The enrollment could not be updated with course progress.")
+    return fields
+
+
+def refresh_course_progress(user_id, enrollment, course):
+    course_id = _enrollment_course_id(enrollment)
+    quiz_attempts = _student_quiz_attempts(user_id, course_id) if course_id else []
+    assignment_submissions = _student_submissions(user_id, course_id, course) if course_id else []
+    progress = calculate_course_progress(
+        _course_activity_definitions(course_id, course),
+        enrollment,
+        quiz_attempts,
+        assignment_submissions,
+    )
+    return {
+        **progress,
+        **_persist_course_progress(enrollment, progress),
+    }
 
 
 def _active_user(request):
@@ -799,6 +884,19 @@ class EnrollmentListCreateView(StudentAPIView):
                 )
             return Response({"enrollment": decorated})
         document["_id"] = result.inserted_id
+        if _is_hustler_user(request.user):
+            _create_notification_best_effort(
+                recipient_id=request.user.id,
+                event_key=f"course-assigned:{request.user.id}:{result.inserted_id}",
+                notification_type="course_assigned",
+                title="New course added",
+                message=f"You are now enrolled in {course.get('title') or course.get('name') or 'a course'}.",
+                link=f"/student/course/{normalized_course_id}/learn",
+                metadata={
+                    "courseId": normalized_course_id,
+                    "enrollmentId": str(result.inserted_id),
+                },
+            )
         try:
             decorated = _decorate_enrollment(request.user, document)
         except (AssignmentPolicyError, PyMongoError, RuntimeError):
@@ -862,12 +960,28 @@ class EnrollmentProgressView(StudentAPIView):
         elif request.data.get("completed") is False:
             completed_ids.discard(lesson_id)
             updates["completedLessonIds"] = sorted(completed_ids)
-        lessons = _course_lessons(course or {})
-        total_lessons = len(lessons)
-        completed_count = len(completed_ids)
-        progress = round(completed_count * 100 / total_lessons) if total_lessons else 0
-        updates["courseProgress"] = progress
-        updates["status"] = "completed" if total_lessons and progress >= 100 else "in-progress"
+        progress_enrollment = {
+            **enrollment,
+            "completedLessonIds": sorted(completed_ids),
+            "startedLessonIds": updates.get(
+                "startedLessonIds",
+                enrollment.get("startedLessonIds", []),
+            ),
+        }
+        try:
+            progress = calculate_course_progress(
+                _course_activity_definitions(course_id, course),
+                progress_enrollment,
+                _student_quiz_attempts(request.user, course_id),
+                _student_submissions(request.user, course_id, course),
+            )
+        except (PyMongoError, RuntimeError):
+            logger.exception("Could not recalculate course progress after lesson activity.")
+            return Response(
+                {"message": "Course progress could not be updated. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        updates.update(_course_progress_fields(enrollment, progress))
         updates["updatedAt"] = datetime.now(timezone.utc)
         updated = collection("enrollments").find_one_and_update(
             {"_id": enrollment["_id"], **_user_query(request.user)},
@@ -1000,9 +1114,21 @@ class StudentLearningSummaryView(StudentAPIView):
                 1 for lesson in lessons
                 if str(lesson.get("_id")) in started_ids and str(lesson.get("_id")) not in completed_ids
             )
-            if enrollment.get("status") == "completed" or (lessons and completed >= len(lessons)):
-                completed_courses += 1
             if course:
+                try:
+                    course_progress = refresh_course_progress(
+                        request.user.id,
+                        enrollment,
+                        course,
+                    )
+                except (AssignmentPolicyError, PyMongoError, RuntimeError):
+                    logger.exception("Could not recalculate course progress for the learning summary.")
+                    return Response(
+                        {"message": "Course progress could not be loaded. Please try again."},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                if course_progress["status"] == "completed":
+                    completed_courses += 1
                 submissions = _student_submissions(request.user, course_id, course)
                 submitted_ids = {
                     str(item.get("assignmentId") or item.get("assignment_id"))
@@ -1013,6 +1139,8 @@ class StudentLearningSummaryView(StudentAPIView):
                     1 for assignment in _course_assignments(course_id, course)
                     if str(assignment.get("_id") or assignment.get("id")) not in submitted_ids
                 )
+            elif enrollment.get("status") == "completed":
+                completed_courses += 1
         total_days = {
             item.get("activityDate") or item.get("date")
             for item in collection("learning_activity").find(_user_query(request.user)).limit(1000)
@@ -1217,6 +1345,14 @@ class StudentCertificatesView(StudentAPIView):
             course = _course_document(course_id)
             if course is None:
                 continue
+            try:
+                course_progress = refresh_course_progress(request.user.id, enrollment, course)
+            except (PyMongoError, RuntimeError):
+                logger.exception("Could not recalculate course progress for certificates.")
+                return Response(
+                    {"message": "Course progress could not be loaded. Please try again."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
             seen_course_ids.add(course_key)
             lessons = _course_lessons(course)
             required_lessons = [
@@ -1254,10 +1390,13 @@ class StudentCertificatesView(StudentAPIView):
                     })
             submissions = _student_submissions(request.user, course_id, course)
             submissions_by_assignment = {}
+            passed_assignment_ids = set()
             for submission in submissions:
                 assignment_id = submission.get("assignmentId") or submission.get("assignment_id")
                 if assignment_id:
                     submissions_by_assignment[str(assignment_id)] = submission
+                    if assignment_submission_is_passed(submission):
+                        passed_assignment_ids.add(str(assignment_id))
             course_assignments = [
                 assignment for assignment in _course_assignments(course_id, course)
                 if assignment.get("requiredForCertificate") is not False
@@ -1268,16 +1407,21 @@ class StudentCertificatesView(StudentAPIView):
                     continue
                 submission = submissions_by_assignment.get(str(assignment_id))
                 submission_status = str((submission or {}).get("status", "")).lower()
-                if submission_status not in {"graded", "approved", "completed"}:
+                if str(assignment_id) not in passed_assignment_ids:
+                    review_status = str((submission or {}).get("reviewStatus", "")).lower()
+                    academic_status = str((submission or {}).get("academicStatus", "")).lower()
                     pending.append({
                         "type": "assignment",
                         "id": str(assignment_id),
                         "title": assignment.get("title") or "Assignment",
                         "status": (
                             "resubmit"
-                            if submission_status in {"returned", "resubmit"}
+                            if submission_status in {"returned", "resubmit", "rejected", "failed"}
+                            or review_status == "rejected"
+                            or academic_status == "failed"
                             else "awaiting-review"
-                            if submission is not None
+                            if submission_status in {"submitted", "pending"}
+                            or review_status in {"pending", "submitted"}
                             else "not-submitted"
                         ),
                     })
@@ -1322,16 +1466,24 @@ class StudentCertificatesView(StudentAPIView):
                 certificate.setdefault("completedAt", certificate.get("issuedAt") or certificate.get("issued_at"))
                 certificate.pop("templateSnapshot", None)
                 certificate.pop("renderVersion", None)
-            progress = enrollment.get("courseProgress")
-            if progress is None:
-                progress = round(
-                    len(completed_ids) * 100 / len(lessons)
-                ) if lessons else 0
+                if _is_hustler_user(request.user):
+                    _create_notification_best_effort(
+                        recipient_id=request.user.id,
+                        event_key=f"certificate-available:{request.user.id}:{course_key}",
+                        notification_type="certificate_available",
+                        title="Your certificate is ready",
+                        message=f"Your certificate for {certificate.get('courseName') or 'the completed course'} is available to view and download.",
+                        link="/student/certificates",
+                        metadata={
+                            "courseId": course_key,
+                            "certificateId": str(certificate.get("certificateId")),
+                        },
+                    )
             certificates.append({
                 "courseId": course_key,
                 "courseName": course.get("title") or course.get("name") or "Course",
                 "thumbnailUrl": course.get("thumbnailUrl") or course.get("thumbnail_url"),
-                "progress": {"percentage": max(0, min(100, float(progress or 0)))},
+                "progress": {"percentage": course_progress["percentage"]},
                 "pendingRequirements": pending,
                 "certificate": certificate,
             })
@@ -1432,30 +1584,294 @@ class NotificationsAPIView(APIView):
             )
 
 
+def _student_notification_query(user):
+    user_id = getattr(user, "id", user)
+    values = [str(user_id)]
+    object_id = _object_id(user_id)
+    if object_id is not None:
+        values.append(object_id)
+    recipient_fields = ("recipientId", "studentId", "student_id", "userId", "user_id")
+    return _combine(
+        {
+            "$or": [
+                {"recipientRole": "student"},
+                {"recipientRole": {"$exists": False}},
+            ]
+        },
+        {
+            "$or": [
+                {field: value}
+                for field in recipient_fields
+                for value in values
+            ]
+        },
+        {"deletedAt": None},
+    )
+
+
+def _unread_student_notification_query():
+    return _combine(
+        {"isRead": {"$ne": True}},
+        {"readAt": None},
+    )
+
+
+def _create_notification_best_effort(**notification):
+    try:
+        return create_student_notification(**notification)
+    except (PyMongoError, RuntimeError):
+        logger.exception(
+            "Could not save a Hustler notification.",
+            extra={"notification_type": notification.get("notification_type")},
+        )
+        return None
+
+
+def _assignment_due_date(assignment, enrollment):
+    for key in ("dueDate", "due_at", "deadlineAt", "deadline_at"):
+        value = assignment.get(key)
+        if value is not None:
+            parsed = _coerce_datetime(value)
+            if parsed != datetime.min.replace(tzinfo=timezone.utc):
+                return parsed
+    try:
+        return enrollment_started_at(enrollment) + timedelta(days=ASSIGNMENT_DEADLINE_DAYS)
+    except AssignmentPolicyError:
+        return None
+
+
+def _create_daily_student_reminders(user):
+    if not _is_hustler_user(user):
+        return
+
+    now = datetime.now(timezone.utc)
+    reminder_date = now.date().isoformat()
+    enrollments = collection("enrollments").find(_user_query(user)).sort(
+        "createdAt", -1
+    ).limit(500)
+    for enrollment in enrollments:
+        course_id = _enrollment_course_id(enrollment)
+        course = _course_document(course_id) if course_id else None
+        if course is None:
+            continue
+
+        lessons = _course_lessons(course)
+        quizzes = _course_quizzes(course)
+        assignments = _course_assignments(course_id, course)
+        completed_lesson_ids = {
+            str(value) for value in enrollment.get("completedLessonIds", [])
+        }
+        pending_lessons = [
+            lesson for lesson in lessons
+            if lesson.get("_id") and str(lesson["_id"]) not in completed_lesson_ids
+        ]
+        quiz_attempts = _student_quiz_attempts(user, course_id)
+        passed_quiz_ids = {
+            str(attempt.get("quizId") or attempt.get("quiz_id"))
+            for attempt in quiz_attempts
+            if attempt.get("passed") is True
+            and attempt.get("status") in {"submitted", "completed"}
+        }
+        pending_quizzes = [
+            quiz for quiz in quizzes
+            if (quiz.get("_id") or quiz.get("id"))
+            and str(quiz.get("_id") or quiz.get("id")) not in passed_quiz_ids
+        ]
+        submissions = _student_submissions(user, course_id, course)
+        submissions_by_assignment = {}
+        passed_assignment_ids = set()
+        for submission in submissions:
+            assignment_id = submission.get("assignmentId") or submission.get("assignment_id")
+            if not assignment_id:
+                continue
+            submissions_by_assignment.setdefault(str(assignment_id), []).append(submission)
+            if assignment_submission_is_passed(submission):
+                passed_assignment_ids.add(str(assignment_id))
+
+        pending_assignments = [
+            assignment for assignment in assignments
+            if (assignment.get("_id") or assignment.get("id"))
+            and str(assignment.get("_id") or assignment.get("id")) not in passed_assignment_ids
+        ]
+        if not pending_lessons and not pending_quizzes and not pending_assignments:
+            continue
+
+        assignments_to_submit = []
+        assignments_awaiting_review = []
+        assignments_to_resubmit = []
+        due_candidates = []
+        for assignment in pending_assignments:
+            assignment_id = str(assignment.get("_id") or assignment.get("id"))
+            assignment_submissions = submissions_by_assignment.get(assignment_id, [])
+            latest = max(
+                assignment_submissions,
+                key=lambda item: _coerce_datetime(
+                    item.get("submittedAt") or item.get("createdAt") or item.get("created_at")
+                ),
+                default=None,
+            )
+            if latest is None:
+                assignments_to_submit.append(assignment)
+            elif (
+                str(latest.get("reviewStatus") or "").lower() in {"", "pending", "submitted"}
+                and str(latest.get("status") or "").lower() in {"submitted", "pending"}
+            ):
+                assignments_awaiting_review.append(assignment)
+            else:
+                assignments_to_resubmit.append(assignment)
+
+            deadline = _assignment_due_date(assignment, enrollment)
+            waiting_for_review = (
+                latest is not None
+                and str(latest.get("reviewStatus") or "").lower() in {"", "pending", "submitted"}
+                and str(latest.get("status") or "").lower() in {"submitted", "pending"}
+            )
+            if deadline is not None and not waiting_for_review:
+                due_candidates.append((deadline, assignment, latest))
+
+        pending_parts = []
+        if pending_lessons:
+            pending_parts.append(
+                f"{len(pending_lessons)} {'lesson' if len(pending_lessons) == 1 else 'lessons'}"
+            )
+        if pending_quizzes:
+            pending_parts.append(
+                f"{len(pending_quizzes)} {'quiz' if len(pending_quizzes) == 1 else 'quizzes'}"
+            )
+        if assignments_to_submit:
+            pending_parts.append(
+                f"{len(assignments_to_submit)} {'assignment' if len(assignments_to_submit) == 1 else 'assignments'} to submit"
+            )
+        if assignments_to_resubmit:
+            pending_parts.append(
+                f"{len(assignments_to_resubmit)} {'assignment' if len(assignments_to_resubmit) == 1 else 'assignments'} to resubmit"
+            )
+        if assignments_awaiting_review:
+            pending_parts.append(
+                f"{len(assignments_awaiting_review)} {'assignment' if len(assignments_awaiting_review) == 1 else 'assignments'} awaiting Admin review"
+            )
+
+        course_title = course.get("title") or course.get("name") or "your course"
+        due_message = ""
+        if due_candidates:
+            nearest_due, nearest_assignment, _latest = min(
+                due_candidates, key=lambda item: item[0]
+            )
+            due_label = "Overdue" if nearest_due < now else "Next due"
+            formatted_due = nearest_due.strftime("%b %d").replace(" 0", " ")
+            due_message = (
+                f"{due_label}: {nearest_assignment.get('title') or 'Assignment'} · "
+                f"{formatted_due}."
+            )
+            if nearest_due <= now + timedelta(hours=24) and nearest_due > now:
+                create_student_notification(
+                    recipient_id=user.id,
+                    event_key=(
+                        f"assignment-due:{user.id}:{enrollment.get('_id')}:"
+                        f"{nearest_assignment.get('_id') or nearest_assignment.get('id')}:"
+                        f"{nearest_due.isoformat()}"
+                    ),
+                    notification_type="assignment_due",
+                    title="Assignment deadline approaching",
+                    message=(
+                        f"{nearest_assignment.get('title') or 'Your assignment'} in {course_title} "
+                        f"is due by {nearest_due.strftime('%b %d, %H:%M UTC').replace(' 0', ' ')}."
+                    ),
+                    link="/student/assignments",
+                    metadata={
+                        "courseId": str(course_id),
+                        "enrollmentId": str(enrollment.get("_id")),
+                        "assignmentId": str(nearest_assignment.get("_id") or nearest_assignment.get("id")),
+                        "dueAt": nearest_due.isoformat(),
+                    },
+                )
+
+        create_student_notification(
+            recipient_id=user.id,
+            event_key=f"course-incomplete:{user.id}:{enrollment.get('_id')}:{reminder_date}",
+            notification_type="course_incomplete",
+            title=f"Continue {course_title}"[:160],
+            message=(
+                f"{course_title} · Still pending: {', '.join(pending_parts)}."
+                f"{f' {due_message}' if due_message else ''}"
+            )[:1200],
+            link=f"/student/course/{course_id}/learn",
+            metadata={
+                "courseId": str(course_id),
+                "enrollmentId": str(enrollment.get("_id")),
+                "reminderDate": reminder_date,
+                "pendingLessons": len(pending_lessons),
+                "pendingQuizzes": len(pending_quizzes),
+                "pendingAssignments": len(pending_assignments),
+            },
+        )
+
+
 class StudentNotificationsView(NotificationsAPIView):
     def get(self, request):
-        records = collection("notifications").find(_user_query(request.user)).sort(
-            "createdAt", -1
-        ).limit(100)
+        notifications_collection = collection("notifications")
+        try:
+            if request.user.role == "student":
+                _create_daily_student_reminders(request.user)
+                query = _student_notification_query(request.user)
+                records = list(
+                    notifications_collection.find(query).sort("createdAt", -1).limit(100)
+                )
+                unread_count = notifications_collection.count_documents(
+                    _combine(query, _unread_student_notification_query())
+                )
+                if not isinstance(unread_count, int):
+                    unread_count = sum(
+                        1
+                        for item in records
+                        if item.get("isRead") is not True and not item.get("readAt")
+                    )
+            else:
+                records = list(
+                    notifications_collection.find(_user_query(request.user)).sort(
+                        "createdAt", -1
+                    ).limit(100)
+                )
+                unread_count = sum(
+                    1
+                    for item in records
+                    if item.get("isRead") is not True and not item.get("readAt")
+                )
+        except (AssignmentPolicyError, PyMongoError, RuntimeError):
+            logger.exception("Could not load Hustler notifications.")
+            return Response(
+                {"message": "Notifications could not be loaded. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         notifications = []
         for record in records:
             item = _document(record)
-            item.setdefault("isRead", bool(item.get("readAt")))
+            if request.user.role == "student":
+                item["isRead"] = item.get("isRead") is True or bool(item.get("readAt"))
+                item["readAt"] = item.get("readAt") or None
+            else:
+                item.setdefault("isRead", bool(item.get("readAt")))
             item.setdefault("createdAt", item.get("created_at"))
             notifications.append(item)
-        return Response({
-            "notifications": notifications,
-            "unreadCount": sum(1 for item in notifications if not item.get("isRead")),
-        })
+        return Response({"notifications": notifications, "unreadCount": unread_count})
 
 
 class StudentNotificationActionView(NotificationsAPIView):
     def patch(self, request, notification_id=None):
         now = datetime.now(timezone.utc)
-        query = _user_query(request.user)
+        query = (
+            _student_notification_query(request.user)
+            if request.user.role == "student"
+            else _user_query(request.user)
+        )
         if notification_id == "read-all":
+            update_query = (
+                _combine(query, _unread_student_notification_query())
+                if request.user.role == "student"
+                else _combine(query, {"isRead": {"$ne": True}})
+            )
             collection("notifications").update_many(
-                _combine(query, {"isRead": {"$ne": True}}),
+                update_query,
                 {"$set": {"isRead": True, "readAt": now}},
             )
             return Response({"updated": True, "readAt": now})
@@ -1475,11 +1891,21 @@ class StudentNotificationActionView(NotificationsAPIView):
         object_id = _object_id(notification_id)
         if object_id is None:
             return Response({"message": "Notification not found."}, status=status.HTTP_404_NOT_FOUND)
-        result = collection("notifications").delete_one(
-            _combine(_user_query(request.user), {"_id": object_id})
-        )
-        if not result.deleted_count:
-            return Response({"message": "Notification not found."}, status=status.HTTP_404_NOT_FOUND)
+        notifications = collection("notifications")
+        if request.user.role == "student":
+            deleted = notifications.find_one_and_update(
+                _combine(_student_notification_query(request.user), {"_id": object_id}),
+                {"$set": {"deletedAt": datetime.now(timezone.utc)}},
+                return_document=ReturnDocument.AFTER,
+            )
+            if deleted is None:
+                return Response({"message": "Notification not found."}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            result = notifications.delete_one(
+                _combine(_user_query(request.user), {"_id": object_id})
+            )
+            if not result.deleted_count:
+                return Response({"message": "Notification not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response({"deleted": True})
 
 
@@ -1523,44 +1949,81 @@ class StudentReferralsView(StudentAPIView):
         })
 
     def post(self, request):
-        request_id = str(request.data.get("requestId", "")).strip()
+        raw_request_id = request.data.get("requestId")
+        if not isinstance(raw_request_id, str):
+            return Response({"message": "A valid referral request ID is required."}, status=status.HTTP_400_BAD_REQUEST)
+        request_id = raw_request_id.strip()
         if not request_id or len(request_id) > 128:
             return Response({"message": "A valid referral request ID is required."}, status=status.HTTP_400_BAD_REQUEST)
         codes = collection("referral_codes")
-        existing = codes.find_one({"studentId": request.user.id, "requestId": request_id})
+        try:
+            codes.create_index(
+                "code",
+                unique=True,
+                name="referral_codes_code_unique",
+                partialFilterExpression={"code": {"$type": "string"}},
+            )
+        except PyMongoError:
+            logger.exception("Unable to ensure referral code uniqueness.")
+            return Response(
+                {"message": "Referral codes are temporarily unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        request_query = _combine(_user_query(request.user), {"requestId": request_id})
+        existing = codes.find_one(request_query)
         if existing:
             return Response({"code": _document(existing)})
         now = datetime.now(timezone.utc)
         midnight = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
-        today_count = codes.count_documents({
-            "studentId": request.user.id,
-            "createdAt": {"$gte": midnight, "$lt": midnight + timedelta(days=1)},
-        })
-        total_count = codes.count_documents({"studentId": request.user.id})
-        if today_count >= 5 or total_count >= 20:
+        today_count = codes.count_documents(_combine(
+            _user_query(request.user),
+            {"createdAt": {"$gte": midnight, "$lt": midnight + timedelta(days=1)}},
+        ))
+        total_count = codes.count_documents(_user_query(request.user))
+        if today_count >= REFERRAL_CODE_DAILY_LIMIT or total_count >= REFERRAL_CODE_TOTAL_LIMIT:
             return Response(
                 {"message": "Referral code generation limit reached."},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
-        code = secrets.token_urlsafe(8).replace("-", "").replace("_", "").upper()
-        document = {
-            "studentId": request.user.id,
-            "code": code,
-            "requestId": request_id,
-            "status": "active",
-            "createdAt": now,
-            "expiresAt": now + timedelta(days=15),
-            "uses": 0,
-        }
-        try:
-            result = codes.insert_one(document)
-        except DuplicateKeyError:
-            existing = codes.find_one({"studentId": request.user.id, "requestId": request_id})
-            if existing is None:
-                raise
-            return Response({"code": _document(existing)})
-        document["_id"] = result.inserted_id
-        return Response({"code": _document(document)}, status=status.HTTP_201_CREATED)
+        for _ in range(REFERRAL_CODE_GENERATION_ATTEMPTS):
+            code = "".join(
+                secrets.choice(REFERRAL_CODE_ALPHABET)
+                for _ in range(REFERRAL_CODE_LENGTH)
+            )
+            document = {
+                "studentId": request.user.id,
+                "code": code,
+                "requestId": request_id,
+                "status": "active",
+                "createdAt": now,
+                "expiresAt": now + timedelta(days=REFERRAL_CODE_EXPIRY_DAYS),
+                "uses": 0,
+            }
+            try:
+                result = codes.insert_one(document)
+            except DuplicateKeyError:
+                existing = codes.find_one(request_query)
+                if existing:
+                    return Response({"code": _document(existing)})
+                if codes.find_one({"code": code}) is None:
+                    logger.exception("Referral code insert failed with an unexpected duplicate key.")
+                    return Response(
+                        {"message": "A referral code could not be generated. Please try again."},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                continue
+            except PyMongoError:
+                logger.exception("Unable to save a generated referral code.")
+                return Response(
+                    {"message": "Referral codes are temporarily unavailable."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            document["_id"] = result.inserted_id
+            return Response({"code": _document(document)}, status=status.HTTP_201_CREATED)
+        return Response(
+            {"message": "A unique referral code could not be generated. Please try again."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
 
 
 def _coerce_datetime(value):
@@ -1629,6 +2092,14 @@ class StudentAssignmentSubmissionView(StudentAPIView):
                 {"message": "The assignment submission request ID is invalid."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        try:
+            course_progress = refresh_course_progress(request.user.id, enrollment, course)
+        except (PyMongoError, RuntimeError):
+            logger.exception("Could not verify course progress before an assignment submission.")
+            return Response(
+                {"message": "Course progress could not be verified. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         is_hustler = _is_hustler_user(request.user)
         if is_hustler:
             submission_id = submission_id or ObjectId()
@@ -1644,7 +2115,23 @@ class StudentAssignmentSubmissionView(StudentAPIView):
             for name in ("submissions", "assignment_submissions"):
                 existing = collection(name).find_one(existing_query)
                 if existing is not None:
-                    return Response({"submission": _document(existing)})
+                    _create_notification_best_effort(
+                        recipient_id=request.user.id,
+                        event_key=f"assignment-submitted:{request.user.id}:{existing.get('_id')}",
+                        notification_type="assignment_submitted",
+                        title="Assignment submitted",
+                        message=f"{assignment.get('title') or 'Your assignment'} was submitted and is waiting for Admin review.",
+                        link="/student/assignments",
+                        metadata={
+                            "courseId": str(course_id),
+                            "assignmentId": str(assignment_id),
+                            "submissionId": str(existing.get("_id")),
+                        },
+                    )
+                    return Response({
+                        "submission": _document(existing),
+                        "courseProgress": course_progress["percentage"],
+                    })
 
         now = datetime.now(timezone.utc)
         policy_collection = None
@@ -1799,6 +2286,20 @@ class StudentAssignmentSubmissionView(StudentAPIView):
             if existing is not None:
                 if existing.get("filePublicId") != metadata["publicId"]:
                     _cleanup_unlinked_assignment_upload(metadata)
+                if is_hustler:
+                    _create_notification_best_effort(
+                        recipient_id=request.user.id,
+                        event_key=f"assignment-submitted:{request.user.id}:{existing.get('_id')}",
+                        notification_type="assignment_submitted",
+                        title="Assignment submitted",
+                        message=f"{assignment.get('title') or 'Your assignment'} was submitted and is waiting for Admin review.",
+                        link="/student/assignments",
+                        metadata={
+                            "courseId": str(course_id),
+                            "assignmentId": str(assignment_id),
+                            "submissionId": str(existing.get("_id")),
+                        },
+                    )
                 return Response({"submission": _document(existing)})
             if not release_reservation():
                 _cleanup_unlinked_assignment_upload(metadata)
@@ -1820,8 +2321,25 @@ class StudentAssignmentSubmissionView(StudentAPIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         submission["_id"] = submission.get("_id") or result.inserted_id
+        if is_hustler:
+            _create_notification_best_effort(
+                recipient_id=request.user.id,
+                event_key=f"assignment-submitted:{request.user.id}:{submission['_id']}",
+                notification_type="assignment_submitted",
+                title="Assignment submitted",
+                message=f"{assignment.get('title') or 'Your assignment'} was submitted and is waiting for Admin review.",
+                link="/student/assignments",
+                metadata={
+                    "courseId": str(course_id),
+                    "assignmentId": str(assignment_id),
+                    "submissionId": str(submission["_id"]),
+                },
+            )
         return Response(
-            {"submission": _document(submission)},
+            {
+                "submission": _document(submission),
+                "courseProgress": course_progress["percentage"],
+            },
             status=status.HTTP_201_CREATED,
         )
 
@@ -2375,6 +2893,33 @@ class StudentQuizAttemptView(StudentAPIView):
                 {"message": "Your quiz was submitted, but the attempt policy update is pending. Refresh to check the result."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+        if _is_hustler_user(request.user):
+            _create_notification_best_effort(
+                recipient_id=request.user.id,
+                event_key=f"quiz-result:{request.user.id}:{updated.get('_id')}",
+                notification_type="quiz_result",
+                title=f"{quiz.get('title') or 'Quiz'} result available",
+                message=(
+                    f"{course.get('title') or 'Your course'} · Score: {updated.get('scorePercentage', 0)}% · "
+                    f"{'Passed' if updated.get('passed') is True else 'Not passed'}."
+                ),
+                link=f"/student/course/{course_id}/learn?activity={quiz_id}&activityType=quiz",
+                metadata={
+                    "courseId": str(course_id),
+                    "quizId": str(quiz_id),
+                    "attemptId": str(updated.get("_id")),
+                    "scorePercentage": updated.get("scorePercentage"),
+                    "passed": updated.get("passed") is True,
+                },
+            )
+        try:
+            course_progress = refresh_course_progress(request.user.id, enrollment, course)
+        except (PyMongoError, RuntimeError):
+            logger.exception("Quiz was submitted but course progress could not be updated.")
+            return Response(
+                {"message": "Your quiz was submitted, but course progress could not be updated. Refresh to check the result."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         updated_public = _document(updated)
         for question in updated_public.get("questions", []):
             if isinstance(question, dict):
@@ -2383,7 +2928,7 @@ class StudentQuizAttemptView(StudentAPIView):
         return Response({
             "attempt": updated_public,
             "quizStatus": _quiz_status(request.user, course_id, quiz_id, quiz)[0],
-            "courseProgress": enrollment.get("courseProgress", 0),
+            "courseProgress": course_progress["percentage"],
         })
 
 
@@ -2496,6 +3041,89 @@ class StudentAttentionCheckView(StudentAPIView):
         return Response({"recorded": updated is not None, "status": update["status"]})
 
 
+def _cloudinary_pdf_file_response(resource, media_url, download):
+    path_segments = urlparse(media_url).path.strip("/").split("/")
+    if len(path_segments) < 4 or path_segments[1] != "raw":
+        return Response({"message": "Course PDF metadata is invalid."}, status=status.HTTP_404_NOT_FOUND)
+
+    delivery_type = path_segments[2]
+    if delivery_type not in {"upload", "private", "authenticated"}:
+        return Response({"message": "Course PDF delivery type is invalid."}, status=status.HTTP_404_NOT_FOUND)
+    version_segment = path_segments[3] if re.fullmatch(r"v\d+", path_segments[3]) else ""
+    recorded_version = resource.get("version")
+    if recorded_version is not None and version_segment and str(recorded_version) != version_segment[1:]:
+        return Response({"message": "Course PDF version metadata is invalid."}, status=status.HTTP_404_NOT_FOUND)
+
+    resource_type = str(resource.get("resourceType") or "raw").lower()
+    public_id = resource.get("publicId")
+    if (
+        resource_type != "raw"
+        or not isinstance(public_id, str)
+        or not public_id.startswith("aihustle-lms/")
+        or ".." in public_id.split("/")
+    ):
+        return Response({"message": "Course PDF metadata is invalid."}, status=status.HTTP_404_NOT_FOUND)
+
+    original_filename = (
+        resource.get("originalName")
+        or resource.get("fileName")
+        or resource.get("title")
+        or "resource.pdf"
+    )
+    filename = Path(str(original_filename).replace("\\", "/")).name
+    if not filename.lower().endswith(".pdf"):
+        filename = f"{filename}.pdf"
+
+    try:
+        configure_cloudinary()
+        signed_url = private_download_url(
+            public_id,
+            "pdf",
+            resource_type="raw",
+            type=delivery_type,
+            attachment=False,
+            expires_at=int(datetime.now(timezone.utc).timestamp()) + 300,
+        )
+        cloudinary_file = urllib.request.urlopen(signed_url, timeout=30)
+    except CloudinaryConfigurationError:
+        logger.error("Cloudinary PDF delivery is not configured.")
+        return Response(
+            {"message": "PDF delivery is temporarily unavailable."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    except urllib.error.HTTPError as exc:
+        logger.warning("Cloudinary rejected an authenticated course PDF request (HTTP %s).", exc.code)
+        return Response(
+            {"message": "The course PDF could not be retrieved from storage."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        logger.warning("Cloudinary course PDF delivery failed (error type %s).", type(exc).__name__)
+        return Response(
+            {"message": "The course PDF could not be retrieved from storage."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    content_type = cloudinary_file.headers.get_content_type()
+    if content_type not in {"application/pdf", "application/octet-stream"}:
+        cloudinary_file.close()
+        logger.warning("Cloudinary returned an unexpected content type for a course PDF.")
+        return Response(
+            {"message": "The course PDF could not be retrieved from storage."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+    response = FileResponse(
+        cloudinary_file,
+        as_attachment=download,
+        filename=filename,
+        content_type="application/pdf",
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 class StudentCourseResourceFileView(StudentAPIView):
     def get(self, request, course_id, resource_id):
         course = _course_document(course_id)
@@ -2515,6 +3143,16 @@ class StudentCourseResourceFileView(StudentAPIView):
             return Response({"message": "Course resource not found."}, status=status.HTTP_404_NOT_FOUND)
         media_url = resource.get("secureUrl") or resource.get("url")
         if media_url and is_cloudinary_delivery_url(media_url):
+            is_pdf = (
+                str(resource.get("format") or "").lower().lstrip(".") == "pdf"
+                or Path(urlparse(media_url).path).suffix.lower() == ".pdf"
+            )
+            if is_pdf:
+                return _cloudinary_pdf_file_response(
+                    resource,
+                    media_url,
+                    request.query_params.get("download") == "true",
+                )
             return HttpResponseRedirect(media_url)
         file_id = _object_id(resource.get("fileId") or resource.get("file_id"))
         if file_id is None:
@@ -2555,7 +3193,7 @@ class StudentReferralCodeValidationView(APIView):
 
     def post(self, request):
         code = str(request.data.get("code", "")).strip().upper()
-        if not code or len(code) > 64:
+        if re.fullmatch(r"[A-Z0-9]{6}", code) is None:
             return Response(
                 {"valid": False, "message": "Enter a valid referral code."},
                 status=status.HTTP_400_BAD_REQUEST,

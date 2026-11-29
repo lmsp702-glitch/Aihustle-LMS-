@@ -1,3 +1,4 @@
+import io
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -171,7 +172,9 @@ class StudentApiTests(SimpleTestCase):
     def _request(self, method, path, *args, **kwargs):
         with patch("authentication.jwt.collection", return_value=self.auth_users), patch(
             "student_api.views.collection", side_effect=self._collection
-        ), patch("core.views.collection", side_effect=self._collection):
+        ), patch("core.views.collection", side_effect=self._collection), patch(
+            "core.student_notifications.collection", side_effect=self._collection
+        ):
             return getattr(self.client, method)(path, *args, **kwargs)
 
     def test_dashboard_endpoints_return_expected_empty_json_shapes(self):
@@ -225,6 +228,174 @@ class StudentApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"notifications": [], "unreadCount": 0})
+
+    def test_student_notifications_include_legacy_records_and_count_unread(self):
+        notifications = self._collection("notifications")
+        notification_id = ObjectId()
+        cursor = MagicMock()
+        cursor.sort.return_value = cursor
+        cursor.limit.return_value = [{
+            "_id": notification_id,
+            "recipientRole": "student",
+            "recipientId": self.user_id,
+            "eventKey": "course-assigned",
+            "type": "course_assigned",
+            "title": "New course added",
+            "message": "You are enrolled in Python.",
+            "link": "/student/course/course-id/learn",
+            "metadata": {"courseId": "course-id"},
+            "readAt": None,
+            "createdAt": datetime.now(timezone.utc),
+        }]
+        notifications.find.return_value = cursor
+        notifications.count_documents.return_value = 3
+
+        response = self._request("get", "/api/notifications/me")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["unreadCount"], 3)
+        self.assertEqual(body["notifications"][0]["id"], str(notification_id))
+        self.assertFalse(body["notifications"][0]["isRead"])
+        query = notifications.find.call_args.args[0]
+        recipient_filter = next(
+            clause for clause in query["$and"]
+            if "$or" in clause and any("recipientId" in item for item in clause["$or"])
+        )
+        self.assertIn({"recipientId": self.user_id}, recipient_filter["$or"])
+        role_filter = next(
+            clause for clause in query["$and"]
+            if "$or" in clause and {"recipientRole": "student"} in clause["$or"]
+        )
+        self.assertIsNotNone(role_filter)
+        self.assertIn({"deletedAt": None}, query["$and"])
+
+    def test_student_notification_actions_mark_read_all_and_soft_delete(self):
+        notifications = self._collection("notifications")
+        notification_id = ObjectId()
+
+        read_all = self._request("patch", "/api/notifications/read-all", {}, format="json")
+        self.assertEqual(read_all.status_code, 200)
+        read_all_query, read_all_update = notifications.update_many.call_args.args
+        self.assertEqual(read_all_update["$set"]["isRead"], True)
+        self.assertEqual(read_all_update["$set"]["readAt"].tzinfo, timezone.utc)
+
+        def contains_student_recipient(value):
+            if isinstance(value, dict):
+                if value.get("recipientId") == self.user_id:
+                    return True
+                return any(contains_student_recipient(item) for item in value.values())
+            if isinstance(value, list):
+                return any(contains_student_recipient(item) for item in value)
+            return False
+
+        self.assertTrue(contains_student_recipient(read_all_query))
+
+        notifications.find_one_and_update.return_value = {
+            "_id": notification_id,
+            "isRead": True,
+            "readAt": datetime.now(timezone.utc),
+        }
+        marked = self._request(
+            "patch",
+            f"/api/notifications/{notification_id}/read",
+            {},
+            format="json",
+        )
+        self.assertEqual(marked.status_code, 200)
+        self.assertTrue(notifications.find_one_and_update.call_args.args[1]["$set"]["isRead"])
+
+        deleted = self._request("delete", f"/api/notifications/{notification_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertIn("deletedAt", notifications.find_one_and_update.call_args.args[1]["$set"])
+        notifications.delete_one.assert_not_called()
+
+    def test_student_notification_creation_is_idempotent_for_an_event(self):
+        from core.student_notifications import create_student_notification
+
+        notifications = MagicMock()
+        saved = {}
+
+        def find_one(query):
+            if "eventKey" in query:
+                return next(
+                    (
+                        item for item in saved.values()
+                        if item.get("eventKey") == query["eventKey"]
+                        and item.get("recipientRole") == query["recipientRole"]
+                    ),
+                    None,
+                )
+            return saved.get(query.get("_id"))
+
+        def update_one(query, update, upsert):
+            saved.setdefault(query["_id"], update["$setOnInsert"])
+
+        notifications.find_one.side_effect = find_one
+        notifications.update_one.side_effect = update_one
+        with patch("core.student_notifications.collection", return_value=notifications):
+            first = create_student_notification(
+                recipient_id=self.user_id,
+                event_key=f"assignment-submitted:{self.user_id}:submission",
+                notification_type="assignment_submitted",
+                title="Assignment submitted",
+                message="Your assignment was submitted.",
+            )
+            second = create_student_notification(
+                recipient_id=self.user_id,
+                event_key=f"assignment-submitted:{self.user_id}:submission",
+                notification_type="assignment_submitted",
+                title="Assignment submitted",
+                message="Your assignment was submitted.",
+            )
+
+        self.assertEqual(first["_id"], second["_id"])
+        self.assertEqual(len(saved), 1)
+        notifications.update_one.assert_called_once()
+
+    def test_daily_reminders_include_real_assignment_deadlines(self):
+        from student_api import views
+
+        now = datetime.now(timezone.utc)
+        course_id = ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "courseId": str(course_id),
+            "completedLessonIds": [],
+        }
+        course = {"_id": course_id, "title": "Python Fundamentals"}
+        assignment = {"_id": ObjectId(), "title": "Build a calculator"}
+        lesson = {"_id": ObjectId()}
+        quiz = {"_id": ObjectId()}
+        enrollment_collection = MagicMock()
+        cursor = MagicMock()
+        cursor.sort.return_value = cursor
+        cursor.limit.return_value = [enrollment]
+        enrollment_collection.find.return_value = cursor
+
+        with patch("student_api.views.collection", return_value=enrollment_collection), patch(
+            "student_api.views._course_document", return_value=course
+        ), patch("student_api.views._course_lessons", return_value=[lesson]), patch(
+            "student_api.views._course_quizzes", return_value=[quiz]
+        ), patch("student_api.views._course_assignments", return_value=[assignment]), patch(
+            "student_api.views._student_quiz_attempts", return_value=[]
+        ), patch("student_api.views._student_submissions", return_value=[]), patch(
+            "student_api.views._assignment_due_date",
+            return_value=now + timedelta(hours=1),
+        ), patch("student_api.views.create_student_notification") as create_notification:
+            views._create_daily_student_reminders(SimpleNamespace(
+                id=self.user_id,
+                role="student",
+                account_type="hustler",
+                student_type=None,
+            ))
+
+        types = {
+            call.kwargs["notification_type"]
+            for call in create_notification.call_args_list
+        }
+        self.assertEqual(types, {"assignment_due", "course_incomplete"})
+        self.assertTrue(all(call.kwargs["recipient_id"] == self.user_id for call in create_notification.call_args_list))
 
     def test_unmatched_api_route_returns_json_404(self):
         self.client.credentials()
@@ -448,6 +619,46 @@ class StudentApiTests(SimpleTestCase):
         self.assertIsNone(course_status["certificate"])
         self.assertEqual(course_status["pendingRequirements"][0]["id"], str(lesson_id))
 
+    def test_failed_assignment_does_not_complete_course_or_issue_certificate(self):
+        course_id, assignment_id = ObjectId(), ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Assignment course",
+            "generateCertificate": True,
+            "assignments": [{"_id": assignment_id, "title": "Final assignment"}],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "completed",
+            "courseProgress": 100,
+        }
+        rejected_submission = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "assignmentId": str(assignment_id),
+            "status": "approved",
+            "reviewStatus": "rejected",
+            "academicStatus": "Failed",
+            "passed": False,
+        }
+        self._collection("courses").find_one.return_value = course
+        self._collection("enrollments").find.return_value.limit.return_value = [enrollment]
+        self._collection("submissions").find.return_value.limit.return_value = [rejected_submission]
+
+        response = self._request("get", "/api/certificates")
+
+        self.assertEqual(response.status_code, 200)
+        certificate_status = response.json()["certificates"][0]
+        self.assertIsNone(certificate_status["certificate"])
+        self.assertEqual(certificate_status["progress"]["percentage"], 0)
+        self.assertEqual(
+            certificate_status["pendingRequirements"][0]["status"],
+            "resubmit",
+        )
+
     def test_completed_course_automatically_issues_certificate_with_template_snapshot(self):
         course_id = ObjectId()
         lesson_id = ObjectId()
@@ -480,7 +691,8 @@ class StudentApiTests(SimpleTestCase):
         self._collection("enrollments").find.return_value.limit.return_value = [enrollment]
         self._collection("certificate_templates").find_one.return_value = template
 
-        response = self._request("get", "/api/certificates")
+        with patch("student_api.views.create_student_notification") as create_notification:
+            response = self._request("get", "/api/certificates")
 
         self.assertEqual(response.status_code, 200)
         certificate = response.json()["certificates"][0]["certificate"]
@@ -493,6 +705,11 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(saved["templateSnapshot"]["version"], 1)
         self.assertEqual(saved["renderVersion"], 1)
         self.assertEqual(saved["completedAt"], enrollment["updatedAt"])
+        self.assertEqual(
+            create_notification.call_args.kwargs["notification_type"],
+            "certificate_available",
+        )
+        self.assertEqual(create_notification.call_args.kwargs["recipient_id"], str(self.user_id))
 
         replacement = {
             **template,
@@ -846,15 +1063,16 @@ class StudentApiTests(SimpleTestCase):
             {question["_id"]: [selected] for question, selected in zip(questions, selections)},
         )
 
-        submission = self._request(
-            "post",
-            f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{start.json()['attempt']['_id']}/submit",
-            {"answers": [
-                {"questionId": question["_id"], "selectedOptionIndices": [selected_index]}
-                for question, selected_index in zip(questions, selections)
-            ]},
-            format="json",
-        )
+        with patch("student_api.views.create_student_notification") as create_notification:
+            submission = self._request(
+                "post",
+                f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{start.json()['attempt']['_id']}/submit",
+                {"answers": [
+                    {"questionId": question["_id"], "selectedOptionIndices": [selected_index]}
+                    for question, selected_index in zip(questions, selections)
+                ]},
+                format="json",
+            )
         self.assertEqual(submission.status_code, 200)
         result = submission.json()["attempt"]
         self.assertEqual(result["earnedPoints"], 10)
@@ -864,6 +1082,8 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(result["incorrectAnswers"], 1)
         self.assertFalse(result["passed"])
         self.assertEqual(result["passingPercentage"], 70)
+        self.assertEqual(create_notification.call_args.kwargs["notification_type"], "quiz_result")
+        self.assertEqual(create_notification.call_args.kwargs["recipient_id"], str(self.user_id))
         self.assertEqual(
             self._collection("quiz_attempt_policies")._documents[policy_id]["completedAttempts"],
             1,
@@ -1121,6 +1341,72 @@ class StudentApiTests(SimpleTestCase):
                 self.assertFalse(response["Content-Type"].startswith("text/html"))
                 self.assertIn(response.status_code, {200, 400, 404, 405, 410})
 
+    def test_student_can_view_and_download_cloudinary_pdf_securely(self):
+        course_id = ObjectId()
+        public_id = "aihustle-lms/course_resource/lesson-guide.pdf"
+        version = 1785401200
+        resource = {
+            "publicId": public_id,
+            "resourceType": "raw",
+            "format": "pdf",
+            "version": version,
+            "originalName": "Lesson Guide.pdf",
+        }
+        course = {"_id": course_id, "resources": [resource]}
+        self._collection("courses").find_one.return_value = course
+        self._collection("enrollments").find_one.return_value = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+        }
+
+        class CloudinaryPdfResponse(io.BytesIO):
+            def __init__(self):
+                super().__init__(b"%PDF-1.7\noriginal document")
+                self.headers = SimpleNamespace(
+                    get_content_type=lambda: "application/pdf",
+                )
+
+        with (
+            patch("student_api.views.is_cloudinary_delivery_url", return_value=True),
+            patch("student_api.views.configure_cloudinary") as configure,
+            patch("student_api.views.private_download_url", return_value="https://api.cloudinary.com/signed-download") as sign_download,
+            patch("student_api.views.urllib.request.urlopen", side_effect=lambda *_args, **_kwargs: CloudinaryPdfResponse()) as cloudinary_download,
+        ):
+            for delivery_type in ("upload", "authenticated"):
+                resource["url"] = (
+                    "https://res.cloudinary.com/test-cloud/raw/"
+                    f"{delivery_type}/v{version}/{public_id}"
+                )
+                for download in (False, True):
+                    query = (
+                        f"?publicId=aihustle-lms%2Fcourse_resource%2Flesson-guide.pdf"
+                        f"{'&download=true' if download else ''}"
+                    )
+                    with self.subTest(delivery_type=delivery_type, download=download):
+                        response = self._request(
+                            "get",
+                            f"/api/courses/{course_id}/resources/file/file{query}",
+                        )
+
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response["Content-Type"], "application/pdf")
+                        self.assertEqual(
+                            response["Content-Disposition"].split(";", 1)[0],
+                            "attachment" if download else "inline",
+                        )
+                        self.assertIn('filename="Lesson Guide.pdf"', response["Content-Disposition"])
+                        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.7\noriginal document")
+
+            self.assertEqual(cloudinary_download.call_count, 4)
+            self.assertEqual(sign_download.call_count, 4)
+            self.assertTrue(configure.called)
+            for call, expected_type in zip(sign_download.call_args_list, ("upload", "upload", "authenticated", "authenticated")):
+                self.assertEqual(call.args, (public_id, "pdf"))
+                self.assertEqual(call.kwargs["resource_type"], "raw")
+                self.assertEqual(call.kwargs["type"], expected_type)
+                self.assertFalse(call.kwargs["attachment"])
+
     def test_student_can_create_an_enrollment_for_a_published_course(self):
         course_id = ObjectId()
         course = {
@@ -1135,17 +1421,20 @@ class StudentApiTests(SimpleTestCase):
         enrollment_collection = self._collection("enrollments")
         enrollment_collection.insert_one.return_value.inserted_id = ObjectId()
 
-        response = self._request(
-            "post",
-            "/api/enrollments",
-            {"courseId": str(course_id)},
-            format="json",
-        )
+        with patch("student_api.views.create_student_notification") as create_notification:
+            response = self._request(
+                "post",
+                "/api/enrollments",
+                {"courseId": str(course_id)},
+                format="json",
+            )
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["enrollment"]["status"], "in-progress")
         self.assertEqual(response.json()["enrollment"]["courseId"]["title"], "Published course")
         self.assertEqual(enrollment_collection.insert_one.call_count, 1)
+        self.assertEqual(create_notification.call_args.kwargs["notification_type"], "course_assigned")
+        self.assertEqual(create_notification.call_args.kwargs["recipient_id"], str(self.user_id))
 
     def test_student_progress_updates_only_owned_course_lessons(self):
         course_id = ObjectId()
@@ -1186,6 +1475,83 @@ class StudentApiTests(SimpleTestCase):
             1,
         )
 
+    def test_enrollment_read_recalculates_and_persists_pending_assignment_progress(self):
+        self.user_document["accountType"] = "college"
+        self.user_document["studentType"] = "college"
+        course_id, lesson_id, assignment_id = ObjectId(), ObjectId(), ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "completed",
+            "courseProgress": 100,
+            "completedLessonIds": [str(lesson_id)],
+            "startedLessonIds": [str(lesson_id)],
+        }
+        course = {
+            "_id": course_id,
+            "modules": [{"lessons": [{"_id": lesson_id}]}],
+            "assignments": [{"_id": assignment_id}],
+        }
+        pending_submission = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "assignmentId": str(assignment_id),
+            "status": "submitted",
+            "reviewStatus": "pending",
+        }
+
+        enrollment_collection = self._collection("enrollments")
+        enrollment_collection.find.return_value.limit.return_value = [enrollment]
+        self._collection("courses").find_one.return_value = course
+        self._collection("submissions").find.return_value.limit.return_value = [pending_submission]
+
+        response = self._request("get", "/api/enrollments")
+
+        self.assertEqual(response.status_code, 200)
+        refreshed = response.json()["enrollments"][0]
+        self.assertEqual(refreshed["courseProgress"], 50)
+        self.assertEqual(refreshed["status"], "in-progress")
+        enrollment_collection.update_one.assert_called_once_with(
+            {"_id": enrollment["_id"]},
+            {"$set": {"courseProgress": 50, "status": "in-progress"}},
+        )
+
+    def test_learning_summary_does_not_count_pending_assignment_course_as_completed(self):
+        self.user_document["accountType"] = "college"
+        self.user_document["studentType"] = "college"
+        course_id, lesson_id, assignment_id = ObjectId(), ObjectId(), ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "completed",
+            "courseProgress": 100,
+            "completedLessonIds": [str(lesson_id)],
+        }
+        course = {
+            "_id": course_id,
+            "modules": [{"lessons": [{"_id": lesson_id}]}],
+            "assignments": [{"_id": assignment_id}],
+        }
+        pending_submission = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "assignmentId": str(assignment_id),
+            "status": "submitted",
+            "reviewStatus": "pending",
+        }
+        self._collection("enrollments").find.return_value.limit.return_value = [enrollment]
+        self._collection("courses").find_one.return_value = course
+        self._collection("submissions").find.return_value.limit.return_value = [pending_submission]
+
+        response = self._request("get", "/api/learning/summary")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["summary"]["completedCourses"], 0)
+
     def test_referral_generation_enforces_the_daily_limit(self):
         codes = self._collection("referral_codes")
         codes.count_documents.side_effect = [5, 5]
@@ -1199,6 +1565,112 @@ class StudentApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 429)
         codes.insert_one.assert_not_called()
+
+    def test_referral_generation_returns_unique_six_character_code_with_fifteen_day_expiry(self):
+        codes = self._collection("referral_codes")
+        codes.count_documents.side_effect = [0, 0]
+        codes.insert_one.return_value.inserted_id = ObjectId()
+
+        with patch("student_api.views.secrets.choice", side_effect=list("A7K2P9")):
+            response = self._request(
+                "post",
+                "/api/referrals/generate",
+                {"requestId": "request-1"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        document = codes.insert_one.call_args.args[0]
+        self.assertEqual(document["code"], "A7K2P9")
+        self.assertRegex(document["code"], r"^[A-Z0-9]{6}$")
+        self.assertEqual(document["expiresAt"] - document["createdAt"], timedelta(days=15))
+        codes.create_index.assert_called_once_with(
+            "code",
+            unique=True,
+            name="referral_codes_code_unique",
+            partialFilterExpression={"code": {"$type": "string"}},
+        )
+
+    def test_referral_generation_retries_when_a_code_collides(self):
+        codes = self._collection("referral_codes")
+        codes.count_documents.side_effect = [0, 0]
+        codes.find_one.side_effect = [None, None, {"code": "AAAAAA"}]
+        codes.insert_one.side_effect = [
+            DuplicateKeyError("duplicate referral code"),
+            SimpleNamespace(inserted_id=ObjectId()),
+        ]
+
+        with patch(
+            "student_api.views.secrets.choice",
+            side_effect=list("AAAAAAB1C2D3"),
+        ):
+            response = self._request(
+                "post",
+                "/api/referrals/generate",
+                {"requestId": "request-1"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["code"]["code"], "B1C2D3")
+        self.assertEqual(codes.insert_one.call_count, 2)
+
+    def test_referral_generation_rejects_missing_or_non_string_request_ids(self):
+        for request_id in (None, 123, {"id": "request-1"}):
+            with self.subTest(request_id=request_id):
+                response = self._request(
+                    "post",
+                    "/api/referrals/generate",
+                    {"requestId": request_id},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+
+    def test_referral_generation_enforces_the_lifetime_limit(self):
+        codes = self._collection("referral_codes")
+        codes.count_documents.side_effect = [0, 20]
+
+        response = self._request(
+            "post",
+            "/api/referrals/generate",
+            {"requestId": "request-1"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 429)
+        codes.insert_one.assert_not_called()
+
+    def test_referral_validation_requires_six_alphanumeric_characters(self):
+        codes = self._collection("referral_codes")
+        for value in ("ABCDE", "ABCDEFG", "ABC-12", "ＡＢＣ１２３"):
+            with self.subTest(code=value):
+                response = self._request(
+                    "post",
+                    "/api/referrals/validate",
+                    {"code": value},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+
+        codes.find_one.assert_not_called()
+
+    def test_referral_validation_normalizes_lowercase_six_character_codes(self):
+        codes = self._collection("referral_codes")
+        codes.find_one.return_value = {
+            "code": "A7K2P9",
+            "status": "active",
+            "expiresAt": datetime.now(timezone.utc) + timedelta(days=1),
+        }
+
+        response = self._request(
+            "post",
+            "/api/referrals/validate",
+            {"code": "a7k2p9"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"valid": True, "code": "A7K2P9"})
 
     def test_assignment_pdf_flow_saves_missing_item_id_and_submission_metadata(self):
         course_id = ObjectId()
@@ -1252,6 +1724,7 @@ class StudentApiTests(SimpleTestCase):
         with (
             patch("core.cloudinary_storage.configure_cloudinary"),
             patch("core.cloudinary_storage.uploader.upload", return_value=cloudinary_result) as upload,
+            patch("student_api.views.create_student_notification") as create_notification,
         ):
             response = self._request(
                 "post",
@@ -1266,6 +1739,8 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(document["filePublicId"], cloudinary_result["public_id"])
         self.assertEqual(document["_id"], submission_request_id)
         self.assertEqual(document["status"], "submitted")
+        self.assertEqual(create_notification.call_args.kwargs["notification_type"], "assignment_submitted")
+        self.assertEqual(create_notification.call_args.kwargs["recipient_id"], str(self.user_id))
         self.assertEqual(document["attemptNumber"], 1)
         self.assertEqual(
             document["deadlineAt"],

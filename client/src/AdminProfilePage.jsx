@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import './AdminProfilePage.css'
 
 const usernamePattern = /^[a-zA-Z0-9._-]{3,30}$/
@@ -23,7 +24,12 @@ async function profileRequest(path, options = {}) {
   if (options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
-  const response = await fetch(`${API_BASE_URL}/settings${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/settings${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
     const error = new Error(result.message || 'The request could not be completed.')

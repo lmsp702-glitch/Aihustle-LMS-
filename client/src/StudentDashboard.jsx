@@ -3820,6 +3820,14 @@ function getResourceOriginalFileName(resource) {
   return filename ? decodeURIComponent(filename) : ''
 }
 
+function getResourceDownloadFilename(resource, fallbackTitle) {
+  const filename = resource?.originalName || resource?.fileName || fallbackTitle || getResourceOriginalFileName(resource) || 'download'
+  const extension = (resource?.format || getResourceOriginalFileName(resource).split('.').pop() || 'pdf').replace(/^\./, '')
+  return extension && !filename.toLowerCase().endsWith(`.${extension.toLowerCase()}`)
+    ? `${filename}.${extension}`
+    : filename
+}
+
 function normalizeResourceName(name) {
   if (!name || typeof name !== 'string') return ''
   return name
@@ -3902,9 +3910,11 @@ function getStudentResourceFileUrl(courseId, resource, download = false) {
     if (typeof auth?.token === 'string') token = auth.token
   } catch {}
 
-  const targetId = resource?._id || resource?.publicId || 'file'
+  const targetId = resource?._id
+    || (getFormatKey(resource?.format, resource?.url) === 'pdf' ? 'file' : resource?.publicId)
+    || 'file'
   const params = new URLSearchParams()
-  if (token) params.set('token', token)
+  if (token && getFormatKey(resource?.format, resource?.url) !== 'pdf') params.set('token', token)
   if (download) params.set('download', 'true')
   if (resource?.publicId) params.set('publicId', resource.publicId)
   if (resource?.url) params.set('url', resource.url)
@@ -3933,15 +3943,6 @@ function formatFileSize(bytes) {
     unitIndex += 1
   }
   return `${size >= 10 ? Math.round(size) : size.toFixed(1)} ${units[unitIndex]}`
-}
-
-function getDownloadUrl(url, filename) {
-  if (!url || typeof url !== 'string') return ''
-  if (url.includes('cloudinary.com') && url.includes('/upload/')) {
-    const safeFilename = encodeURIComponent((filename || 'download').replace(/[/\\?%*:|"<>]/g, '_'))
-    return url.replace(/\/upload\/(?:v\d+\/)?/, `/upload/fl_attachment:${safeFilename}/`)
-  }
-  return url
 }
 
 function StudentCourseLearning({
@@ -4423,25 +4424,16 @@ function StudentCourseLearning({
     setResourceAccessError('')
     setDownloadingResourceId(resource._key)
     try {
-      const courseId = course?._id || enrollment?.courseId?._id || enrollment?.courseId
-      const downloadUrl = getStudentResourceFileUrl(courseId, resource, true)
-      let token = ''
-      try {
-        const auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
-        if (typeof auth?.token === 'string') token = auth.token
-      } catch {}
-      const headers = token ? { Authorization: `Bearer ${token}` } : {}
-      const response = await fetch(downloadUrl, { headers })
-      if (!response.ok) {
-        const errorJson = await response.json().catch(() => ({}))
-        throw new Error(errorJson.message || `Download failed with status ${response.status}.`)
-      }
-      const blob = await response.blob()
+      const blob = await fetchCourseResource(resource, true)
       const blobUrl = window.URL.createObjectURL(blob)
-      const ext = (resource.format || 'pdf').replace(/^\./, '')
       let filename = displayTitle || 'download'
-      if (!filename.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) {
-        filename = `${filename}.${ext}`
+      if (getFormatKey(resource.format, resource.url) === 'pdf') {
+        filename = getResourceDownloadFilename(resource, displayTitle)
+      } else {
+        const extension = (resource.format || 'pdf').replace(/^\./, '')
+        if (!filename.toLowerCase().endsWith(`.${extension.toLowerCase()}`)) {
+          filename = `${filename}.${extension}`
+        }
       }
       const anchor = document.createElement('a')
       anchor.href = blobUrl
@@ -4454,6 +4446,51 @@ function StudentCourseLearning({
       setResourceAccessError(err instanceof Error ? err.message : 'Unable to download this resource.')
     } finally {
       setDownloadingResourceId('')
+    }
+  }
+
+  async function fetchCourseResource(resource, download) {
+    const courseId = course?._id || enrollment?.courseId?._id || enrollment?.courseId
+    const fileUrl = getStudentResourceFileUrl(courseId, resource, download)
+    let token = ''
+    try {
+      const auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
+      if (typeof auth?.token === 'string') token = auth.token
+    } catch {}
+    const headers = token ? { Authorization: `Bearer ${token}` } : {}
+    const response = await fetchWithAuth(fileUrl, { headers }, API_BASE_URL, token)
+    if (!response.ok) {
+      const errorJson = await response.json().catch(() => ({}))
+      const failureMessage = getFormatKey(resource.format, resource.url) === 'pdf'
+        ? `PDF ${download ? 'download' : 'view'} failed with status ${response.status}.`
+        : `Download failed with status ${response.status}.`
+      throw new Error(errorJson.message || failureMessage)
+    }
+    return response.blob()
+  }
+
+  async function handleViewResource(event, resource) {
+    event.preventDefault()
+    setResourceAccessError('')
+    const pdfWindow = window.open('about:blank', '_blank')
+    if (!pdfWindow) {
+      setResourceAccessError('Allow pop-ups to view this PDF.')
+      return
+    }
+    pdfWindow.opener = null
+    try {
+      const blob = await fetchCourseResource(resource, false)
+      if (blob.type && blob.type.toLowerCase() !== 'application/pdf') {
+        throw new Error('The server did not return a PDF document.')
+      }
+      const blobUrl = window.URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
+      pdfWindow.addEventListener('load', () => {
+        pdfWindow.addEventListener('pagehide', () => window.URL.revokeObjectURL(blobUrl), { once: true })
+      }, { once: true })
+      pdfWindow.location.replace(blobUrl)
+    } catch (error) {
+      pdfWindow.close()
+      setResourceAccessError(error instanceof Error ? error.message : 'Unable to view this PDF.')
     }
   }
 
@@ -5499,6 +5536,11 @@ function StudentCourseLearning({
               const sourceType = resource.sourceType
 
               const courseId = course?._id || enrollment?.courseId?._id || enrollment?.courseId
+              const downloadFilename = isInlineNote
+                ? ''
+                : formatKey === 'pdf'
+                  ? getResourceDownloadFilename(resource, displayTitle)
+                  : displayTitle
               const viewUrl = isInlineNote ? '' : getStudentResourceFileUrl(courseId, resource, false)
               const downloadUrl = isInlineNote ? '' : getStudentResourceFileUrl(courseId, resource, true)
               const isDownloading = downloadingResourceId === resource._key
@@ -5570,13 +5612,14 @@ function StudentCourseLearning({
                       rel="noopener noreferrer"
                       className="student-resource-btn student-resource-btn--view"
                       title={`View ${displayTitle}`}
+                      onClick={formatKey === 'pdf' ? (event) => handleViewResource(event, resource) : undefined}
                     >
                       <Icon name="eye" size={15} />
                       <span>View</span>
                     </a>
                     <a
                       href={downloadUrl}
-                      download={displayTitle}
+                      download={downloadFilename}
                       target="_blank"
                       rel="noopener noreferrer"
                       className={`student-resource-btn student-resource-btn--download${isDownloading ? ' is-loading' : ''}`}

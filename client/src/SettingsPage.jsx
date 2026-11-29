@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth } from './auth-session.js'
 import AdminCertificateTemplateSettings from './AdminCertificateTemplateSettings.jsx'
 import './SettingsPage.css'
 
@@ -28,7 +29,12 @@ async function settingsRequest(path, options = {}) {
   const headers = new Headers(options.headers)
   headers.set('Authorization', `Bearer ${getToken()}`)
   if (options.body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API_BASE_URL}/settings${path}`, { ...options, headers })
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/settings${path}`,
+    { ...options, headers },
+    API_BASE_URL,
+    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+  )
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
     const error = new Error(result.message || 'The settings request could not be completed.')

@@ -12,8 +12,10 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from authentication.approval import is_hustler_account
 from authentication.permissions import IsMainAdmin
 from core.mongodb import collection
+from core.student_notifications import create_student_notification
 
 
 logger = logging.getLogger(__name__)
@@ -314,6 +316,59 @@ def _public_course(course):
     return result
 
 
+def _notify_enrolled_hustlers_of_course_update(course):
+    course_id = course.get("_id")
+    if course_id is None:
+        return
+    course_values = [course_id, str(course_id)]
+    try:
+        course_values.append(ObjectId(str(course_id)))
+    except (InvalidId, TypeError):
+        pass
+    enrollments = collection("enrollments").find({
+        "$or": [
+            {"courseId": {"$in": course_values}},
+            {"course_id": {"$in": course_values}},
+        ]
+    }).limit(20000)
+    recipient_ids = set()
+    for enrollment in enrollments:
+        if str(enrollment.get("status", "")).lower() == "cancelled":
+            continue
+        student_id = (
+            enrollment.get("userId")
+            or enrollment.get("user_id")
+            or enrollment.get("studentId")
+            or enrollment.get("student_id")
+        )
+        if isinstance(student_id, dict):
+            student_id = student_id.get("_id") or student_id.get("id")
+        if student_id is None:
+            continue
+        user_values = [student_id, str(student_id)]
+        try:
+            user_values.append(ObjectId(str(student_id)))
+        except (InvalidId, TypeError):
+            pass
+        student = collection("users").find_one({"_id": {"$in": user_values}})
+        if is_hustler_account(student):
+            recipient_ids.add(str(student.get("_id") or student_id))
+
+    updated_at = course.get("updated_at") or course.get("updatedAt") or datetime.now(timezone.utc)
+    timestamp = updated_at.isoformat() if isinstance(updated_at, datetime) else str(updated_at)
+    course_title = course.get("title") or course.get("name") or "Your course"
+    for recipient_id in recipient_ids:
+        create_student_notification(
+            recipient_id=recipient_id,
+            event_key=f"course-updated:{recipient_id}:{course_id}:{timestamp}",
+            notification_type="course_updated",
+            title="Course updated",
+            message=f"{course_title} has new or updated learning content.",
+            link=f"/student/course/{course_id}/learn",
+            metadata={"courseId": str(course_id), "updatedAt": timestamp},
+        )
+
+
 def _ensure_saved_quiz_id(quiz):
     quiz.pop("_localId", None)
     try:
@@ -510,6 +565,13 @@ class AdminCourseDetailView(GenericAPIView):
             return Response(
                 {"detail": "Course not found."},
                 status=status.HTTP_404_NOT_FOUND,
+            )
+        try:
+            _notify_enrolled_hustlers_of_course_update(course)
+        except (PyMongoError, RuntimeError, ValueError):
+            logger.exception(
+                "Course changes were saved but enrolled Hustler notifications could not be created.",
+                extra={"course_id": str(course.get("_id"))},
             )
         return Response({"course": _public_course(course), "message": "Course saved."})
 
