@@ -1676,18 +1676,18 @@ export default function AdminCourseManagement({ onLogout }) {
     setError('')
     try {
       if (!editingId) {
-        const draftPayload = serializeCourse(course, 'draft')
+        const coursePayload = serializeCourse(course, 'published')
         const result = await adminCourseRequest('/admin/courses', onLogout, {
           method: 'POST',
-          body: draftPayload,
+          body: coursePayload,
         })
         setEditingId(result.course._id)
         setCourse((current) => ({ ...current, _id: result.course._id }))
-        originalAssets.current = collectCourseAssets(draftPayload)
+        originalAssets.current = collectCourseAssets(coursePayload)
       }
       setStep(2)
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'The course draft could not be saved.')
+      setError(saveError instanceof Error ? saveError.message : 'The course could not be created.')
     } finally {
       setIsSaving(false)
     }
@@ -2889,7 +2889,7 @@ export default function AdminCourseManagement({ onLogout }) {
           </div>
         </div>
         {error && <p className="ac-inline-error" role="alert">{error}</p>}
-        <div className="ac-builder-footer"><button type="button" className="ac-button ac-button--outline" onClick={cancelCourseDetails}>Cancel</button><button type="submit" className="ac-button ac-button--gold" disabled={isSaving}>{isSaving ? 'Saving draft…' : <>Continue to content <span aria-hidden="true">→</span></>}</button></div>
+        <div className="ac-builder-footer"><button type="button" className="ac-button ac-button--outline" onClick={cancelCourseDetails}>Cancel</button><button type="submit" className="ac-button ac-button--gold" disabled={isSaving}>{isSaving ? 'Creating course…' : <>Continue to content <span aria-hidden="true">→</span></>}</button></div>
       </form>
     )
   }

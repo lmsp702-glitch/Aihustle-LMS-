@@ -79,7 +79,7 @@ class AdminCourseWriteSerializer(serializers.Serializer):
     )
     quizzes = serializers.ListField(child=serializers.DictField(), required=False, default=list)
     status = serializers.ChoiceField(
-        choices=("draft", "published"), required=False, default="draft"
+        choices=("draft", "published"), required=False, default="published"
     )
     modules = serializers.ListField(child=serializers.DictField(), required=False, default=list)
 

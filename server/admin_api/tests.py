@@ -1025,6 +1025,23 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertEqual(inserted_course["status"], "draft")
 
     @patch("admin_api.directory_views.collection")
+    def test_course_creation_defaults_to_published_when_status_is_omitted(self, collection):
+        course_id = ObjectId()
+        collection.return_value.insert_one.return_value.inserted_id = course_id
+        payload = {key: value for key, value in self.payload.items() if key != "status"}
+
+        response = self._request(
+            "post",
+            "/api/admin/courses",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        inserted_course = collection.return_value.insert_one.call_args.args[0]
+        self.assertEqual(inserted_course["status"], "published")
+
+    @patch("admin_api.directory_views.collection")
     def test_course_create_assigns_saved_ids_to_module_assignments(self, collection):
         course_id = ObjectId()
         collection.return_value.insert_one.return_value.inserted_id = course_id
