@@ -1,7 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import {
+  buildMailtoHref,
+  getLatestAdminReply,
+  readSupportErrorMessage,
+} from './support-helpers.js'
 import './SupportCenter.css'
 
 const ticketCategories = [
@@ -31,35 +36,20 @@ function getToken() {
 
 async function supportRequest(path, options = {}) {
   const headers = new Headers(options.headers)
-  headers.set('Authorization', `Bearer ${getToken()}`)
+  const token = getToken()
+  headers.set('Authorization', `Bearer ${token}`)
   if (options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
-  const response = await fetchWithAuth(`${API_BASE_URL}/support${path}`, {
-    ...options,
-    headers,
-  }, API_BASE_URL, headers.get('Authorization')?.replace(/^Bearer\s+/i, ''))
-  let result
-  try {
-    result = await response.json()
-  } catch {
-    throw new Error('The server returned an invalid response. Please try again.')
-  }
-  if (!response.ok) {
-    throw new Error(typeof result.message === 'string' ? result.message : 'The support request failed.')
-  }
-  return result
-}
-
-async function complaintRequest(path, options = {}) {
-  const headers = new Headers(options.headers)
-  headers.set('Authorization', `Bearer ${getToken()}`)
-  if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetchWithAuth(
-    `${API_BASE_URL}/complaints${path}`,
-    { ...options, headers },
+    `${API_BASE_URL}/support${path}`,
+    {
+      cache: 'no-store',
+      ...options,
+      headers,
+    },
     API_BASE_URL,
-    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+    token,
   )
   let result
   try {
@@ -68,7 +58,34 @@ async function complaintRequest(path, options = {}) {
     throw new Error('The server returned an invalid response. Please try again.')
   }
   if (!response.ok) {
-    throw new Error(typeof result.message === 'string' ? result.message : 'The complaint request failed.')
+    throw new Error(readSupportErrorMessage(result, 'The support request failed.'))
+  }
+  return result
+}
+
+async function complaintRequest(path, options = {}) {
+  const headers = new Headers(options.headers)
+  const token = getToken()
+  headers.set('Authorization', `Bearer ${token}`)
+  if (options.body) headers.set('Content-Type', 'application/json')
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/complaints${path}`,
+    {
+      cache: 'no-store',
+      ...options,
+      headers,
+    },
+    API_BASE_URL,
+    token,
+  )
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error('The server returned an invalid response. Please try again.')
+  }
+  if (!response.ok) {
+    throw new Error(readSupportErrorMessage(result, 'The complaint request failed.'))
   }
   return result
 }
@@ -162,12 +179,15 @@ export function EmailSupportPage({ user }) {
     fullName: user?.fullName || '',
     email: user?.email || '',
   })
+  const [supportEmail, setSupportEmail] = useState('')
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')
   const [profileError, setProfileError] = useState('')
   const [isLoadingProfile, setIsLoadingProfile] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [savedRequestId, setSavedRequestId] = useState('')
+  const [mailtoFallbackHref, setMailtoFallbackHref] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const submissionLock = useRef(false)
 
@@ -176,7 +196,12 @@ export function EmailSupportPage({ user }) {
     complaintRequest('/profile')
       .then((result) => {
         if (!result.student) throw new Error('Your student profile could not be loaded.')
-        if (active) setProfile(result.student)
+        if (active) {
+          setProfile(result.student)
+          if (typeof result.supportEmail === 'string' && result.supportEmail.trim()) {
+            setSupportEmail(result.supportEmail.trim())
+          }
+        }
       })
       .catch((profileRequestError) => {
         if (active) {
@@ -198,31 +223,58 @@ export function EmailSupportPage({ user }) {
     setIsSubmitting(true)
     setError('')
     setNotice('')
+    setSavedRequestId('')
+    setMailtoFallbackHref('')
+    const draftSubject = subject
+    const draftMessage = message
     try {
       const result = await complaintRequest('/email-support', {
         method: 'POST',
-        body: JSON.stringify({ subject, message }),
+        body: JSON.stringify({ subject: draftSubject, message: draftMessage }),
       })
+      const resolvedSupportEmail = typeof result.supportEmail === 'string' && result.supportEmail.trim()
+        ? result.supportEmail.trim()
+        : supportEmail
+      if (resolvedSupportEmail) setSupportEmail(resolvedSupportEmail)
       setSubject('')
       setMessage('')
+      const requestId = result.complaint?.complaintId || ''
+      setSavedRequestId(requestId)
       if (result.emailSent === false) {
         setError(result.message || 'Your message was saved, but its email notification could not be sent. Please do not resubmit.')
+        setMailtoFallbackHref(buildMailtoHref(resolvedSupportEmail, draftSubject, draftMessage, profile))
       } else {
-        setNotice(`Your support message ${result.complaint?.complaintId || ''} was sent successfully.`.trim())
+        setNotice(`Your support message ${requestId} was sent successfully.`.trim())
       }
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Your support message could not be submitted.')
+      if (supportEmail) {
+        setMailtoFallbackHref(buildMailtoHref(supportEmail, draftSubject, draftMessage, profile))
+      }
     } finally {
       submissionLock.current = false
       setIsSubmitting(false)
     }
   }
 
+  const directMailtoHref = buildMailtoHref(supportEmail, subject, message, profile)
+
   return (
     <SupportPage eyebrow="CONTACT THE LMS TEAM" title="Email Support">
-      <p className="support-page-intro">Your account name and email are securely added from your student profile.</p>
+      <p className="support-page-intro">
+        Your account name and email are securely added from your student profile.
+        {supportEmail ? <> Support emails are sent to <strong>{supportEmail}</strong>.</> : null}
+      </p>
       {isLoadingProfile ? <p className="support-loading" role="status">Loading your profile…</p> : profileError ? (
-        <div className="support-notice is-error" role="alert">{profileError}</div>
+        <div className="support-notice is-error" role="alert">
+          <p>{profileError}</p>
+          {directMailtoHref ? (
+            <p className="support-mailto-fallback">
+              You can still reach support directly via your email app:{' '}
+              <a href={directMailtoHref}>{supportEmail}</a>
+            </p>
+          ) : null}
+        </div>
       ) : (
         <form className="support-form" onSubmit={submitEmail}>
           <div className="support-form__grid">
@@ -237,11 +289,37 @@ export function EmailSupportPage({ user }) {
             setMessage(event.currentTarget.value)
             setError('')
           }} required minLength={10} maxLength={10000} rows={7} disabled={isSubmitting} /></label>
-          {error && <div className="support-notice is-error" role="alert">{error}</div>}
-          {notice && <div className="support-notice is-success" role="status">{notice}</div>}
-          <button className="student-button" type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Sending…' : 'Send support message'}
-          </button>
+          {error && (
+            <div className="support-notice is-error" role="alert">
+              <p>{error}</p>
+              {mailtoFallbackHref && (
+                <p className="support-mailto-fallback">
+                  Or open your email application:{' '}
+                  <a href={mailtoFallbackHref}>Email {supportEmail}</a>
+                </p>
+              )}
+            </div>
+          )}
+          {notice && (
+            <div className="support-notice is-success" role="status">
+              <p>{notice}</p>
+              {savedRequestId && (
+                <p className="support-mailto-fallback">
+                  <Link to="/student/help/requests">View in My Support Requests</Link>
+                </p>
+              )}
+            </div>
+          )}
+          <div className="support-email-actions">
+            <button className="student-button" type="submit" disabled={isSubmitting}>
+              {isSubmitting ? 'Sending…' : 'Send support message'}
+            </button>
+            {directMailtoHref && (
+              <a className="support-text-button" href={directMailtoHref}>
+                Open in email app ({supportEmail})
+              </a>
+            )}
+          </div>
         </form>
       )}
     </SupportPage>
@@ -525,44 +603,123 @@ export function SubmitComplaintPage() {
 
 export function SupportRequestsPage() {
   const [tickets, setTickets] = useState([])
+  const [complaints, setComplaints] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const loadRequests = useCallback(async (isActive = () => true) => {
+    setLoading(true)
+    setError('')
+    const [ticketsResult, complaintsResult] = await Promise.allSettled([
+      supportRequest('/tickets/mine'),
+      complaintRequest('/mine'),
+    ])
+    if (!isActive()) return
+    if (ticketsResult.status === 'fulfilled') {
+      setTickets(Array.isArray(ticketsResult.value.tickets) ? ticketsResult.value.tickets : [])
+    }
+    if (complaintsResult.status === 'fulfilled') {
+      setComplaints(Array.isArray(complaintsResult.value.complaints) ? complaintsResult.value.complaints : [])
+    }
+    if (ticketsResult.status === 'rejected' && complaintsResult.status === 'rejected') {
+      const reason = ticketsResult.reason
+      setError(reason instanceof Error ? reason.message : 'Support requests could not be loaded.')
+    } else if (ticketsResult.status === 'rejected') {
+      const reason = ticketsResult.reason
+      setError(reason instanceof Error ? reason.message : 'Support tickets could not be loaded.')
+    }
+    setLoading(false)
+  }, [])
+
   useEffect(() => {
     let active = true
-    supportRequest('/tickets/mine')
-      .then((result) => {
-        if (active) setTickets(result.tickets)
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError instanceof Error ? requestError.message : 'Support requests could not be loaded.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
+    loadRequests(() => active)
     return () => { active = false }
-  }, [])
+  }, [loadRequests])
+
+  const hasRequests = tickets.length > 0 || complaints.length > 0
 
   return (
     <SupportPage eyebrow="YOUR ACCOUNT" title="My Support Requests">
-      {loading ? <p className="support-loading" role="status">Loading your requests…</p> : error ? (
+      <div className="support-requests-toolbar">
+        <Link className="student-button" to="/student/help/submit-ticket">
+          Submit a Support Ticket
+        </Link>
+        <button
+          className="student-button student-button--quiet"
+          type="button"
+          onClick={() => loadRequests()}
+          disabled={loading}
+        >
+          {loading ? 'Refreshing…' : 'Refresh'}
+        </button>
+      </div>
+      {loading ? <p className="support-loading" role="status">Loading your requests…</p> : error && !hasRequests ? (
         <div className="support-notice is-error" role="alert">{error}</div>
-      ) : tickets.length === 0 ? (
+      ) : !hasRequests ? (
         <SupportEmptyState title="You haven't submitted any support requests yet." description="Submit a ticket and it will appear here with its status and replies." />
       ) : (
-        <div className="support-ticket-list">
-          {tickets.map((ticket) => (
-            <Link className="support-ticket-row" to={`/student/help/requests/${encodeURIComponent(ticket.ticketId)}`} key={ticket.ticketId}>
-              <span className="support-ticket-row__main">
-                <strong>{ticket.subject}</strong>
-                <small>{ticket.ticketId} · {ticket.category}</small>
-              </span>
-              <span className="support-ticket-row__meta">
-                <span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{ticket.status}</span>
-                <small>{new Date(ticket.createdAt).toLocaleDateString()}</small>
-              </span>
-            </Link>
-          ))}
+        <div className="support-requests-sections">
+          {error && <div className="support-notice is-error" role="alert">{error}</div>}
+          {tickets.length > 0 && (
+            <div className="support-ticket-list">
+              {tickets.map((ticket) => {
+                const latestAdminReply = getLatestAdminReply(ticket.replies)
+                return (
+                  <Link className="support-ticket-row" to={`/student/help/requests/${encodeURIComponent(ticket.ticketId)}`} key={ticket.ticketId}>
+                    <span className="support-ticket-row__main">
+                      <strong>{ticket.subject}</strong>
+                      <small>{ticket.ticketId} · {ticket.category} · {ticket.priority} priority</small>
+                      {ticket.description && (
+                        <span className="support-ticket-row__description">{ticket.description}</span>
+                      )}
+                      {latestAdminReply && (
+                        <span className="support-ticket-row__reply">
+                          Support reply: {latestAdminReply.message}
+                        </span>
+                      )}
+                    </span>
+                    <span className="support-ticket-row__meta">
+                      <span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{ticket.status}</span>
+                      <small>{new Date(ticket.createdAt).toLocaleString()}</small>
+                    </span>
+                  </Link>
+                )
+              })}
+            </div>
+          )}
+          {complaints.length > 0 && (
+            <section className="support-complaints-history">
+              <h3>Email Support &amp; Complaints</h3>
+              <div className="support-ticket-list">
+                {complaints.map((item) => {
+                  const latestReply = getLatestAdminReply(item.replies)
+                  return (
+                    <article className="support-ticket-row support-ticket-row--static" key={item.complaintId || item.id}>
+                      <span className="support-ticket-row__main">
+                        <strong>{item.subject}</strong>
+                        <small>{item.complaintId} · {item.source === 'Email Support' ? 'Email Support' : item.category}</small>
+                        {item.description && (
+                          <span className="support-ticket-row__description">{item.description}</span>
+                        )}
+                        {latestReply && (
+                          <span className="support-ticket-row__reply">
+                            Support reply: {latestReply.message}
+                          </span>
+                        )}
+                      </span>
+                      <span className="support-ticket-row__meta">
+                        <span className={`support-status is-${String(item.status || 'Unsolved').toLowerCase().replaceAll(' ', '-')}`}>
+                          {item.status || 'Unsolved'}
+                        </span>
+                        <small>{new Date(item.createdAt).toLocaleString()}</small>
+                      </span>
+                    </article>
+                  )
+                })}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </SupportPage>
@@ -669,7 +826,7 @@ export function SupportTicketDetailPage() {
             <h3>Conversation</h3>
             {ticket.replies?.length ? ticket.replies.map((item) => (
               <article className={`support-message is-${item.authorRole}`} key={item._id}>
-                <div><strong>{item.authorRole === 'admin' ? 'Support team' : 'You'}</strong><time>{new Date(item.createdAt).toLocaleString()}</time></div>
+                <div><strong>{item.authorRole === 'admin' || item.authorRole === 'main_admin' ? 'Support team' : 'You'}</strong><time>{new Date(item.createdAt).toLocaleString()}</time></div>
                 <p>{item.message}</p>
               </article>
             )) : <p className="support-muted">No replies yet.</p>}

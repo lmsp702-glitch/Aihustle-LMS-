@@ -312,8 +312,10 @@ function AdminSupport({
       ])
       setTicket(ticketResult.ticket)
       setTickets(listResult.tickets)
+      return true
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'The ticket could not be updated.')
+      return false
     } finally {
       setIsSaving(false)
     }
@@ -680,7 +682,7 @@ function AdminSupport({
                   </label>
                 </div>
               )}
-              {(!isMainAdminView || isComplaintsTab) && !isEmailSupportRecord && (
+              {!isEmailSupportRecord && (
                 <section className="support-conversation">
                   <h3>Conversation</h3>
                   {activeRecord.replies?.length ? activeRecord.replies.map((item) => (
@@ -710,7 +712,7 @@ function AdminSupport({
                   ))}</ol>
                 </section>
               )}
-              {(!isMainAdminView || isComplaintsTab) && (isComplaintsTab || !['Resolved', 'Closed'].includes(activeRecord.status)) && (
+              {(isComplaintsTab || !['Resolved', 'Closed'].includes(activeRecord.status)) && (
                 <form className="support-form support-reply-form" onSubmit={(event) => {
                   event.preventDefault()
                   if (isComplaintsTab) {
@@ -718,7 +720,7 @@ function AdminSupport({
                       .then((saved) => { if (saved) setReply('') })
                   } else {
                     updateTicket('/replies', { message: reply }, 'Reply sent.')
-                    setReply('')
+                      .then((saved) => { if (saved) setReply('') })
                   }
                 }}>
                   <label>Reply to student<textarea value={reply} onChange={(event) => setReply(event.currentTarget.value)} required maxLength={5000} rows={4} /></label>

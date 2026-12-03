@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "assignments",
     "submissions",
     "admin_api",
+    "support",
 ]
 
 MIDDLEWARE = [
@@ -113,6 +114,11 @@ EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "").strip() or _gmail_user
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "") or _gmail_app_password
 DEFAULT_FROM_EMAIL = (
     os.getenv("DEFAULT_FROM_EMAIL", "").strip() or _email_from or EMAIL_HOST_USER
+)
+SUPPORT_EMAIL = (
+    os.getenv("SUPPORT_EMAIL", "").strip()
+    or os.getenv("ADMIN_EMAIL", "").strip()
+    or DEFAULT_FROM_EMAIL
 )
 EMAIL_TIMEOUT = int((os.getenv("EMAIL_TIMEOUT") or "15").strip())
 
