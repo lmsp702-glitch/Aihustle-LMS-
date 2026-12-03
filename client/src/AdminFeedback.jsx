@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import { readSupportErrorMessage } from './support-helpers.js'
 import './AdminSupport.css'
 import './SupportCenter.css'
 import './AdminFeedback.css'
@@ -19,13 +20,18 @@ function getToken() {
 
 async function feedbackRequest(path, options = {}) {
   const headers = new Headers(options.headers)
-  headers.set('Authorization', `Bearer ${getToken()}`)
+  const token = getToken()
+  headers.set('Authorization', `Bearer ${token}`)
   if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetchWithAuth(
     `${API_BASE_URL}/feedback${path}`,
-    { ...options, headers },
+    {
+      cache: 'no-store',
+      ...options,
+      headers,
+    },
     API_BASE_URL,
-    headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
+    token,
   )
   let result
   try {
@@ -33,7 +39,7 @@ async function feedbackRequest(path, options = {}) {
   } catch {
     throw new Error('The server returned an invalid response.')
   }
-  if (!response.ok) throw new Error(result.message || 'The feedback request failed.')
+  if (!response.ok) throw new Error(readSupportErrorMessage(result, 'The feedback request failed.'))
   return result
 }
 
@@ -52,22 +58,28 @@ export default function AdminFeedback() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  useEffect(() => {
-    let active = true
+  const loadFeedback = useCallback(async (isActive = () => true) => {
     setLoading(true)
     setError('')
-    feedbackRequest('/admin')
-      .then((result) => {
-        if (active) setFeedback(result.feedback)
-      })
-      .catch((requestError) => {
-        if (active) setError(requestError instanceof Error ? requestError.message : 'Feedback could not be loaded.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => { active = false }
+    try {
+      const result = await feedbackRequest('/admin')
+      if (isActive()) {
+        setFeedback(Array.isArray(result.feedback) ? result.feedback : [])
+      }
+    } catch (requestError) {
+      if (isActive()) {
+        setError(requestError instanceof Error ? requestError.message : 'Feedback could not be loaded.')
+      }
+    } finally {
+      if (isActive()) setLoading(false)
+    }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    loadFeedback(() => active)
+    return () => { active = false }
+  }, [loadFeedback])
 
   const visibleFeedback = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
@@ -116,19 +128,29 @@ export default function AdminFeedback() {
       <section className="admin-support__content-card admin-feedback__card">
         {error && <div className="support-notice is-error" role="alert">{error}</div>}
         {notice && <div className="support-notice is-success" role="status">{notice}</div>}
-        <label className="admin-feedback__search">
-          <svg className="admin-feedback__search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="10.8" cy="10.8" r="6.8" />
-            <path d="m16 16 4.5 4.5" />
-          </svg>
-          <input
-            type="search"
-            aria-label="Search feedback"
-            value={search}
-            onChange={(event) => setSearch(event.currentTarget.value)}
-            placeholder="Search students, emails or feedback"
-          />
-        </label>
+        <div className="admin-feedback__toolbar">
+          <label className="admin-feedback__search">
+            <svg className="admin-feedback__search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="10.8" cy="10.8" r="6.8" />
+              <path d="m16 16 4.5 4.5" />
+            </svg>
+            <input
+              type="search"
+              aria-label="Search feedback"
+              value={search}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+              placeholder="Search students, emails or feedback"
+            />
+          </label>
+          <button
+            className="admin-feedback__view-button"
+            type="button"
+            onClick={() => loadFeedback()}
+            disabled={loading}
+          >
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
         {loading ? <p className="support-loading" role="status">Loading feedback…</p> : visibleFeedback.length ? (
           <div className="admin-support__table-wrap">
             <table className="admin-support__table admin-feedback__table">
@@ -151,6 +173,7 @@ export default function AdminFeedback() {
                     <td><button className="admin-feedback__view-button" type="button" onClick={() => {
                       setSelectedId(item._id)
                       setReply('')
+                      setError('')
                       setNotice('')
                     }}>View &amp; reply</button></td>
                   </tr>

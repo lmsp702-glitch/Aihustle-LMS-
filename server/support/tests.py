@@ -204,6 +204,7 @@ class SupportAndComplaintsTests(SimpleTestCase):
             ),
             "supporttickets": InMemoryCollection(),
             "complaints": InMemoryCollection(),
+            "feedback": InMemoryCollection(),
         }
         self.jwt_patcher = patch(
             "authentication.jwt.collection", side_effect=self._collection
@@ -214,12 +215,17 @@ class SupportAndComplaintsTests(SimpleTestCase):
         self.support_view_patcher = patch(
             "support.views.collection", side_effect=self._collection
         )
+        self.feedback_view_patcher = patch(
+            "support.feedback_views.collection", side_effect=self._collection
+        )
         self.jwt_patcher.start()
         self.support_service_patcher.start()
         self.support_view_patcher.start()
+        self.feedback_view_patcher.start()
         self.addCleanup(self.jwt_patcher.stop)
         self.addCleanup(self.support_service_patcher.stop)
         self.addCleanup(self.support_view_patcher.stop)
+        self.addCleanup(self.feedback_view_patcher.stop)
 
     def _collection(self, name):
         return self.collections[name]
@@ -456,3 +462,96 @@ class SupportAndComplaintsTests(SimpleTestCase):
             **self._auth_headers(self.student_2),
         )
         self.assertEqual(closed_reply.status_code, 409)
+
+    def test_feedback_submission_admin_listing_search_and_reply_flow(self):
+        # Unauthenticated access is blocked
+        unauth = self.client.get("/api/feedback/admin")
+        self.assertEqual(unauth.status_code, 401)
+
+        # Student submits feedback
+        submit_1 = self.client.post(
+            "/api/feedback/",
+            {"message": "The new Python quizzes are very helpful!"},
+            format="json",
+            **self._auth_headers(self.student_1),
+        )
+        self.assertEqual(submit_1.status_code, 201)
+        fb_1 = submit_1.json()["feedback"]
+        self.assertEqual(fb_1["requester"]["fullName"], "Alice Learner")
+        self.assertEqual(fb_1["requester"]["email"], "alice@example.com")
+
+        submit_2 = self.client.post(
+            "/api/feedback",
+            {"message": "Please add dark mode notes export."},
+            format="json",
+            **self._auth_headers(self.student_2),
+        )
+        self.assertEqual(submit_2.status_code, 201)
+
+        # Empty feedback rejected
+        bad_submit = self.client.post(
+            "/api/feedback/",
+            {"message": "   "},
+            format="json",
+            **self._auth_headers(self.student_1),
+        )
+        self.assertEqual(bad_submit.status_code, 400)
+
+        # Students and college admins cannot access /api/feedback/admin
+        self.assertEqual(
+            self.client.get(
+                "/api/feedback/admin", **self._auth_headers(self.student_1)
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/feedback/admin", **self._auth_headers(self.college_admin)
+            ).status_code,
+            403,
+        )
+
+        # Main admin retrieves all feedback
+        admin_list = self.client.get(
+            "/api/feedback/admin", **self._auth_headers(self.main_admin)
+        )
+        self.assertEqual(admin_list.status_code, 200)
+        self.assertEqual(len(admin_list.json()["feedback"]), 2)
+
+        # Main admin searches by student name, email, and feedback content
+        by_name = self.client.get(
+            "/api/feedback/admin?search=Alice", **self._auth_headers(self.main_admin)
+        )
+        self.assertEqual(len(by_name.json()["feedback"]), 1)
+        by_email = self.client.get(
+            "/api/feedback/admin?search=bob@example.com",
+            **self._auth_headers(self.main_admin),
+        )
+        self.assertEqual(len(by_email.json()["feedback"]), 1)
+        by_content = self.client.get(
+            "/api/feedback/admin?search=dark%20mode",
+            **self._auth_headers(self.main_admin),
+        )
+        self.assertEqual(len(by_content.json()["feedback"]), 1)
+
+        # Main admin replies to feedback
+        reply_res = self.client.post(
+            f"/api/feedback/admin/{fb_1['_id']}/replies",
+            {"message": "Thanks Alice! Glad you enjoy the quizzes."},
+            format="json",
+            **self._auth_headers(self.main_admin),
+        )
+        self.assertEqual(reply_res.status_code, 200)
+        self.assertEqual(len(reply_res.json()["feedback"]["replies"]), 1)
+        self.assertEqual(
+            reply_res.json()["feedback"]["replies"][0]["authorRole"], "main_admin"
+        )
+
+        # Student sees only their own feedback and the admin reply
+        mine_res = self.client.get(
+            "/api/feedback/mine", **self._auth_headers(self.student_1)
+        )
+        self.assertEqual(mine_res.status_code, 200)
+        self.assertEqual(len(mine_res.json()["feedback"]), 1)
+        self.assertEqual(len(mine_res.json()["feedback"][0]["replies"]), 1)
+

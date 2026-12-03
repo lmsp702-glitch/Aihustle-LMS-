@@ -90,6 +90,33 @@ async function complaintRequest(path, options = {}) {
   return result
 }
 
+async function feedbackRequest(path, options = {}) {
+  const headers = new Headers(options.headers)
+  const token = getToken()
+  headers.set('Authorization', `Bearer ${token}`)
+  if (options.body) headers.set('Content-Type', 'application/json')
+  const response = await fetchWithAuth(
+    `${API_BASE_URL}/feedback${path}`,
+    {
+      cache: 'no-store',
+      ...options,
+      headers,
+    },
+    API_BASE_URL,
+    token,
+  )
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error('The server returned an invalid response. Please try again.')
+  }
+  if (!response.ok) {
+    throw new Error(readSupportErrorMessage(result, 'The feedback request failed.'))
+  }
+  return result
+}
+
 function Icon({ name }) {
   const paths = {
     email: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>,
@@ -147,6 +174,7 @@ export function HelpCenterHome() {
   const cards = [
     { title: 'Email Support', description: 'Send a support request to the LMS team.', icon: 'email', to: '/student/help/email' },
     { title: 'Submit a Support Ticket', description: 'Report an issue and track its status.', icon: 'ticket', to: '/student/help/submit-ticket' },
+    { title: 'Send Feedback', description: 'Share feedback and view administrator replies.', icon: 'message', to: '/student/help/feedback' },
     { title: 'Browse FAQs', description: 'Find answers to common questions.', icon: 'faq', to: '/student/help/faqs' },
     { title: 'My Support Requests', description: 'View previous tickets and replies.', icon: 'list', to: '/student/help/requests' },
   ]
@@ -929,6 +957,123 @@ export function SupportFaqPage() {
           ))}
         </section>
       )) : <SupportEmptyState title="No matching FAQs" description="Try a different search term." />}
+    </SupportPage>
+  )
+}
+
+export function FeedbackPage() {
+  const [message, setMessage] = useState('')
+  const [feedbackList, setFeedbackList] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const loadMyFeedback = useCallback(async (isActive = () => true) => {
+    setLoading(true)
+    setError('')
+    try {
+      const result = await feedbackRequest('/mine')
+      if (isActive()) {
+        setFeedbackList(Array.isArray(result.feedback) ? result.feedback : [])
+      }
+    } catch (requestError) {
+      if (isActive()) {
+        setError(requestError instanceof Error ? requestError.message : 'Feedback could not be loaded.')
+      }
+    } finally {
+      if (isActive()) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    loadMyFeedback(() => active)
+    return () => { active = false }
+  }, [loadMyFeedback])
+
+  async function submitFeedback(event) {
+    event.preventDefault()
+    if (!message.trim()) {
+      setError('Enter feedback before submitting.')
+      return
+    }
+    setIsSubmitting(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await feedbackRequest('/', {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      })
+      setMessage('')
+      if (result.feedback) {
+        setFeedbackList((current) => [result.feedback, ...current])
+      }
+      setNotice('Thank you! Your feedback has been submitted.')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Your feedback could not be submitted.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <SupportPage eyebrow="SHARE YOUR THOUGHTS" title="Send Feedback">
+      <p className="support-page-intro">Share suggestions or feedback about the LMS with the Main Admin team.</p>
+      <form className="support-form" onSubmit={submitFeedback}>
+        <label>
+          Your feedback
+          <textarea
+            value={message}
+            onChange={(event) => {
+              setMessage(event.currentTarget.value)
+              setError('')
+            }}
+            required
+            minLength={1}
+            maxLength={5000}
+            rows={5}
+            placeholder="Tell us what is working well or what we can improve..."
+            disabled={isSubmitting}
+          />
+        </label>
+        <span className="support-ticket-character-count">{message.length} / 5000</span>
+        {error && <div className="support-notice is-error" role="alert">{error}</div>}
+        {notice && <div className="support-notice is-success" role="status">{notice}</div>}
+        <button className="student-button" type="submit" disabled={isSubmitting}>
+          {isSubmitting ? 'Submitting…' : 'Submit feedback'}
+        </button>
+      </form>
+      <section className="support-complaints-history" aria-label="Submitted feedback">
+        <h3>Your submitted feedback</h3>
+        {loading ? (
+          <p className="support-loading" role="status">Loading your feedback…</p>
+        ) : feedbackList.length === 0 ? (
+          <p className="support-muted">You have not submitted any feedback yet.</p>
+        ) : (
+          <div className="support-ticket-list">
+            {feedbackList.map((item) => {
+              const latestReply = getLatestAdminReply(item.replies)
+              return (
+                <article className="support-ticket-row support-ticket-row--static" key={item._id || item.id}>
+                  <span className="support-ticket-row__main">
+                    <span className="support-ticket-row__description">{item.message}</span>
+                    {latestReply && (
+                      <span className="support-ticket-row__reply">
+                        Admin reply: {latestReply.message}
+                      </span>
+                    )}
+                  </span>
+                  <span className="support-ticket-row__meta">
+                    <small>{new Date(item.createdAt).toLocaleString()}</small>
+                  </span>
+                </article>
+              )
+            })}
+          </div>
+        )}
+      </section>
     </SupportPage>
   )
 }

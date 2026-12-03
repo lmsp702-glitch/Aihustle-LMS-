@@ -7,13 +7,22 @@
   padding: 22px;
 }
 
+.admin-feedback__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+
 .admin-feedback__search {
   display: flex;
   width: min(100%, 520px);
   min-height: 44px;
   align-items: center;
   gap: 10px;
-  margin: 0 0 16px;
+  margin: 0;
   padding: 0 13px;
   border: 1px solid var(--admin-line, #dedace);
   border-radius: 10px;

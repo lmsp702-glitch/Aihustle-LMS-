@@ -13,6 +13,10 @@ import NotificationFeed from './NotificationFeed.jsx'
 import AdminSettingsPage from './AdminSettingsPage.jsx'
 import AdminProfilePage from './AdminProfilePage.jsx'
 import { readStudentFile } from './student-file.js'
+import {
+  ADMIN_SIDEBAR_AUTO_CLOSE_MS,
+  createSidebarAutoCloseController,
+} from './admin-sidebar-timer.js'
 import './AdminDashboard.css'
 import './AdminPageConsistency.css'
 
@@ -617,6 +621,10 @@ function AdminDashboard({
   const notificationMenuRef = useRef(null)
   const studentDataActionsRef = useRef(null)
   const profileMenuRef = useRef(null)
+  const sidebarRef = useRef(null)
+  const sidebarMenuToggleRef = useRef(null)
+  const sidebarTimerControllerRef = useRef(null)
+  const adminMainRef = useRef(null)
   const [colleges, setColleges] = useState([])
   const [reportColleges, setReportColleges] = useState([])
   const [reportCollegesError, setReportCollegesError] = useState('')
@@ -795,6 +803,59 @@ function AdminDashboard({
       document.removeEventListener('keydown', closeProfileMenuOnEscape)
     }
   }, [profileOpen])
+
+  const isSidebarExpanded = !sidebarCollapsed || sidebarOpen
+
+  const closeSidebar = useCallback(() => {
+    sidebarTimerControllerRef.current?.clear()
+    setSidebarOpen(false)
+    setSidebarCollapsed(true)
+  }, [setSidebarCollapsed, setSidebarOpen])
+
+  const handleSidebarInteraction = useCallback((event) => {
+    if (!isSidebarExpanded) return
+    sidebarTimerControllerRef.current?.recordInteraction(event?.type)
+  }, [isSidebarExpanded])
+
+  useEffect(() => {
+    if (!isSidebarExpanded) {
+      sidebarTimerControllerRef.current?.clear()
+      sidebarTimerControllerRef.current = null
+      return undefined
+    }
+
+    const controller = createSidebarAutoCloseController({
+      timeoutMs: ADMIN_SIDEBAR_AUTO_CLOSE_MS,
+      onTimeout: () => {
+        closeSidebar()
+      },
+    })
+    sidebarTimerControllerRef.current = controller
+    controller.reset()
+
+    function handleOutsidePointerDown(event) {
+      if (sidebarRef.current?.contains(event.target)) return
+      if (sidebarMenuToggleRef.current?.contains(event.target)) return
+      closeSidebar()
+    }
+
+    function handleSidebarEscape(event) {
+      if (event.key === 'Escape') {
+        closeSidebar()
+      }
+    }
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown)
+    document.addEventListener('keydown', handleSidebarEscape)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown)
+      document.removeEventListener('keydown', handleSidebarEscape)
+      controller.clear()
+      if (sidebarTimerControllerRef.current === controller) {
+        sidebarTimerControllerRef.current = null
+      }
+    }
+  }, [closeSidebar, isSidebarExpanded])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1869,22 +1930,22 @@ function AdminDashboard({
     settings: 'Settings',
     profile: 'Admin Profile',
   }
-  const isDrawerViewport = window.matchMedia('(max-width: 1024px)').matches
-
   return (
-    <div className={`admin-app is-main-admin${sidebarCollapsed ? ' admin-app--sidebar-collapsed' : ''}`} data-theme={isDark ? 'dark' : 'light'} data-active-view={activeView}>
-      {sidebarOpen && (
-        <div
-          className="admin-backdrop"
-          aria-hidden="true"
-        />
-      )}
-      <aside className={`admin-sidebar${sidebarOpen ? ' admin-sidebar--open' : ''}`}>
-        <a className="admin-brand" href="/admin/dashboard" onClick={(event) => { event.preventDefault(); selectView('overview') }}>
-          <img className="admin-brand__image" src="/logo.png" alt="aiHustle" />
-          <span className="admin-brand__tagline">LEARN. GROW. BECOME.</span>
-        </a>
-        <nav className="admin-nav" aria-label="Admin navigation">
+    <div className={`admin-app is-main-admin${isSidebarExpanded ? '' : ' admin-app--sidebar-collapsed'}`} data-theme={isDark ? 'dark' : 'light'} data-active-view={activeView}>
+      <aside
+        ref={sidebarRef}
+        className={`admin-sidebar${isSidebarExpanded ? ' admin-sidebar--open' : ''}`}
+        onClick={handleSidebarInteraction}
+        onPointerDown={handleSidebarInteraction}
+        onPointerMove={handleSidebarInteraction}
+        onKeyDown={handleSidebarInteraction}
+        onFocusCapture={handleSidebarInteraction}
+      >
+        <nav
+          className="admin-nav"
+          aria-label="Admin navigation"
+          onScroll={handleSidebarInteraction}
+        >
           {navigation.map((item) => (
             <React.Fragment key={item.id}>
               {item.group && <div className="admin-nav__group">{item.group}</div>}
@@ -1913,23 +1974,20 @@ function AdminDashboard({
         </nav>
       </aside>
 
-      <main className="admin-main">
+      <main ref={adminMainRef} className="admin-main">
         <header className="admin-topbar">
           <button
+            ref={sidebarMenuToggleRef}
             type="button"
             className="admin-menu-toggle"
-            aria-label={isDrawerViewport
-              ? sidebarOpen ? 'Close navigation' : 'Open navigation'
-              : sidebarCollapsed ? 'Open sidebar' : 'Close sidebar'}
-            aria-expanded={isDrawerViewport ? sidebarOpen : !sidebarCollapsed}
+            aria-label={isSidebarExpanded ? 'Close sidebar' : 'Open sidebar'}
+            aria-expanded={isSidebarExpanded}
             onClick={() => {
-              if (isDrawerViewport) {
-                const nextOpen = !sidebarOpen
-                setSidebarCollapsed(!nextOpen)
-                setSidebarOpen(nextOpen)
+              if (isSidebarExpanded) {
+                closeSidebar()
               } else {
-                setSidebarOpen(false)
-                setSidebarCollapsed((collapsed) => !collapsed)
+                setSidebarOpen(true)
+                setSidebarCollapsed(false)
               }
             }}
           >
@@ -1937,6 +1995,18 @@ function AdminDashboard({
               <path d="M4 6h16M4 12h16M4 18h16" />
             </svg>
           </button>
+          <a
+            className="admin-topbar__brand"
+            href="/admin/dashboard"
+            aria-label="Go to Admin Dashboard home"
+            onClick={(event) => {
+              event.preventDefault()
+              selectView('overview')
+              adminMainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+            }}
+          >
+            <img className="admin-brand__image" src="/logo.png" alt="aiHustle" />
+          </a>
           <button
             type="button"
             className="admin-home-button"

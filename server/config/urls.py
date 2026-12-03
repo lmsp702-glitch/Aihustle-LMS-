@@ -5,6 +5,7 @@ from drf_spectacular.views import (
 )
 
 from core.views import HealthCheckView
+from support.feedback_views import StudentFeedbackListCreateView
 
 urlpatterns = [
     path("api/health/", HealthCheckView.as_view(), name="health"),
@@ -24,4 +25,6 @@ urlpatterns = [
     path("api/admin/", include("admin_api.urls")),
     path("api/support/", include("support.urls")),
     path("api/complaints/", include("support.complaints_urls")),
+    path("api/feedback", StudentFeedbackListCreateView.as_view(), name="feedback-create-no-slash"),
+    path("api/feedback/", include("support.feedback_urls")),
 ]
