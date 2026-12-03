@@ -25,7 +25,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from authentication.approval import is_hustler_account
+from authentication.approval import hustler_access_error, is_hustler_account
 from core.assignment_attempts import (
     ASSIGNMENT_DEADLINE_DAYS,
     AssignmentPolicyError,
@@ -37,6 +37,7 @@ from core.course_progress import (
     assignment_submission_is_passed,
     calculate_course_progress,
 )
+from core.course_access import is_published_course, public_preview_course
 from core.cloudinary_storage import (
     CloudinaryConfigurationError,
     CloudinaryStorageError,
@@ -159,14 +160,7 @@ def _course_document(course_id):
 
 
 def _is_published(course, user=None):
-    state = str(course.get("status", "")).strip().lower()
-    if state == "published" and getattr(user, "account_type", None) == "hustler":
-        return True
-    if course.get("published") is False or course.get("isPublished") is False:
-        return False
-    if course.get("is_published") is False:
-        return False
-    return state not in {"draft", "unpublished", "inactive", "rejected", "archived"}
+    return is_published_course(course, user)
 
 
 def _public_course(course):
@@ -810,6 +804,9 @@ class StudentAPIView(APIView):
         denied = _active_user(request)
         if denied:
             self.permission_denied(request, message=denied.data["message"])
+        approval_error = hustler_access_error(request.user)
+        if approval_error:
+            self.permission_denied(request, message=approval_error)
 
 
 class EnrollmentListCreateView(StudentAPIView):
@@ -1080,11 +1077,46 @@ class StudentCourseListView(APIView):
         documents = list(course_cursor)
         if request.user.role != "student":
             return Response([serialize_document(item) for item in documents])
+        if is_hustler_account(request.user) and hustler_access_error(request.user):
+            return Response({
+                "courses": [
+                    preview_course
+                    for item in documents
+                    if _is_published(item, request.user)
+                    for preview_course in [public_preview_course(item)]
+                    if preview_course["previewVideos"]
+                ]
+            })
         courses = [
             _public_course(item)
             for item in documents
             if _is_published(item, request.user)
         ]
+        return Response({"courses": courses})
+
+
+class PreviewCourseListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "student" or not is_hustler_account(request.user):
+            return Response(
+                {"message": "Pending Hustler access is required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if hustler_access_error(request.user) is None:
+            return Response(
+                {"message": "Preview access is only available before approval."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        courses = []
+        for course in collection("courses").find().limit(500):
+            if not _is_published(course, request.user):
+                continue
+            preview_course = public_preview_course(course)
+            if preview_course["previewVideos"]:
+                courses.append(preview_course)
         return Response({"courses": courses})
 
 

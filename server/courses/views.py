@@ -1,6 +1,9 @@
 from drf_spectacular.utils import extend_schema
 from rest_framework.response import Response
 
+from authentication.approval import hustler_access_error, is_hustler_account
+from core.course_access import is_published_course, public_preview_course
+from core.mongodb import collection
 from core.serializers import CourseSerializer
 from core.views import MongoResourceView
 
@@ -12,6 +15,15 @@ class CourseListView(MongoResourceView):
 
     @extend_schema(operation_id="courses_list", responses=CourseSerializer(many=True))
     def get(self, request):
+        if is_hustler_account(request.user) and hustler_access_error(request.user):
+            courses = [
+                preview_course
+                for course in collection("courses").find().limit(500)
+                if is_published_course(course, request.user)
+                for preview_course in [public_preview_course(course)]
+                if preview_course["previewVideos"]
+            ]
+            return Response({"courses": courses})
         response = super().get(request)
         if request.user.role != "student" or not isinstance(response.data, list):
             return response
@@ -44,7 +56,7 @@ class CourseDetailView(CourseListView):
 
     @extend_schema(operation_id="courses_retrieve", responses=CourseSerializer)
     def get(self, request, resource_id):
-        return super().get(request, resource_id)
+        return MongoResourceView.get(self, request, resource_id)
 
     @extend_schema(
         operation_id="courses_replace",

@@ -1159,6 +1159,48 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertEqual(query, {"_id": course_id})
 
     @patch("admin_api.directory_views.collection")
+    def test_course_update_persists_preview_selection_on_existing_video(self, collection):
+        course_id, lesson_id = ObjectId(), ObjectId()
+        payload = {
+            **self.payload,
+            "modules": [{
+                "title": "Module 1",
+                "description": "",
+                "lessons": [{
+                    "_id": str(lesson_id),
+                    "title": "Welcome",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/welcome.mp4",
+                    "videoPublicId": "welcome",
+                    "previewEnabled": True,
+                }],
+                "contentItems": [{
+                    "_id": str(lesson_id),
+                    "type": "video-lesson",
+                    "title": "Welcome",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/welcome.mp4",
+                    "videoPublicId": "welcome",
+                    "previewEnabled": True,
+                }],
+            }],
+        }
+        collection.return_value.find_one_and_update.return_value = {
+            "_id": course_id,
+            **payload,
+        }
+
+        response = self._request(
+            "put",
+            f"/api/admin/courses/{course_id}",
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        saved_course = collection.return_value.find_one_and_update.call_args.args[1]["$set"]
+        self.assertTrue(saved_course["modules"][0]["lessons"][0]["previewEnabled"])
+        self.assertTrue(saved_course["modules"][0]["contentItems"][0]["previewEnabled"])
+
+    @patch("admin_api.directory_views.collection")
     def test_main_admin_can_toggle_course_status(self, collection):
         course_id = ObjectId()
         collection.return_value.find_one_and_update.side_effect = [

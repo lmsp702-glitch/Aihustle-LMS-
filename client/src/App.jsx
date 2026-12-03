@@ -5,6 +5,7 @@ import CollegeAdminDashboard from './CollegeAdminDashboard.jsx'
 import SettingsPage from './SettingsPage.jsx'
 import AdminProfilePage from './AdminProfilePage.jsx'
 import StudentDashboard, { clearStudentDashboardCaches } from './StudentDashboard.jsx'
+import PendingApprovalDashboard from './PendingApprovalDashboard.jsx'
 import ThemeToggle from './ThemeToggle.jsx'
 import WorkspaceTopbar from './WorkspaceTopbar.jsx'
 import { Link, Navigate, useLocation } from 'react-router-dom'
@@ -1846,6 +1847,53 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
     return () => controller.abort()
   }, [role])
 
+  useEffect(() => {
+    if (role !== 'student' || String(user?.approvalStatus || '').toLowerCase() === 'approved') return undefined
+
+    let active = true
+    let checking = false
+    async function refreshApprovalStatus() {
+      if (checking) return
+      checking = true
+      try {
+        const storedAuth = sessionStorage.getItem('lms.auth')
+        const auth = storedAuth ? JSON.parse(storedAuth) : null
+        if (typeof auth?.token !== 'string') return
+        const response = await fetchWithAuth(
+          `${API_BASE_URL}/auth/dashboard/student`,
+          { headers: { Authorization: `Bearer ${auth.token}` } },
+          API_BASE_URL,
+          auth.token,
+        )
+        if (!response.ok) return
+        const result = await response.json()
+        if (!active || result.user?.id !== user?.id) return
+        if (String(result.user?.approvalStatus || '').toLowerCase() === 'approved') {
+          clearStudentDashboardCaches()
+          setUser(result.user)
+          sessionStorage.setItem('lms.auth', JSON.stringify({
+            ...auth,
+            user: result.user,
+          }))
+        }
+      } catch (requestError) {
+        if (requestError.name !== 'AbortError') {
+          console.warn('[approval-status] refresh_failed')
+        }
+      } finally {
+        checking = false
+      }
+    }
+
+    const timer = window.setInterval(refreshApprovalStatus, 5000)
+    window.addEventListener('focus', refreshApprovalStatus)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshApprovalStatus)
+    }
+  }, [role, user?.id, user?.approvalStatus])
+
   const signOut = useCallback(() => {
     if (hasActiveAuthSessionOperation()) {
       pendingSignOut.current = true
@@ -1909,6 +1957,16 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
   }
 
   if (role === 'student') {
+    if (user && String(user.approvalStatus || '').toLowerCase() !== 'approved') {
+      return (
+        <PendingApprovalDashboard
+          user={user}
+          onLogout={signOut}
+          isDark={isDark}
+          onToggleTheme={onToggleTheme}
+        />
+      )
+    }
     return (
       <StudentDashboard
         key={user?.id || 'student-session'}

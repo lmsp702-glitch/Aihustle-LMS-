@@ -14,6 +14,7 @@ from student_api.views import (
     StudentCertificatePdfView,
     StudentCourseListView,
     StudentCourseListNoSlashView,
+    PreviewCourseListView,
     StudentCourseResourceFileView,
     StudentLearningActivityView,
     StudentLearningSummaryView,
@@ -40,6 +41,7 @@ urlpatterns = [
         name="student-enrollment-learning-activity",
     ),
     path("courses/recommendations", CourseRecommendationsView.as_view(), name="student-course-recommendations"),
+    path("courses/previews", PreviewCourseListView.as_view(), name="student-course-previews"),
     path("courses", StudentCourseListNoSlashView.as_view(), name="student-course-list-no-slash"),
     path("courses/", StudentCourseListView.as_view(), name="student-course-list"),
     path(

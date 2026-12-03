@@ -20,6 +20,12 @@ function ProfileIcon({ name, size = 16 }) {
     graduation: <><path d="M22 10v6M2 10l10-5 10 5-10 5z" /><path d="M6 12v5c3 3 9 3 12 0v-5" /></>,
     link: <><path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1" /><path d="M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20l1.1-1.1" /></>,
     globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></>,
+    pin: <><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="2.5" /></>,
+    mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+    layers: <><path d="m12 3 9 5-9 5-9-5 9-5Z" /><path d="m3 12 9 5 9-5M3 16l9 5 9-5" /></>,
+    tag: <><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" /><circle cx="7.5" cy="7.5" r="1" /></>,
+    activity: <><path d="M3 12h4l3-8 4 16 3-8h4" /></>,
+    settings: <><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.6-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.6a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.6 1.4 2.4-1.4 1.1a7 7 0 0 1-.1 1.8Z" /></>,
     github: <><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" /></>,
     external: <><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3" /></>,
     camera: <><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" /></>,
@@ -80,13 +86,14 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
   const [enrollments, setEnrollments] = useState([])
   const [completion, setCompletion] = useState({ percentage: 0, steps: [], suggestions: [] })
   const [learningSummary, setLearningSummary] = useState(null)
-  const [activeTab, setActiveTab] = useState('portfolio')
+  const [activeTab, setActiveTab] = useState('overview')
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
   const [isDownloadingResume, setIsDownloadingResume] = useState(false)
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
   const [showSuggestions, setShowSuggestions] = useState(false)
+  const [showAllSkills, setShowAllSkills] = useState(false)
 
   // Modals state
   const [activeModal, setActiveModal] = useState(null)
@@ -383,6 +390,15 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
   const inProgressCount = enrollments.filter((e) => e.status === 'active').length
   const streakDays = learningSummary?.learningStreak ?? 0
   const progressPercent = learningSummary?.completionPercentage ?? 0
+  const completedLessons = learningSummary?.completedLessons ?? 0
+  const inProgressLessons = learningSummary?.inProgressLessons ?? 0
+  const notStartedLessons = learningSummary?.notStartedLessons ?? 0
+  const skills = profileData?.skills || []
+  const learningInterests = Array.isArray(profileData?.careerInterests?.interestedTechnologies)
+    ? profileData.careerInterests.interestedTechnologies
+    : []
+  const visibleSkills = showAllSkills ? skills : skills.slice(0, 6)
+  const lessonProgress = Math.min(100, Math.max(0, Number(progressPercent) || 0))
 
   if (isLoading && !profileData) {
     return (
@@ -406,254 +422,242 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         </div>
       )}
 
-      {/* Hero Header */}
-      <section className="student-portfolio-hero" aria-label="Student Profile Header">
-        <div className="student-portfolio-hero__banner">
-          <div className="student-portfolio-hero__banner-art" />
-        </div>
-
-        <div className="student-portfolio-hero__body">
-          <div className="student-portfolio-hero__top-row">
-            <div className="student-portfolio-avatar-wrap">
-              <div className="student-portfolio-avatar">
-                {avatarUrl ? (
-                  <img src={avatarUrl} alt={fullName} />
-                ) : (
-                  <span>{initials}</span>
-                )}
-                <label className="student-portfolio-avatar__overlay" title="Upload new photo">
-                  <ProfileIcon name="camera" size={18} />
-                  <span>{isUploadingAvatar ? 'Saving…' : 'Change'}</span>
-                  <input
-                    type="file"
-                    ref={fileInputRef}
-                    accept="image/*"
-                    style={{ display: 'none' }}
-                    onChange={handleAvatarUpload}
-                    disabled={isUploadingAvatar}
-                  />
-                </label>
-              </div>
-              <div className="student-portfolio-avatar-actions">
-                <button
-                  type="button"
-                  className="student-portfolio-avatar-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={isUploadingAvatar}
-                >
-                  <ProfileIcon name="camera" size={13} /> Photo
-                </button>
-                {avatarUrl && (
-                  <button
-                    type="button"
-                    className="student-portfolio-avatar-btn is-delete"
-                    onClick={handleAvatarDelete}
-                    disabled={isUploadingAvatar}
-                    title="Remove profile picture"
-                  >
-                    <ProfileIcon name="trash" size={13} />
-                  </button>
-                )}
-              </div>
+      <section className="student-overview-hero" aria-label="Student Profile">
+        <div className="student-overview-hero__identity">
+          <div className="student-overview-avatar-wrap">
+            <div className="student-overview-avatar">
+              {avatarUrl ? <img src={avatarUrl} alt={fullName} /> : <span>{initials}</span>}
             </div>
-
-            <div className="student-portfolio-hero__cta-group">
-              <button
-                type="button"
-                className="student-portfolio-btn student-portfolio-btn--secondary"
-                onClick={() => setActiveModal('editBasic')}
-              >
-                <ProfileIcon name="edit" size={15} /> Edit Profile
-              </button>
-              <button
-                type="button"
-                className="student-portfolio-btn student-portfolio-btn--resume"
-                onClick={handleDownloadResume}
-                disabled={isDownloadingResume}
-              >
-                <ProfileIcon name="download" size={15} />
-                {isDownloadingResume ? 'Generating…' : 'Download Resume'}
-              </button>
-            </div>
+            <button
+              type="button"
+              className="student-overview-avatar__camera"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isUploadingAvatar}
+              aria-label={isUploadingAvatar ? 'Uploading profile photo' : 'Change profile photo'}
+            >
+              <ProfileIcon name="camera" size={17} />
+            </button>
+            <input
+              type="file"
+              ref={fileInputRef}
+              accept="image/*"
+              hidden
+              onChange={handleAvatarUpload}
+              disabled={isUploadingAvatar}
+            />
           </div>
 
-          <div className="student-portfolio-hero__info">
+          <div className="student-overview-hero__details">
             <h1>{fullName}</h1>
-            <p className="student-portfolio-hero__headline">
-              {headline || 'Aspiring Professional · aiHustle Learner'}
-            </p>
-
-            <div className="student-portfolio-hero__pills">
-              {currentUser?.studentType === 'college' ? (
-                <span className="student-portfolio-pill is-gold">
-                  <ProfileIcon name="graduation" size={14} />
-                  {collegeName || 'College Student'}
-                  {department ? ` · ${department}` : ''}
-                  {batch ? ` (${batch})` : ''}
-                </span>
-              ) : (
-                <span className="student-portfolio-pill is-gold">
-                  <ProfileIcon name="user" size={14} /> Hustler
-                </span>
-              )}
-              {location && (
-                <span className="student-portfolio-pill">
-                  <ProfileIcon name="globe" size={13} /> {location}
-                </span>
-              )}
-              {phone && (
-                <span className="student-portfolio-pill">
-                  📞 {phone}
-                </span>
-              )}
-              <span className="student-portfolio-pill is-verified">
-                <ProfileIcon name="check" size={13} />
-                {currentUser?.emailVerified ? 'Email Verified' : 'Registered Student'}
-              </span>
+            <p className="student-overview-hero__role">Student</p>
+            <div className="student-overview-hero__contacts">
+              {location && <span><ProfileIcon name="pin" size={17} />{location}</span>}
+              {currentUser?.email && <span><ProfileIcon name="mail" size={17} />{currentUser.email}</span>}
             </div>
-
-            {bio && <p className="student-portfolio-hero__bio">{bio}</p>}
           </div>
-
-          {/* Dynamic Profile Completion */}
-          <div className="student-portfolio-completion">
-            <div className="student-portfolio-completion__left">
-              <span className="student-portfolio-completion__badge">
-                Profile Strength: {completion.percentage}%
-              </span>
-              <div className="student-portfolio-completion__track" aria-hidden="true">
-                <div
-                  className="student-portfolio-completion__fill"
-                  style={{ width: `${completion.percentage}%` }}
-                />
-              </div>
-            </div>
-            {completion.suggestions?.length > 0 && (
-              <button
-                type="button"
-                className="student-portfolio-completion__toggle"
-                onClick={() => setShowSuggestions((prev) => !prev)}
-              >
-                {showSuggestions ? 'Hide suggestions ▲' : `${completion.suggestions.length} suggestions available ▼`}
-              </button>
-            )}
-          </div>
-
-          {showSuggestions && completion.suggestions?.length > 0 && (
-            <div className="student-portfolio-suggestions">
-              <h4>Recommended steps to reach 100% profile strength:</h4>
-              <ul>
-                {completion.suggestions.map((sug, idx) => (
-                  <li key={idx}>{sug}</li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
+
+        <svg className="student-overview-hero__art" viewBox="0 0 240 150" aria-hidden="true">
+          <ellipse cx="123" cy="127" rx="98" ry="13" fill="#d9e8d9" opacity=".6" />
+          <circle cx="69" cy="59" r="26" fill="#ffe5a0" opacity=".72" />
+          <path d="M37 118c9-22 26-28 45-22 8-24 47-28 59-5 24-10 48 4 52 27Z" fill="#e1eedc" opacity=".85" />
+          <path d="m122 44 47 17-47 18-47-18 47-17Z" fill="#5b9e82" />
+          <path d="M91 67v18c18 12 44 12 62 0V67l-31 12-31-12Z" fill="#79b392" />
+          <path d="M166 61v25" stroke="#38795f" strokeWidth="3" />
+          <circle cx="166" cy="89" r="4" fill="#e5b646" />
+          <path d="M82 97h76l-7 11H89l-7-11Z" fill="#f3c448" />
+          <path d="M89 92h66l-6 10H95l-6-10Z" fill="#fffdf5" stroke="#e6bd52" strokeWidth="2" />
+          <path d="M75 111h92l-8 12H83l-8-12Z" fill="#e6b943" />
+          <path d="M83 106h76l-6 10H89l-6-10Z" fill="#fffdf5" stroke="#e6bd52" strokeWidth="2" />
+          <path d="m194 29 3 8 8 3-8 3-3 8-3-8-8-3 8-3 3-8Zm-24 18 2 5 5 2-5 2-2 5-2-5-5-2 5-2 2-5Z" fill="#f3ca5f" />
+        </svg>
+
+        <button
+          type="button"
+          className="student-overview-edit-btn"
+          onClick={() => setActiveModal('editBasic')}
+        >
+          <ProfileIcon name="edit" size={16} /> Edit Profile
+        </button>
       </section>
 
       {/* Tabs Navigation */}
       <nav className="student-portfolio-nav" aria-label="Profile sections">
         <button
           type="button"
-          className={`student-portfolio-tab${activeTab === 'portfolio' ? ' is-active' : ''}`}
-          onClick={() => setActiveTab('portfolio')}
+          className={`student-portfolio-tab${activeTab === 'overview' ? ' is-active' : ''}`}
+          onClick={() => setActiveTab('overview')}
+          aria-pressed={activeTab === 'overview'}
         >
-          <ProfileIcon name="code" size={16} /> Portfolio & Experience
+          <ProfileIcon name="book" size={16} /> Overview
         </button>
         <button
           type="button"
           className={`student-portfolio-tab${activeTab === 'certifications' ? ' is-active' : ''}`}
           onClick={() => setActiveTab('certifications')}
+          aria-pressed={activeTab === 'certifications'}
         >
-          <ProfileIcon name="award" size={16} /> Certifications & Achievements
+          <ProfileIcon name="award" size={16} /> Certifications
         </button>
         <button
           type="button"
-          className={`student-portfolio-tab${activeTab === 'career' ? ' is-active' : ''}`}
-          onClick={() => setActiveTab('career')}
+          className={`student-portfolio-tab${activeTab === 'activity' ? ' is-active' : ''}`}
+          onClick={() => setActiveTab('activity')}
+          aria-pressed={activeTab === 'activity'}
         >
-          <ProfileIcon name="briefcase" size={16} /> Career Goals & Links
+          <ProfileIcon name="activity" size={16} /> Learning Activity
         </button>
         <button
           type="button"
           className={`student-portfolio-tab${activeTab === 'account' ? ' is-active' : ''}`}
           onClick={() => setActiveTab('account')}
+          aria-pressed={activeTab === 'account'}
         >
-          <ProfileIcon name="user" size={16} /> Account & Learning
+          <ProfileIcon name="settings" size={16} /> Account & Settings
         </button>
       </nav>
 
       {/* Tab Panels */}
       <div className="student-portfolio-panel-grid">
-        {/* TAB 1: PORTFOLIO & EXPERIENCE */}
-        {activeTab === 'portfolio' && (
+        {/* TAB 1: PROFILE OVERVIEW */}
+        {activeTab === 'overview' && (
           <>
-            {/* 1. Technical Skills */}
-            <section className="student-portfolio-card" aria-label="Technical Skills">
-              <header className="student-portfolio-card__header">
-                <div className="student-portfolio-card__header-left">
-                  <ProfileIcon name="code" size={20} />
-                  <div>
-                    <h3>Technical Skills</h3>
-                    <p>Organize your programming, framework, and tooling proficiencies.</p>
+            <div className="student-overview-grid">
+              <section className="student-overview-card student-overview-card--about" aria-label="About Me">
+                <header className="student-overview-card__header">
+                  <div className="student-overview-card__title">
+                    <span className="student-overview-card__icon"><ProfileIcon name="user" size={21} /></span>
+                    <h2>About Me</h2>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  className="student-portfolio-add-btn"
-                  onClick={() => {
-                    setEditingItem(null)
-                    setActiveModal('skill')
-                  }}
-                >
-                  <ProfileIcon name="plus" size={14} /> Add Skill
-                </button>
-              </header>
+                  <button
+                    type="button"
+                    className="student-overview-card__edit"
+                    onClick={() => setActiveModal('editBasic')}
+                    aria-label="Edit About Me"
+                  >
+                    <ProfileIcon name="edit" size={17} />
+                  </button>
+                </header>
+                <p className="student-overview-about">
+                  {bio || 'Add a short introduction to tell others about yourself and your learning goals.'}
+                </p>
+              </section>
 
-              {(!profileData?.skills || profileData.skills.length === 0) ? (
-                <div className="student-empty">
-                  <span className="student-empty__icon"><ProfileIcon name="code" size={22} /></span>
-                  <h3>No technical skills added yet</h3>
-                  <p>Add languages, frameworks, databases, and tools to highlight your capabilities.</p>
-                </div>
-              ) : (
-                <div className="student-skills-grid">
-                  {SKILL_CATEGORIES.map((category) => {
-                    const skillsInCategory = (profileData.skills || []).filter((s) => s.category === category)
-                    if (skillsInCategory.length === 0) return null
-                    return (
-                      <div className="student-skill-category-card" key={category}>
-                        <h4>
-                          <span>{category}</span>
-                          <small>({skillsInCategory.length})</small>
-                        </h4>
-                        <div className="student-skill-badges">
-                          {skillsInCategory.map((skill) => (
-                            <span className="student-skill-badge" key={skill._id || skill.name}>
-                              <span>{skill.name}</span>
-                              <span className={`student-skill-badge__level is-${skill.proficiency?.toLowerCase() || 'intermediate'}`}>
-                                {skill.proficiency}
-                              </span>
-                              <button
-                                type="button"
-                                className="student-skill-badge__remove"
-                                onClick={() => handleDeleteSkill(skill._id)}
-                                title="Remove skill"
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </section>
+              <section className="student-overview-card student-overview-card--skills" aria-label="Skills">
+                <header className="student-overview-card__header">
+                  <div className="student-overview-card__title">
+                    <span className="student-overview-card__icon"><ProfileIcon name="layers" size={21} /></span>
+                    <h2>Skills</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="student-overview-add-btn"
+                    onClick={() => {
+                      setEditingItem(null)
+                      setActiveModal('skill')
+                    }}
+                  >
+                    <ProfileIcon name="plus" size={15} /> Add Skill
+                  </button>
+                </header>
+                {skills.length ? (
+                  <div className="student-overview-skill-list">
+                    {visibleSkills.map((skill) => (
+                      <span className="student-overview-skill" key={skill._id || `${skill.name}-${skill.category}`}>
+                        <button
+                          type="button"
+                          className="student-overview-skill__edit"
+                          onClick={() => {
+                            setEditingItem(skill)
+                            setActiveModal('skill')
+                          }}
+                          title={`Edit ${skill.name}`}
+                        >
+                          <span className="student-overview-skill__mark" aria-hidden="true">
+                            {skill.name.slice(0, 2).toUpperCase()}
+                          </span>
+                          {skill.name}
+                        </button>
+                        <button
+                          type="button"
+                          className="student-overview-skill__remove"
+                          onClick={() => handleDeleteSkill(skill._id)}
+                          aria-label={`Remove ${skill.name}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                    {skills.length > 6 && (
+                      <button
+                        type="button"
+                        className="student-overview-skill-more"
+                        onClick={() => setShowAllSkills((value) => !value)}
+                      >
+                        {showAllSkills ? 'Show less' : `+${skills.length - 6} more`}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className="student-overview-empty">Add skills to show what you are learning.</p>
+                )}
+              </section>
 
-            {/* 2. Projects & Portfolio */}
+              <section className="student-overview-card student-overview-card--summary" aria-label="Learning Summary">
+                <header className="student-overview-card__header">
+                  <div className="student-overview-card__title">
+                    <span className="student-overview-card__icon"><ProfileIcon name="chart" size={21} /></span>
+                    <h2>Learning Summary</h2>
+                  </div>
+                </header>
+                <div className="student-overview-summary">
+                  <div
+                    className="student-overview-donut"
+                    style={{ background: `conic-gradient(#57a27e ${lessonProgress}%, #deded7 ${lessonProgress}% 100%)` }}
+                    role="img"
+                    aria-label={`${lessonProgress}% overall progress`}
+                  >
+                    <div className="student-overview-donut__center">
+                      <strong>{lessonProgress}%</strong>
+                      <span>Overall Progress</span>
+                    </div>
+                  </div>
+                  <ul className="student-overview-legend">
+                    <li><span className="student-overview-legend__dot is-complete" />Completed lessons<strong>{completedLessons}</strong></li>
+                    <li><span className="student-overview-legend__dot is-progress" />Lessons in progress<strong>{inProgressLessons}</strong></li>
+                    <li><span className="student-overview-legend__dot is-not-started" />Lessons not started<strong>{notStartedLessons}</strong></li>
+                  </ul>
+                </div>
+              </section>
+
+              <section className="student-overview-card student-overview-card--interests" aria-label="Learning Interests">
+                <header className="student-overview-card__header">
+                  <div className="student-overview-card__title">
+                    <span className="student-overview-card__icon"><ProfileIcon name="tag" size={21} /></span>
+                    <h2>Learning Interests</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="student-overview-card__edit"
+                    onClick={() => setActiveModal('careerSocial')}
+                    aria-label="Edit learning interests"
+                  >
+                    <ProfileIcon name="edit" size={17} />
+                  </button>
+                </header>
+                {learningInterests.length ? (
+                  <div className="student-overview-interest-list">
+                    {learningInterests.map((interest) => (
+                      <span className="student-overview-interest" key={interest}>{interest}</span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="student-overview-empty">Add technologies and topics you are interested in learning.</p>
+                )}
+              </section>
+            </div>
+
+            {/* Portfolio and experience */}
             <section className="student-portfolio-card" aria-label="Projects & Portfolio">
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
@@ -1094,8 +1098,8 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           </>
         )}
 
-        {/* TAB 3: CAREER & SOCIAL LINKS */}
-        {activeTab === 'career' && (
+        {/* TAB 4: ACCOUNT & SETTINGS */}
+        {activeTab === 'account' && (
           <div className="student-career-grid">
             <section className="student-portfolio-card" aria-label="Career Interests">
               <header className="student-portfolio-card__header">
@@ -1208,10 +1212,9 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           </div>
         )}
 
-        {/* TAB 4: ACCOUNT & LEARNING ACTIVITY */}
+        {/* ACCOUNT DETAILS */}
         {activeTab === 'account' && (
           <>
-            {/* Account Information */}
             <section className="student-portfolio-card" aria-label="Account Information">
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
@@ -1222,6 +1225,17 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      className="student-portfolio-btn student-portfolio-btn--secondary"
+                      style={{ fontSize: '12px', padding: '6px 12px' }}
+                      onClick={handleAvatarDelete}
+                      disabled={isUploadingAvatar}
+                    >
+                      <ProfileIcon name="trash" size={14} /> Remove Photo
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="student-portfolio-btn student-portfolio-btn--secondary"
@@ -1237,6 +1251,16 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                   >
                     Account Settings →
                   </Link>
+                  <button
+                    type="button"
+                    className="student-portfolio-btn student-portfolio-btn--secondary"
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                    onClick={handleDownloadResume}
+                    disabled={isDownloadingResume}
+                  >
+                    <ProfileIcon name="download" size={14} />
+                    {isDownloadingResume ? 'Generating…' : 'Download Resume'}
+                  </button>
                 </div>
               </header>
 
@@ -1268,7 +1292,48 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
               </dl>
             </section>
 
-            {/* Learning Overview */}
+            <section className="student-portfolio-card" aria-label="Profile completion">
+              <header className="student-portfolio-card__header">
+                <div className="student-portfolio-card__header-left">
+                  <ProfileIcon name="chart" size={20} />
+                  <div>
+                    <h3>Profile Strength: {completion.percentage}%</h3>
+                    <p>Complete your profile to help others learn more about you.</p>
+                  </div>
+                </div>
+                {completion.suggestions?.length > 0 && (
+                  <button
+                    type="button"
+                    className="student-portfolio-add-btn"
+                    onClick={() => setShowSuggestions((value) => !value)}
+                  >
+                    {showSuggestions ? 'Hide suggestions' : 'View suggestions'}
+                  </button>
+                )}
+              </header>
+              <div className="student-portfolio-completion__track" aria-label={`${completion.percentage}% complete`}>
+                <div
+                  className="student-portfolio-completion__fill"
+                  style={{ width: `${completion.percentage}%` }}
+                />
+              </div>
+              {showSuggestions && completion.suggestions?.length > 0 && (
+                <div className="student-portfolio-suggestions">
+                  <h4>Recommended next steps</h4>
+                  <ul>
+                    {completion.suggestions.map((suggestion, index) => (
+                      <li key={`${suggestion}-${index}`}>{suggestion}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* TAB 3: LEARNING ACTIVITY */}
+        {activeTab === 'activity' && (
+          <>
             <section className="student-portfolio-card" aria-label="Learning Overview">
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">

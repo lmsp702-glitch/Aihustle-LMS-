@@ -43,7 +43,10 @@ from authentication.services import (
     HustlerAccountNotFound,
     GoogleHustlerAccountConflict,
 )
-from authentication.approval import hustler_access_error, normalize_account_type
+from authentication.approval import (
+    hustler_authentication_error,
+    normalize_account_type,
+)
 from authentication.permissions import IsMainAdmin
 from core.mongo import serialize_document
 from core.mongodb import collection
@@ -145,7 +148,7 @@ class LoginView(GenericAPIView):
                 {"message": "Invalid username/email or password."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
-        approval_error = hustler_access_error(user)
+        approval_error = hustler_authentication_error(user)
         if approval_error:
             return Response({"message": approval_error}, status=status.HTTP_403_FORBIDDEN)
         try:
@@ -285,7 +288,7 @@ class RefreshView(GenericAPIView):
         if not user:
             logger.warning("JWT refresh rejected because the account is unavailable.")
             return Response({"detail": "Invalid or expired refresh token."}, status=status.HTTP_401_UNAUTHORIZED)
-        if hustler_access_error(user):
+        if hustler_authentication_error(user):
             logger.warning("JWT refresh rejected because the account is not eligible.")
             return Response(
                 {"detail": "Invalid or expired refresh token."},

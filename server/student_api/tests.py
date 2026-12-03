@@ -174,6 +174,7 @@ class StudentApiTests(SimpleTestCase):
             "student_api.views.collection", side_effect=self._collection
         ), patch("core.views.collection", side_effect=self._collection), patch(
             "core.student_notifications.collection", side_effect=self._collection
+        ), patch("submissions.views.collection", side_effect=self._collection
         ):
             return getattr(self.client, method)(path, *args, **kwargs)
 
@@ -214,6 +215,153 @@ class StudentApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertTrue(response["Content-Type"].startswith("application/json"))
+
+    def test_pending_hustler_cannot_access_learning_and_activity_apis(self):
+        self.user_document.update({
+            "status": "pending",
+            "approvalStatus": "pending",
+        })
+        course_id = ObjectId()
+        cases = [
+            ("get", "/api/enrollments/me", None),
+            ("get", "/api/learning/summary", None),
+            ("get", f"/api/courses/{course_id}/learning-content", None),
+            ("get", f"/api/courses/{course_id}/", None),
+            ("get", "/api/assignments/", None),
+            ("get", "/api/submissions/", None),
+            ("post", f"/api/courses/{course_id}/assignments/{ObjectId()}/submissions", {}, "json"),
+        ]
+        for case in cases:
+            method, path, body, *format_value = case
+            with self.subTest(path=path):
+                response = self._request(
+                    method,
+                    path,
+                    *([body] if body is not None else []),
+                    **({"format": format_value[0]} if format_value else {}),
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("pending administrator approval", response.json().get("message", response.json().get("detail", "")).lower())
+
+    def test_existing_pending_session_unlocks_learning_apis_after_approval(self):
+        self.user_document.update({
+            "status": "pending",
+            "approvalStatus": "pending",
+        })
+
+        pending_response = self._request("get", "/api/learning/summary")
+        self.assertEqual(pending_response.status_code, 403)
+
+        self.user_document.update({
+            "status": "approved",
+            "approvalStatus": "approved",
+        })
+        approved_response = self._request("get", "/api/learning/summary")
+
+        self.assertEqual(approved_response.status_code, 200)
+        self.assertEqual(approved_response.json()["summary"]["enrolledCourses"], 0)
+
+    def test_pending_hustler_preview_api_returns_only_selected_course_videos(self):
+        self.user_document.update({
+            "status": "pending",
+            "approvalStatus": "pending",
+        })
+        course_id = ObjectId()
+        selected_id = ObjectId()
+        locked_id = ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Python Fundamentals",
+            "description": "A course description",
+            "status": "published",
+            "modules": [{
+                "title": "Module One",
+                "contentItems": [
+                    {
+                        "_id": selected_id,
+                        "type": "video-lesson",
+                        "title": "Welcome",
+                        "videoUrl": "https://res.cloudinary.com/test/video/upload/welcome.mp4",
+                        "previewEnabled": True,
+                    },
+                    {
+                        "_id": locked_id,
+                        "type": "video-lesson",
+                        "title": "Locked lesson",
+                        "videoUrl": "https://res.cloudinary.com/test/video/upload/locked.mp4",
+                        "previewEnabled": False,
+                    },
+                    {
+                        "_id": ObjectId(),
+                        "type": "quiz",
+                        "title": "Locked quiz",
+                        "questions": [{"prompt": "Hidden question"}],
+                    },
+                    {
+                        "_id": ObjectId(),
+                        "type": "note",
+                        "title": "Locked notes",
+                        "content": "Hidden course notes",
+                    },
+                ],
+            }],
+            "assignments": [{"title": "Locked assignment"}],
+        }
+        courses = self._collection("courses")
+        cursor = MagicMock()
+        cursor.limit.return_value = [course]
+        cursor.__iter__.return_value = iter([course])
+        courses.find.return_value = cursor
+
+        response = self._request("get", "/api/courses/previews")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(len(body["courses"]), 1)
+        preview_course = body["courses"][0]
+        self.assertEqual(preview_course["id"], str(course_id))
+        self.assertEqual(len(preview_course["previewVideos"]), 1)
+        self.assertEqual(preview_course["previewVideos"][0]["id"], str(selected_id))
+        self.assertEqual(preview_course["previewVideos"][0]["label"], "Preview")
+        self.assertNotIn("modules", preview_course)
+        self.assertNotIn("assignments", preview_course)
+
+    def test_pending_course_list_exposes_preview_content_but_not_full_course_materials(self):
+        self.user_document.update({
+            "status": "pending",
+            "approvalStatus": "pending",
+        })
+        course = {
+            "_id": ObjectId(),
+            "title": "Python Fundamentals",
+            "status": "published",
+            "modules": [{
+                "contentItems": [{
+                    "_id": ObjectId(),
+                    "type": "video-lesson",
+                    "title": "Preview lesson",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/preview.mp4",
+                    "previewEnabled": True,
+                }, {
+                    "_id": ObjectId(),
+                    "type": "video-lesson",
+                    "title": "Locked lesson",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/locked.mp4",
+                    "previewEnabled": False,
+                }],
+            }],
+        }
+        cursor = MagicMock()
+        cursor.__iter__.return_value = iter([course])
+        self._collection("courses").find.return_value = cursor
+
+        response = self._request("get", "/api/courses/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["courses"]), 1)
+        listed_course = response.json()["courses"][0]
+        self.assertEqual(len(listed_course["previewVideos"]), 1)
+        self.assertNotIn("modules", listed_course)
 
     def test_main_admin_can_load_own_notifications_without_being_logged_out(self):
         self.user_document["role"] = "main_admin"

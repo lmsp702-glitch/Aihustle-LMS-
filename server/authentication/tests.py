@@ -223,6 +223,24 @@ class AuthenticationTests(SimpleTestCase):
         users.update_one.assert_not_called()
 
     @patch("authentication.services.collection")
+    def test_google_login_accepts_a_pending_hustler(self, collection):
+        pending_user = {
+            "_id": ObjectId(),
+            "email": "pending-google@example.com",
+            "role": "student",
+            "accountType": "hustler",
+            "studentType": "independent",
+            "status": "pending",
+            "approvalStatus": "pending",
+            "is_active": True,
+        }
+        collection.return_value.find_one.return_value = pending_user
+
+        result = get_google_hustler({"email": "pending-google@example.com"})
+
+        self.assertIs(result, pending_user)
+
+    @patch("authentication.services.collection")
     @patch("authentication.services.create_user")
     def test_google_registration_creates_a_pending_hustler(self, create, collection):
         users = collection.return_value
@@ -583,31 +601,77 @@ class AuthenticationTests(SimpleTestCase):
 
     @patch("authentication.views.issue_token_pair")
     @patch("authentication.views.authenticate_user")
-    def test_pending_and_rejected_hustlers_cannot_log_in(
+    def test_pending_hustlers_can_log_in_but_rejected_hustlers_cannot(
         self, authenticate, issue_tokens
     ):
-        for approval_status, account_status, expected_message in (
-            ("pending", "pending", "pending administrator approval"),
-            ("rejected", "rejected", "Hustler registration was rejected"),
-        ):
-            authenticate.return_value = {
-                "_id": ObjectId(),
-                "email": "learner@example.com",
-                "role": "student",
-                "accountType": "external",
-                "approvalStatus": approval_status,
-                "status": account_status,
-                "is_active": True,
-            }
-            response = self.client.post(
-                "/api/auth/login/",
-                {"identifier": "learner@example.com", "password": "secure-password", "role": "student"},
-                format="json",
-            )
+        issue_tokens.return_value = {
+            "access": "pending-access",
+            "refresh": "pending-refresh",
+            "token_type": "Bearer",
+            "expires_in": 1800,
+        }
+        authenticate.return_value = {
+            "_id": ObjectId(),
+            "email": "learner@example.com",
+            "role": "student",
+            "accountType": "external",
+            "approvalStatus": "pending",
+            "status": "pending",
+            "is_active": True,
+        }
+        pending_response = self.client.post(
+            "/api/auth/login/",
+            {"identifier": "learner@example.com", "password": "secure-password", "role": "student"},
+            format="json",
+        )
 
-            self.assertEqual(response.status_code, 403)
-            self.assertIn(expected_message, response.json()["message"])
-        issue_tokens.assert_not_called()
+        self.assertEqual(pending_response.status_code, 200)
+        self.assertEqual(pending_response.json()["user"]["approvalStatus"], "pending")
+        self.assertEqual(pending_response.json()["access"], "pending-access")
+        issue_tokens.assert_called_once()
+
+        authenticate.return_value = {
+            "_id": ObjectId(),
+            "email": "learner@example.com",
+            "role": "student",
+            "accountType": "external",
+            "approvalStatus": "rejected",
+            "status": "rejected",
+            "is_active": True,
+        }
+        rejected_response = self.client.post(
+            "/api/auth/login/",
+            {"identifier": "learner@example.com", "password": "secure-password", "role": "student"},
+            format="json",
+        )
+
+        self.assertEqual(rejected_response.status_code, 403)
+        self.assertIn("Hustler registration was rejected", rejected_response.json()["message"])
+        self.assertEqual(issue_tokens.call_count, 1)
+
+    @patch("authentication.jwt.collection")
+    def test_pending_hustler_token_can_open_dashboard_session(self, collection):
+        user = {
+            "_id": ObjectId(),
+            "name": "Pending Learner",
+            "email": "pending@example.com",
+            "role": "student",
+            "accountType": "hustler",
+            "studentType": "independent",
+            "status": "pending",
+            "approvalStatus": "pending",
+            "is_active": True,
+        }
+        collection.return_value.find_one.return_value = user
+
+        pair = issue_token_pair(user)
+        response = self.client.get(
+            "/api/auth/dashboard/student",
+            HTTP_AUTHORIZATION=f"Bearer {pair['access']}",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["user"]["approvalStatus"], "pending")
 
     @patch("authentication.services.collection")
     def test_refresh_rejects_hustler_after_approval_is_revoked(self, collection):
@@ -629,6 +693,26 @@ class AuthenticationTests(SimpleTestCase):
 
         with self.assertRaises(jwt.InvalidTokenError):
             refresh_access_token(pair["refresh"])
+
+    @patch("authentication.services.collection")
+    def test_pending_hustler_can_refresh_access_tokens(self, collection):
+        user = {
+            "_id": ObjectId(),
+            "email": "pending@example.com",
+            "role": "student",
+            "accountType": "hustler",
+            "approvalStatus": "pending",
+            "status": "pending",
+            "is_active": True,
+        }
+        collection.return_value.find_one.return_value = user
+        pair = issue_token_pair(user)
+
+        access = refresh_access_token(pair["refresh"])
+        payload = jwt.decode(access, settings.SECRET_KEY, algorithms=["HS256"])
+
+        self.assertEqual(payload["sub"], str(user["_id"]))
+        self.assertEqual(payload["type"], "access")
 
     @patch("authentication.jwt.collection")
     def test_access_token_is_rejected_after_hustler_approval_is_revoked(self, collection):
@@ -1163,26 +1247,52 @@ class GoogleLoginTests(SimpleTestCase):
     @patch("authentication.views.issue_token_pair")
     @patch("authentication.views.get_google_hustler")
     @patch("authentication.views.authenticate_google_authorization_code")
-    def test_google_login_denies_pending_and_rejected_accounts(
+    def test_google_login_allows_pending_and_denies_rejected_accounts(
         self, authenticate_code, get_user, issue_tokens
     ):
         authenticate_code.return_value = {"email": "learner@example.com"}
-        for message in (
-            "Your Hustler account is pending administrator approval.",
-            "This Hustler registration was rejected. Contact an administrator for assistance.",
-        ):
-            get_user.side_effect = HustlerAccessDenied(message)
+        pending_user = {
+            "_id": ObjectId(),
+            "email": "learner@example.com",
+            "role": "student",
+            "accountType": "hustler",
+            "studentType": "independent",
+            "status": "pending",
+            "approvalStatus": "pending",
+            "is_active": True,
+        }
+        get_user.return_value = pending_user
+        issue_tokens.return_value = {
+            "access": "pending-access",
+            "refresh": "pending-refresh",
+            "token_type": "Bearer",
+            "expires_in": 1800,
+        }
 
-            response = self.client.post(
-                "/api/auth/google",
-                {"code": "authorization-code", "role": "student"},
-                format="json",
-                **self.headers,
-            )
+        pending_response = self.client.post(
+            "/api/auth/google",
+            {"code": "authorization-code", "role": "student"},
+            format="json",
+            **self.headers,
+        )
 
-            self.assertEqual(response.status_code, 403)
-            self.assertEqual(response.json()["message"], message)
-        issue_tokens.assert_not_called()
+        self.assertEqual(pending_response.status_code, 200)
+        self.assertEqual(pending_response.json()["user"]["approvalStatus"], "pending")
+        self.assertEqual(pending_response.json()["access"], "pending-access")
+        issue_tokens.assert_called_once_with(pending_user)
+
+        get_user.side_effect = HustlerAccessDenied(
+            "This Hustler registration was rejected. Contact an administrator for assistance."
+        )
+        rejected_response = self.client.post(
+            "/api/auth/google",
+            {"code": "authorization-code", "role": "student"},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(rejected_response.status_code, 403)
+        self.assertIn("registration was rejected", rejected_response.json()["message"])
+        self.assertEqual(issue_tokens.call_count, 1)
 
     @patch("authentication.views.issue_token_pair")
     @patch("authentication.views.register_google_hustler")

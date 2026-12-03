@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from authentication.approval import hustler_access_error
 from core.mongo import parse_object_id, serialize_document
 from core.mongodb import collection
 from core.serializers import SubmissionSerializer
@@ -20,6 +21,9 @@ class SubmissionListView(GenericAPIView):
         responses=SubmissionSerializer(many=True),
     )
     def get(self, request):
+        approval_error = hustler_access_error(request.user)
+        if approval_error:
+            return Response({"detail": approval_error}, status=status.HTTP_403_FORBIDDEN)
         query = {} if request.user.role in {"main_admin", "college_admin"} else {
             "student_id": request.user.id
         }
@@ -27,6 +31,9 @@ class SubmissionListView(GenericAPIView):
         return Response([serialize_document(item) for item in submissions])
 
     def post(self, request):
+        approval_error = hustler_access_error(request.user)
+        if approval_error:
+            return Response({"detail": approval_error}, status=status.HTTP_403_FORBIDDEN)
         serializer = SubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         document = serializer.validated_data
@@ -46,6 +53,9 @@ class SubmissionDetailView(GenericAPIView):
         responses=SubmissionSerializer,
     )
     def get(self, request, submission_id):
+        approval_error = hustler_access_error(request.user)
+        if approval_error:
+            return Response({"detail": approval_error}, status=status.HTTP_403_FORBIDDEN)
         object_id = parse_object_id(submission_id)
         query = {"_id": object_id} if object_id else None
         if query is not None and request.user.role not in {"main_admin", "college_admin"}:

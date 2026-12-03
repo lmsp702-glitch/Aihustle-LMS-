@@ -12,7 +12,11 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import BadHeaderError, send_mail
 from pymongo.errors import DuplicateKeyError
 
-from authentication.approval import hustler_access_error, is_hustler_account
+from authentication.approval import (
+    hustler_access_error,
+    hustler_authentication_error,
+    is_hustler_account,
+)
 from core.mongodb import collection
 
 
@@ -145,7 +149,7 @@ def get_google_hustler(identity):
         raise GoogleHustlerAccountConflict(
             "This Google account is not linked to a Hustler account."
         )
-    access_error = hustler_access_error(user)
+    access_error = hustler_authentication_error(user)
     if access_error:
         raise HustlerAccessDenied(access_error)
     return user
@@ -375,7 +379,7 @@ def issue_token(user, token_type, expires_at):
 
 
 def issue_token_pair(user):
-    access_error = hustler_access_error(user)
+    access_error = hustler_authentication_error(user)
     if access_error:
         raise HustlerAccessDenied(access_error)
     now = datetime.now(timezone.utc)
@@ -400,7 +404,7 @@ def refresh_access_token(token):
     user = collection("users").find_one({"_id": user_id})
     if not user or not user.get("is_active", True):
         raise jwt.InvalidTokenError("The user account is unavailable.")
-    if hustler_access_error(user):
+    if hustler_authentication_error(user):
         raise jwt.InvalidTokenError("The Hustler account is not approved.")
     expiry = datetime.now(timezone.utc) + timedelta(minutes=settings.JWT_ACCESS_TOKEN_MINUTES)
     return issue_token(user, "access", expiry)

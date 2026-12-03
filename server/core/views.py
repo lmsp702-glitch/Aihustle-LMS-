@@ -8,6 +8,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from authentication.approval import hustler_access_error
 from core.mongo import parse_object_id, serialize_document
 from core.mongodb import check_mongo_connection, collection
 from core.serializers import HealthSerializer
@@ -63,6 +64,9 @@ class MongoResourceView(GenericAPIView):
         return None
 
     def get(self, request, resource_id=None):
+        approval_error = hustler_access_error(request.user)
+        if approval_error:
+            return Response({"detail": approval_error}, status=status.HTTP_403_FORBIDDEN)
         documents = self.get_collection()
         if resource_id:
             object_id = parse_object_id(resource_id)

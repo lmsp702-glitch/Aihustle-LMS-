@@ -464,6 +464,7 @@ function serializeCourse(course, status = course.status) {
         videoFormat: lesson.videoFormat,
         videoBytes: Number(lesson.videoBytes) || 0,
         durationSeconds: Number(lesson.durationSeconds) || 0,
+        previewEnabled: lesson.previewEnabled === true,
         transcriptUrl: lesson.transcriptUrl || '',
         transcriptPublicId: lesson.transcriptPublicId || '',
         transcriptFileName: lesson.transcriptFileName || '',
@@ -507,6 +508,7 @@ function serializeCourse(course, status = course.status) {
         videoFormat: item.videoFormat || '',
         videoBytes: Number(item.videoBytes) || 0,
         durationSeconds: Number(item.durationSeconds) || 0,
+        ...(item.type === 'video-lesson' ? { previewEnabled: item.previewEnabled === true } : {}),
         requiredForCertificate: item.requiredForCertificate !== false,
         resources: (item.resources || []).map((resource) => ({
           ...(resource._id ? { _id: resource._id } : {}),
@@ -2990,7 +2992,7 @@ export default function AdminCourseManagement({ onLogout }) {
                       >
                         <button type="button" className="ac-content-drag" draggable aria-label={`Reorder ${item.title}`} onDragStart={(event) => { event.stopPropagation(); setContentDrag({ kind: 'item', moduleIndex, fromIndex: itemIndex }) }} onDragEnd={() => setContentDrag(null)}>⠿</button>
                         <span className={`ac-content-type ac-content-type--${item.type}`} aria-hidden="true">{item.type === 'video-lesson' ? '▶' : item.type === 'quiz' ? '?' : item.type === 'assignment' ? '✓' : '▤'}</span>
-                        <div className="ac-content-item__text"><strong>{item.title || typeLabels[item.type]}</strong><small>{typeLabels[item.type]}{item.type === 'quiz' ? ` · ${item.quiz?.questions?.length || 0} questions` : ''}</small></div>
+                        <div className="ac-content-item__text"><strong>{item.title || typeLabels[item.type]}</strong><small>{typeLabels[item.type]}{item.type === 'video-lesson' && item.previewEnabled ? ' · Preview video' : ''}{item.type === 'quiz' ? ` · ${item.quiz?.questions?.length || 0} questions` : ''}</small></div>
                         <div className="ac-content-item__actions">
                           <button type="button" className="ac-icon-button ac-icon-button--small" aria-label={`Edit ${item.title}`} onClick={() => openContentEditor(moduleIndex, item.type, itemIndex)}>✎</button>
                           <button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete ${item.title}`} onClick={() => deleteContentItem(moduleIndex, itemIndex)}>×</button>
@@ -3053,6 +3055,17 @@ export default function AdminCourseManagement({ onLogout }) {
                           Video: {contentDraft.videoStored ? 'Uploaded' : contentDraft.videoPublicId ? 'Pending course save' : 'Not uploaded'}
                           {contentDraft.videoFileName ? ` · ${contentDraft.videoFileName}` : ''}
                         </small>
+                        {contentDraft.videoUrl && contentDraft.videoPublicId && (
+                          <label className="ac-ai-quiz__types">
+                            <input
+                              type="checkbox"
+                              checked={contentDraft.previewEnabled === true}
+                              onChange={(event) => updateDraft('previewEnabled', event.target.checked)}
+                            />
+                            Preview Video for Hustlers awaiting approval
+                            <small>Uses this existing course video. Preview playback does not count toward course progress.</small>
+                          </label>
+                        )}
                         <label className="ac-field">
                           <span>Transcript video start offset (seconds)</span>
                           <input

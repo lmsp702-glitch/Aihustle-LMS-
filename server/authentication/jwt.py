@@ -8,7 +8,10 @@ from django.conf import settings
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 
-from authentication.approval import hustler_access_error, normalize_account_type
+from authentication.approval import (
+    hustler_authentication_error,
+    normalize_account_type,
+)
 from core.mongodb import collection
 
 
@@ -55,7 +58,7 @@ class JWTAuthentication(BaseAuthentication):
         if payload.get("role") != document.get("role"):
             logger.warning("JWT access authentication rejected a changed account role.")
             raise AuthenticationFailed("Token role is no longer valid.")
-        approval_error = hustler_access_error(document)
+        approval_error = hustler_authentication_error(document)
         if approval_error:
             raise AuthenticationFailed(approval_error)
         user = AuthenticatedUser(
