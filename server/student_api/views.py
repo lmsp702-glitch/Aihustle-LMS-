@@ -37,7 +37,11 @@ from core.course_progress import (
     assignment_submission_is_passed,
     calculate_course_progress,
 )
-from core.course_access import is_published_course, public_preview_course
+from core.course_access import (
+    is_published_course,
+    public_preview_course,
+    remove_legacy_course_audio_fields,
+)
 from core.cloudinary_storage import (
     CloudinaryConfigurationError,
     CloudinaryStorageError,
@@ -167,6 +171,7 @@ def _public_course(course):
     result = _remove_quiz_answers(_document(course))
     if result is None:
         return None
+    remove_legacy_course_audio_fields(result)
     course_quizzes = result.get("quizzes")
     if isinstance(course_quizzes, list):
         result["quizzes"] = [
@@ -2974,11 +2979,112 @@ def _find_lesson(course, lesson_id):
     )
 
 
+def _attention_check_message(key, language):
+    messages = {
+        "unavailable": {
+            "en": "The attention check is unavailable for this lesson.",
+            "fr": "Le contrôle d’attention n’est pas disponible pour cette leçon.",
+        },
+        "no_questions": {
+            "en": "No attention-check questions are configured in English.",
+            "fr": "Aucune question de vérification de l’attention n’est configurée en français.",
+        },
+        "invalid_language": {
+            "en": "The attention-check language is invalid.",
+            "fr": "La langue du contrôle d’attention n’est pas valide.",
+        },
+        "invalid_trigger": {
+            "en": "Attention-check trigger is invalid.",
+            "fr": "Le déclencheur du contrôle d’attention n’est pas valide.",
+        },
+        "invalid_session": {
+            "en": "Attention-check session is invalid.",
+            "fr": "La session du contrôle d’attention n’est pas valide.",
+        },
+        "invalid_action": {
+            "en": "Attention-check action was not found.",
+            "fr": "L’action du contrôle d’attention est introuvable.",
+        },
+        "response_not_found": {
+            "en": "Attention-check response not found.",
+            "fr": "La réponse au contrôle d’attention est introuvable.",
+        },
+        "window_active": {
+            "en": "The 10-second response window is still active.",
+            "fr": "Le délai de réponse de 10 secondes est toujours actif.",
+        },
+        "window_ended": {
+            "en": "The 10-second response window has ended.",
+            "fr": "Le délai de réponse de 10 secondes est terminé.",
+        },
+        "invalid_answer": {
+            "en": "Attention-check answer is invalid.",
+            "fr": "La réponse au contrôle d’attention n’est pas valide.",
+        },
+    }
+    return messages[key]["fr" if language == "fr" else "en"]
+
+
+def _localized_attention_question(question, language):
+    translations = question.get("translations")
+    localized = translations.get(language) if isinstance(translations, dict) else None
+    if language == "en":
+        localized = {
+            **question,
+            **(localized if isinstance(localized, dict) else {}),
+        }
+    elif not isinstance(localized, dict):
+        return None
+
+    prompt = localized.get("prompt")
+    options = localized.get("options")
+    if not isinstance(prompt, str) or not prompt.strip() or not isinstance(options, list) or not options:
+        return None
+
+    result = {
+        key: value
+        for key, value in question.items()
+        if key not in {"prompt", "options", "correctOptionIndices", "explanation", "translations"}
+    }
+    result["prompt"] = prompt
+    result["options"] = options
+    for key in ("correctOptionIndices", "explanation"):
+        value = localized.get(key)
+        if value is not None:
+            result[key] = value
+    return result
+
+
 class StudentAttentionCheckView(StudentAPIView):
     parser_classes = [JSONParser]
 
     def post(self, request, course_id, lesson_id, action):
+        language = request.data.get("language", "en")
+        if not isinstance(language, str) or language not in {"en", "fr"}:
+            return Response(
+                {"message": _attention_check_message("invalid_language", "en")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if action == "start":
+            session_id = request.data.get("sessionId")
+            if not isinstance(session_id, str) or not session_id.strip():
+                return Response(
+                    {"message": _attention_check_message("invalid_session", language)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            session_id = session_id.strip()[:128]
+            try:
+                trigger_index = int(request.data.get("triggerIndex", 0) or 0)
+            except (TypeError, ValueError):
+                return Response(
+                    {"message": _attention_check_message("invalid_trigger", language)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if trigger_index < 0:
+                return Response(
+                    {"message": _attention_check_message("invalid_trigger", language)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             course = _course_document(course_id)
             enrollment = collection("enrollments").find_one(
                 _enrollment_query(request.user, course_id=course_id)
@@ -2991,29 +3097,96 @@ class StudentAttentionCheckView(StudentAPIView):
                 or not isinstance(settings_data, dict)
                 or settings_data.get("enabled") is not True
             ):
-                return Response({"message": "Attention check is unavailable for this lesson."}, status=status.HTTP_404_NOT_FOUND)
+                return Response(
+                    {"message": _attention_check_message("unavailable", language)},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
             questions = settings_data.get("questions", [])
-            questions = [item for item in questions if isinstance(item, dict) and item.get("prompt") and item.get("options")]
+            questions = [
+                localized
+                for item in questions
+                if isinstance(item, dict)
+                for localized in [_localized_attention_question(item, language)]
+                if localized is not None
+            ]
             if not questions:
-                return Response({"message": "No attention-check questions are configured."}, status=status.HTTP_404_NOT_FOUND)
-            question = dict(secrets.choice(questions))
+                return Response(
+                    {"message": _attention_check_message("no_questions", language)},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            responses = collection("attention_check_responses")
+            response_scope = _combine(
+                _user_query(request.user),
+                {
+                    "courseId": str(course_id),
+                    "lessonId": str(lesson_id),
+                    "sessionId": session_id,
+                },
+            )
+            existing = responses.find_one({
+                **response_scope,
+                "triggerIndex": trigger_index,
+            })
+            if existing is not None:
+                if existing.get("status") in {"answered", "not_answered"}:
+                    return Response({
+                        "recorded": True,
+                        "status": existing["status"],
+                    })
+                question_snapshot = existing.get("questionSnapshot")
+                if existing.get("status") == "pending" and isinstance(question_snapshot, dict):
+                    now = datetime.now(timezone.utc)
+                    return Response({
+                        "responseId": str(existing["_id"]),
+                        "questionId": str(existing.get("questionId", "")),
+                        "question": question_snapshot,
+                        "language": existing.get("language", language),
+                        "presentedAt": existing.get("presentedAt", now),
+                        "serverTime": now,
+                    })
+
+            used_records = responses.find(
+                _combine(response_scope, {"questionId": {"$exists": True}}),
+                {"questionId": 1},
+            )
+            used_question_ids = {
+                str(record["questionId"])
+                for record in used_records
+                if record.get("questionId") is not None
+            }
+            available_questions = {}
+            for index, item in enumerate(settings_data.get("questions", [])):
+                if not isinstance(item, dict):
+                    continue
+                localized = _localized_attention_question(item, language)
+                if localized is None:
+                    continue
+                raw_question_id = item.get("_id") or item.get("questionId")
+                question_id = str(_id_value(raw_question_id)) if raw_question_id is not None else f"legacy-{index}"
+                if question_id in used_question_ids or question_id in available_questions:
+                    continue
+                available_questions[question_id] = localized
+            if not available_questions:
+                return Response({"exhausted": True})
+
+            question_id, question = secrets.choice(list(available_questions.items()))
+            question = dict(question)
             for key in ("correctOptionIndices", "correctAnswer", "answer"):
                 question.pop(key, None)
+            question_snapshot = _student_question(question)
             now = datetime.now(timezone.utc)
             response_id = ObjectId()
-            try:
-                trigger_index = int(request.data.get("triggerIndex", 0) or 0)
-            except (TypeError, ValueError):
-                return Response({"message": "Attention-check trigger is invalid."}, status=status.HTTP_400_BAD_REQUEST)
-            if trigger_index < 0:
-                return Response({"message": "Attention-check trigger is invalid."}, status=status.HTTP_400_BAD_REQUEST)
-            collection("attention_check_responses").insert_one({
+            responses.insert_one({
                 "_id": response_id,
                 "studentId": request.user.id,
                 "courseId": str(course_id),
                 "lessonId": str(lesson_id),
-                "sessionId": str(request.data.get("sessionId", ""))[:128],
+                "sessionId": session_id,
+                "language": language,
                 "triggerIndex": trigger_index,
+                "questionId": question_id,
+                "questionSnapshot": question_snapshot,
                 "optionCount": len(question.get("options", [])),
                 "presentedAt": now,
                 "expiresAt": now + timedelta(minutes=5),
@@ -3021,12 +3194,17 @@ class StudentAttentionCheckView(StudentAPIView):
             })
             return Response({
                 "responseId": str(response_id),
-                "question": _student_question(question),
+                "questionId": question_id,
+                "question": question_snapshot,
+                "language": language,
                 "presentedAt": now,
                 "serverTime": now,
             })
         if action != "submit":
-            return Response({"message": "Attention-check action was not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {"message": _attention_check_message("invalid_action", language)},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         response_id = _object_id(request.data.get("responseId"))
         record = collection("attention_check_responses").find_one(
             _combine(
@@ -3035,18 +3213,24 @@ class StudentAttentionCheckView(StudentAPIView):
             )
         ) if response_id else None
         if record is None or record.get("status") != "pending":
-            return Response({"message": "Attention-check response not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {"message": _attention_check_message("response_not_found", language)},
+                status=status.HTTP_404_NOT_FOUND,
+            )
         now = datetime.now(timezone.utc)
         not_answered = request.data.get("notAnswered") is True
         presented_at = _coerce_datetime(record.get("presentedAt"))
         if not_answered and now < presented_at + timedelta(seconds=10):
             return Response(
-                {"message": "The 10-second response window is still active."},
+                {
+                    "message": _attention_check_message("window_active", language),
+                    "code": "window_active",
+                },
                 status=status.HTTP_409_CONFLICT,
             )
         if not not_answered and now > presented_at + timedelta(seconds=10):
             return Response(
-                {"message": "The 10-second response window has ended."},
+                {"message": _attention_check_message("window_ended", language)},
                 status=status.HTTP_409_CONFLICT,
             )
         selected = request.data.get("selectedOptionIndices", [])
@@ -3059,7 +3243,10 @@ class StudentAttentionCheckView(StudentAPIView):
                 for index in selected
             )
         ):
-            return Response({"message": "Attention-check answer is invalid."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"message": _attention_check_message("invalid_answer", language)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         update = {
             "status": "not_answered" if not_answered else "answered",
             "selectedOptionIndices": selected,

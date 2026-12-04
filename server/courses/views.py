@@ -2,7 +2,11 @@ from drf_spectacular.utils import extend_schema
 from rest_framework.response import Response
 
 from authentication.approval import hustler_access_error, is_hustler_account
-from core.course_access import is_published_course, public_preview_course
+from core.course_access import (
+    is_published_course,
+    public_preview_course,
+    remove_legacy_course_audio_fields,
+)
 from core.mongodb import collection
 from core.serializers import CourseSerializer
 from core.views import MongoResourceView
@@ -37,6 +41,7 @@ class CourseListView(MongoResourceView):
                 or status_value in {"draft", "unpublished", "inactive", "rejected", "archived"}
             ):
                 continue
+            remove_legacy_course_audio_fields(item)
             item.setdefault("_id", item.get("id"))
             item.setdefault("title", item.get("name", "Course"))
             courses.append(item)
@@ -56,7 +61,10 @@ class CourseDetailView(CourseListView):
 
     @extend_schema(operation_id="courses_retrieve", responses=CourseSerializer)
     def get(self, request, resource_id):
-        return MongoResourceView.get(self, request, resource_id)
+        response = MongoResourceView.get(self, request, resource_id)
+        if request.user.role == "student" and response.status_code < 400:
+            remove_legacy_course_audio_fields(response.data)
+        return response
 
     @extend_schema(
         operation_id="courses_replace",

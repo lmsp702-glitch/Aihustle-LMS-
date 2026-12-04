@@ -32,3 +32,69 @@ export function createAttentionCheckSchedule(durationSeconds, questionCount, min
 
   return schedule
 }
+
+export function getAttentionQuestionVersion(question, language) {
+  const savedVersion = question?.translations?.[language]
+  if (language === 'en') {
+    return {
+      prompt: typeof savedVersion?.prompt === 'string' ? savedVersion.prompt : typeof question?.prompt === 'string' ? question.prompt : '',
+      options: Array.isArray(savedVersion?.options) ? savedVersion.options : Array.isArray(question?.options) ? question.options : [],
+      correctOptionIndices: Array.isArray(savedVersion?.correctOptionIndices)
+        ? savedVersion.correctOptionIndices
+        : Array.isArray(question?.correctOptionIndices) ? question.correctOptionIndices : [],
+      explanation: typeof savedVersion?.explanation === 'string'
+        ? savedVersion.explanation
+        : typeof question?.explanation === 'string' ? question.explanation : '',
+    }
+  }
+  if (savedVersion && typeof savedVersion === 'object') {
+    return {
+      prompt: typeof savedVersion.prompt === 'string' ? savedVersion.prompt : '',
+      options: Array.isArray(savedVersion.options) ? savedVersion.options : [],
+      correctOptionIndices: Array.isArray(savedVersion.correctOptionIndices) ? savedVersion.correctOptionIndices : [],
+      explanation: typeof savedVersion.explanation === 'string' ? savedVersion.explanation : '',
+    }
+  }
+  return {
+    prompt: '',
+    options: question?.type === 'true-false' ? ['Vrai', 'Faux'] : ['', ''],
+    correctOptionIndices: [],
+    explanation: '',
+  }
+}
+
+export function updateAttentionQuestionVersion(question, language, field, value) {
+  const version = getAttentionQuestionVersion(question, language)
+  const updatedVersion = { ...version, [field]: value }
+  const updatedTranslations = {
+    ...(question?.translations || {}),
+    [language]: updatedVersion,
+  }
+  return language === 'en'
+    ? { ...question, ...updatedVersion, translations: updatedTranslations }
+    : { ...question, translations: updatedTranslations }
+}
+
+export function getAttentionCheckCopy(language) {
+  return language === 'fr'
+    ? {
+      loading: 'Chargement du contrôle d’attention…',
+      remaining: (seconds) => `Temps restant : ${seconds} s`,
+      recording: 'Enregistrement…',
+      submit: 'Envoyer la réponse',
+      unavailable: 'Aucune question de vérification n’est disponible dans cette langue.',
+      retry: 'Réessayer le contrôle d’attention',
+      responseError: 'Votre réponse au contrôle d’attention n’a pas pu être enregistrée.',
+      questionError: 'Le contrôle d’attention n’a pas pu être chargé.',
+    }
+    : {
+      loading: 'Loading attention check…',
+      remaining: (seconds) => `Time remaining: ${seconds}s`,
+      recording: 'Recording…',
+      submit: 'Submit answer',
+      unavailable: 'No attention-check questions are available in this language.',
+      retry: 'Retry attention check',
+      responseError: 'Your attention check response could not be recorded.',
+      questionError: 'The attention check could not be loaded.',
+    }
+}

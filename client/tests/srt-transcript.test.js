@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  alignTranscriptTextWithCues,
   findActiveTranscriptCueIndex,
+  formatWebVttSubtitles,
   formatTranscriptTime,
+  parseWebVttSubtitles,
   parseSrtTranscript,
 } from '../src/srt-transcript.js'
 
@@ -32,6 +35,52 @@ test('rejects invalid SRT timestamps and empty cue text', () => {
   assert.throws(
     () => parseSrtTranscript('1\n00:00:00,000 --> 00:00:01,000'),
     /invalid timing or text/i,
+  )
+})
+
+test('parses WebVTT cues with identifiers, cue settings, and multiline text', () => {
+  const cues = parseWebVttSubtitles([
+    'WEBVTT',
+    '',
+    'opening',
+    '00:01.250 --> 00:03.500 align:start',
+    'Bonjour <i>à tous</i>.',
+    'Bienvenue.',
+  ].join('\n'))
+
+  assert.deepEqual(cues, [
+    { startTimeMs: 1250, endTimeMs: 3500, text: 'Bonjour à tous.\nBienvenue.' },
+  ])
+})
+
+test('rejects malformed WebVTT and formats parsed cues as playable WebVTT', () => {
+  assert.throws(() => parseWebVttSubtitles('Not a subtitle file'), /must start with WEBVTT/i)
+  assert.throws(
+    () => parseWebVttSubtitles('WEBVTT\n\n00:02.000 --> 00:01.000\nInvalid interval'),
+    /invalid timing or text/i,
+  )
+
+  assert.equal(formatWebVttSubtitles([
+    { startTimeMs: 1250, endTimeMs: 3500, text: 'Bonjour.' },
+  ]), 'WEBVTT\n\n00:00:01.250 --> 00:00:03.500\nBonjour.\n')
+})
+
+test('uses subtitle timings only when their words align with the uploaded transcript text', () => {
+  const subtitleCues = [
+    { startTimeMs: 0, endTimeMs: 1000, text: 'Bonjour, tout le monde.' },
+    { startTimeMs: 1000, endTimeMs: 2000, text: 'Bienvenue à Paris!' },
+  ]
+
+  assert.deepEqual(
+    alignTranscriptTextWithCues('Bonjour, tout le monde. Bienvenue à Paris!', subtitleCues),
+    [
+      { ...subtitleCues[0], text: 'Bonjour, tout le monde.' },
+      { ...subtitleCues[1], text: 'Bienvenue à Paris!' },
+    ],
+  )
+  assert.deepEqual(
+    alignTranscriptTextWithCues('Un autre texte.', subtitleCues),
+    [],
   )
 })
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import ThemeToggle from './ThemeToggle.jsx'
 import './PendingApprovalDashboard.css'
 
 const navigation = [
@@ -175,9 +176,7 @@ export default function PendingApprovalDashboard({
             />
           </label>
           <div className="pending-approval__account">
-            <button className="pending-approval__theme" type="button" onClick={onToggleTheme} aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}>
-              {isDark ? '☼' : '☾'}
-            </button>
+            <ThemeToggle isDark={isDark} onToggle={onToggleTheme} className="student-theme-toggle" />
             <span className="pending-approval__avatar">{initials || 'H'}</span>
             <span className="pending-approval__account-copy">
               <strong>{fullName}</strong>

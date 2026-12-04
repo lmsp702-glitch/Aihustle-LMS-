@@ -14,6 +14,13 @@ from rest_framework.response import Response
 
 from authentication.approval import is_hustler_account
 from authentication.permissions import IsMainAdmin
+from admin_api.media_views import _is_course_asset
+from core.cloudinary_storage import (
+    CloudinaryConfigurationError,
+    CloudinaryStorageError,
+    MediaValidationError,
+    delete_media,
+)
 from core.mongodb import collection
 from core.student_notifications import create_student_notification
 
@@ -316,6 +323,98 @@ def _public_course(course):
     return result
 
 
+def _course_asset_references(course):
+    assets = set()
+    id_fields = {
+        "thumbnailPublicId": "image",
+        "videoPublicId": "video",
+        "transcriptPublicId": "raw",
+        "subtitlePublicId": "raw",
+    }
+
+    def visit(value):
+        if isinstance(value, dict):
+            for field, resource_type in id_fields.items():
+                public_id = value.get(field)
+                if _is_course_asset(public_id, resource_type):
+                    assets.add((public_id, resource_type))
+            public_id = value.get("publicId")
+            resource_type = value.get("resourceType") or "raw"
+            if _is_course_asset(public_id, resource_type):
+                assets.add((public_id, resource_type))
+            for nested in value.values():
+                visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(course)
+    return assets
+
+
+def _course_is_published(course):
+    return (
+        str(course.get("status", "")).lower() == "published"
+        or course.get("published") is True
+        or course.get("isPublished") is True
+        or course.get("is_published") is True
+    )
+
+
+def _cleanup_deleted_course_assets(course):
+    assets = _course_asset_references(course)
+    course_id = course.get("_id")
+    course_ids = [str(course_id)]
+    if isinstance(course_id, ObjectId):
+        course_ids.append(course_id)
+    cleanup_failed = False
+
+    try:
+        for asset in collection("media_assets").find({
+            "courseId": {"$in": course_ids},
+        }):
+            public_id = asset.get("publicId")
+            resource_type = asset.get("resourceType") or "raw"
+            if _is_course_asset(public_id, resource_type):
+                assets.add((public_id, resource_type))
+    except (PyMongoError, RuntimeError):
+        logger.exception(
+            "Could not look up all media assets for a deleted course.",
+            extra={"course_id": str(course_id)},
+        )
+        cleanup_failed = True
+
+    try:
+        other_courses = collection("courses").find({"_id": {"$ne": course_id}})
+        shared_assets = set()
+        for other_course in other_courses:
+            shared_assets.update(_course_asset_references(other_course))
+    except (PyMongoError, RuntimeError):
+        logger.exception(
+            "Could not check shared media assets for a deleted course.",
+            extra={"course_id": str(course_id)},
+        )
+        return True
+
+    for public_id, resource_type in assets - shared_assets:
+        try:
+            delete_media(public_id, resource_type)
+            collection("media_assets").delete_many({"publicId": public_id})
+        except (
+            CloudinaryConfigurationError,
+            CloudinaryStorageError,
+            MediaValidationError,
+            PyMongoError,
+            RuntimeError,
+        ):
+            logger.exception(
+                "Could not clean up a media asset for a deleted course.",
+                extra={"course_id": str(course_id), "public_id": public_id},
+            )
+            cleanup_failed = True
+    return cleanup_failed
+
+
 def _notify_enrolled_hustlers_of_course_update(course):
     course_id = course.get("_id")
     if course_id is None:
@@ -574,6 +673,63 @@ class AdminCourseDetailView(GenericAPIView):
                 extra={"course_id": str(course.get("_id"))},
             )
         return Response({"course": _public_course(course), "message": "Course saved."})
+
+    def delete(self, request, course_id):
+        courses = collection("courses")
+        try:
+            object_id = ObjectId(course_id)
+            course_queries = [{"_id": object_id}]
+        except (InvalidId, TypeError):
+            course_queries = []
+        course_queries.append({"_id": course_id})
+
+        try:
+            course = None
+            for course_query in course_queries:
+                course = courses.find_one(course_query)
+                if course is not None:
+                    break
+        except (PyMongoError, RuntimeError):
+            logger.exception("Could not find course to delete.")
+            return Response(
+                {"message": "MongoDB could not load the course. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if course is None:
+            return Response({"detail": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
+        if _course_is_published(course):
+            return Response(
+                {"message": "Only draft courses can be deleted."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        delete_query = {"_id": course["_id"]}
+        if "status" in course:
+            delete_query["status"] = course["status"]
+        else:
+            delete_query["status"] = {"$exists": False}
+        for field in ("published", "isPublished", "is_published"):
+            delete_query[field] = {"$ne": True}
+        try:
+            result = courses.delete_one(delete_query)
+        except (PyMongoError, RuntimeError):
+            logger.exception("Could not delete draft course.")
+            return Response(
+                {"message": "MongoDB could not delete the course. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if not result.deleted_count:
+            return Response(
+                {"message": "The course changed before it could be deleted. Refresh and try again."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        cleanup_failed = _cleanup_deleted_course_assets(course)
+        return Response({
+            "deleted": True,
+            "message": "Draft course deleted.",
+            "assetCleanupFailed": cleanup_failed,
+        })
 
 
 class AdminCourseStatusView(GenericAPIView):

@@ -457,6 +457,8 @@ class CloudinaryStorageTests(SimpleTestCase):
         self.assertEqual(signed_parameters["overwrite"], "false")
         self.assertEqual(sign.call_args.args[1], "test-secret")
 
+
+
     @override_settings(**cloudinary_settings)
     @patch("core.cloudinary_storage.uploader.destroy", return_value={"result": "ok"})
     @patch("core.cloudinary_storage.cloudinary.config")

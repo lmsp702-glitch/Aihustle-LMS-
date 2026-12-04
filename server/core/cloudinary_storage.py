@@ -59,6 +59,7 @@ _RAW_TYPES = {
     ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream"},
     ".pdf": {"application/pdf", "application/octet-stream"},
     ".srt": {"application/x-subrip", "text/plain", "application/octet-stream"},
+    ".vtt": {"text/vtt", "text/plain", "application/octet-stream"},
     ".txt": {"text/plain", "application/octet-stream"},
 }
 _RESOURCE_POLICIES = {
@@ -83,7 +84,7 @@ _RESOURCE_POLICIES = {
         "max_bytes": 4 * MIB,
     },
     "course_transcript": {
-        "extensions": {".srt"},
+        "extensions": {".srt", ".vtt"},
         "max_bytes": 2 * MIB,
     },
     "course_video": {
@@ -162,6 +163,16 @@ def _valid_file_signature(extension, header):
         return header.startswith(b"OggS")
     if extension == ".avi":
         return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI "
+    if extension == ".mp3":
+        return header.startswith(b"ID3") or (
+            len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
+        )
+    if extension == ".wav":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if extension == ".m4a":
+        return len(header) >= 12 and header[4:8] == b"ftyp" and header[8:12] in {
+            b"M4A ", b"M4B ", b"M4P ", b"isom", b"mp42",
+        }
     if extension == ".pdf":
         return header.startswith(b"%PDF-")
     if extension == ".docx":
@@ -182,7 +193,7 @@ def _validate_upload(uploaded_file, purpose):
         raise MediaValidationError("The file is empty or exceeds the size limit.")
     expected_types = (
         _VIDEO_TYPES.get(extension)
-        or _IMAGE_TYPES.get(extension)
+        or         _IMAGE_TYPES.get(extension)
         or _RAW_TYPES.get(extension)
     )
     content_type = str(getattr(uploaded_file, "content_type", "") or "").lower()

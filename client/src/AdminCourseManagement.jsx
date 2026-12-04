@@ -8,6 +8,11 @@ import {
 } from './auth-session.js'
 import { API_BASE_URL } from './api-base-url.js'
 import { parseManualTranscript } from './srt-transcript.js'
+import {
+  getCourseVideoLanguageVersion,
+  updateCourseVideoLanguageVersion,
+} from './course-video-language.js'
+import { getAttentionQuestionVersion, updateAttentionQuestionVersion } from './video-attention-checks.js'
 import AdminCertificateManagement from './AdminCertificateManagement.jsx'
 import './AdminCourseManagement.css'
 
@@ -38,6 +43,7 @@ const difficultyLabels = {
   'all-levels': 'All levels',
 }
 const stepLabels = ['Course Details', 'Course Content', 'Settings', 'Review & Publish']
+const videoLanguageLabels = { en: 'English', fr: 'French' }
 const CLOUDINARY_VIDEO_CHUNK_BYTES = 20 * 1024 * 1024
 const CLOUDINARY_VIDEO_CHUNK_TIMEOUT_MS = 30 * 60 * 1000
 
@@ -228,9 +234,14 @@ function attentionCheckDraft(attentionCheck) {
     questionsDuringVideo: attentionCheck?.questionsDuringVideo ?? Math.max(1, questions.length),
     questions: questions.map((question) => ({
       ...question,
+      _id: question._id || question.questionId || newMongoId(),
       _localId: question._localId || question._id || localKey(),
-      options: [...(question.options || [])],
-      correctOptionIndices: [...(question.correctOptionIndices || [])],
+      ...getAttentionQuestionVersion(question, 'en'),
+      translations: {
+        ...(question.translations || {}),
+        en: getAttentionQuestionVersion(question, 'en'),
+        fr: getAttentionQuestionVersion(question, 'fr'),
+      },
       selectedForPlayback: question.selectedForPlayback === true || legacySelection,
     })),
   }
@@ -273,6 +284,9 @@ function emptyContentItem(type) {
     transcriptText: '',
     transcriptCues: [],
     transcriptStartOffsetSeconds: 0,
+    ...(type === 'video-lesson' ? {
+      languageVersions: { en: {}, fr: {} },
+    } : {}),
     requiredForCertificate: true,
     resources: [],
     ...(type === 'video-lesson' ? { attentionCheck: emptyAttentionCheck() } : {}),
@@ -291,7 +305,18 @@ function emptyQuestion() {
 }
 
 function emptyAttentionQuestion() {
-  return { _localId: localKey(), prompt: '', type: 'multiple-choice', options: ['', ''], correctOptionIndices: [0], selectedForPlayback: false }
+  const english = { prompt: '', options: ['', ''], correctOptionIndices: [0], explanation: '' }
+  return {
+    _id: newMongoId(),
+    _localId: localKey(),
+    ...english,
+    type: 'multiple-choice',
+    selectedForPlayback: false,
+    translations: {
+      en: english,
+      fr: { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' },
+    },
+  }
 }
 
 function serializeAttentionCheck(attentionCheck) {
@@ -306,9 +331,45 @@ function serializeAttentionCheck(attentionCheck) {
       type: question.type || 'multiple-choice',
       options: question.options,
       correctOptionIndices: question.correctOptionIndices || [],
+      explanation: question.explanation || '',
       selectedForPlayback: question.selectedForPlayback === true,
+      translations: Object.fromEntries(['en', 'fr'].map((language) => {
+        const translation = getAttentionQuestionVersion(question, language)
+        return [language, {
+          prompt: translation.prompt,
+          options: translation.options,
+          correctOptionIndices: translation.correctOptionIndices,
+          explanation: translation.explanation,
+        }]
+      })),
     })),
   }
+}
+
+function hasAttentionQuestionVersionContent(version) {
+  return Boolean(
+    version.prompt.trim()
+    || version.options.some((option) => option.trim())
+    || version.correctOptionIndices.length
+    || version.explanation.trim(),
+  )
+}
+
+function isValidAttentionQuestionVersion(question, version, language) {
+  if (!hasAttentionQuestionVersionContent(version)) return true
+  const expectedBooleanOptions = language === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
+  return Boolean(
+    version.prompt.trim()
+    && version.options.length >= 2
+    && version.options.length <= 10
+    && version.options.every((option) => option.trim())
+    && version.correctOptionIndices.length >= (question.type === 'multiple-select' ? 2 : 1)
+    && (question.type === 'multiple-select' || version.correctOptionIndices.length === 1)
+    && new Set(version.correctOptionIndices).size === version.correctOptionIndices.length
+    && version.correctOptionIndices.every((index) => version.options[index]?.trim())
+    && (question.type !== 'true-false'
+      || (version.options.length === 2 && version.options.every((option, index) => option === expectedBooleanOptions[index])))
+  )
 }
 
 function buildAttentionLessonContent(lesson, module) {
@@ -464,6 +525,7 @@ function serializeCourse(course, status = course.status) {
         videoFormat: lesson.videoFormat,
         videoBytes: Number(lesson.videoBytes) || 0,
         durationSeconds: Number(lesson.durationSeconds) || 0,
+        languageVersions: lesson.languageVersions || {},
         previewEnabled: lesson.previewEnabled === true,
         transcriptUrl: lesson.transcriptUrl || '',
         transcriptPublicId: lesson.transcriptPublicId || '',
@@ -508,7 +570,10 @@ function serializeCourse(course, status = course.status) {
         videoFormat: item.videoFormat || '',
         videoBytes: Number(item.videoBytes) || 0,
         durationSeconds: Number(item.durationSeconds) || 0,
-        ...(item.type === 'video-lesson' ? { previewEnabled: item.previewEnabled === true } : {}),
+        ...(item.type === 'video-lesson' ? {
+          previewEnabled: item.previewEnabled === true,
+          languageVersions: item.languageVersions || {},
+        } : {}),
         requiredForCertificate: item.requiredForCertificate !== false,
         resources: (item.resources || []).map((resource) => ({
           ...(resource._id ? { _id: resource._id } : {}),
@@ -1055,11 +1120,12 @@ async function uploadDirectVideoToCloudinary(signature, file, operation, onProgr
   }
 }
 
-function videoUploadAttemptKey(courseId, moduleId, lessonId, file) {
+function videoUploadAttemptKey(courseId, moduleId, lessonId, file, language = 'en') {
   return JSON.stringify([
     courseId,
     moduleId,
     lessonId,
+    language,
     file.name,
     file.size,
     file.lastModified,
@@ -1080,16 +1146,30 @@ function requireVerifiedCourseVideo(result, expectedPublicId) {
 
 function collectCourseAssets(course) {
   const assets = []
-  if (course.thumbnailPublicId) assets.push({ publicId: course.thumbnailPublicId, resourceType: 'image' })
+  const seen = new Set()
+  const addAsset = (publicId, resourceType) => {
+    if (!publicId) return
+    const key = `${resourceType}:${publicId}`
+    if (seen.has(key)) return
+    seen.add(key)
+    assets.push({ publicId, resourceType })
+  }
+  addAsset(course.thumbnailPublicId, 'image')
   for (const module of normalizeArray(course.modules)) {
     const items = module.contentItems?.length ? module.contentItems : [
       ...normalizeLessons(module.lessons),
     ]
     for (const item of items) {
-      if (item.videoPublicId) assets.push({ publicId: item.videoPublicId, resourceType: 'video' })
-      if (item.transcriptPublicId) assets.push({ publicId: item.transcriptPublicId, resourceType: 'raw' })
+      addAsset(item.videoPublicId, 'video')
+      addAsset(item.transcriptPublicId, 'raw')
+      addAsset(item.subtitlePublicId, 'raw')
+      for (const version of Object.values(item.languageVersions || {})) {
+        addAsset(version?.videoPublicId, 'video')
+        addAsset(version?.transcriptPublicId, 'raw')
+        addAsset(version?.subtitlePublicId, 'raw')
+      }
       for (const resource of normalizeArray(item.resources)) {
-        if (resource.publicId) assets.push({ publicId: resource.publicId, resourceType: resource.resourceType || 'raw' })
+        addAsset(resource.publicId, resource.resourceType || 'raw')
       }
     }
   }
@@ -1420,6 +1500,8 @@ export default function AdminCourseManagement({ onLogout }) {
   const [quizDraft, setQuizDraft] = useState(null)
   const [activeContentEditor, setActiveContentEditor] = useState(null)
   const [contentDraft, setContentDraft] = useState(null)
+  const [videoVersionLanguage, setVideoVersionLanguage] = useState('en')
+  const [attentionQuestionLanguage, setAttentionQuestionLanguage] = useState('en')
   const [contentDrag, setContentDrag] = useState(null)
   const [aiQuestionCount, setAiQuestionCount] = useState(5)
   const [aiDifficulty, setAiDifficulty] = useState('intermediate')
@@ -1431,6 +1513,7 @@ export default function AdminCourseManagement({ onLogout }) {
   const [transcriptUploadError, setTranscriptUploadError] = useState('')
   const [manualTranscriptEditorOpen, setManualTranscriptEditorOpen] = useState(false)
   const [manualTranscriptText, setManualTranscriptText] = useState('')
+  const [manualTranscriptTexts, setManualTranscriptTexts] = useState({})
   const [manualTranscriptError, setManualTranscriptError] = useState('')
   const [manualTranscriptStatus, setManualTranscriptStatus] = useState('')
   const [reorderEnabled, setReorderEnabled] = useState(false)
@@ -1452,7 +1535,12 @@ export default function AdminCourseManagement({ onLogout }) {
 
   useEffect(() => {
     setManualTranscriptEditorOpen(false)
-    setManualTranscriptText('')
+    setVideoVersionLanguage('en')
+    const transcriptTexts = Object.fromEntries(['en', 'fr'].map((language) => (
+      [language, formatManualTranscriptEditorValue(getCourseVideoLanguageVersion(contentDraft, language))]
+    )))
+    setManualTranscriptTexts(transcriptTexts)
+    setManualTranscriptText(transcriptTexts.en)
     setManualTranscriptError('')
     setManualTranscriptStatus('')
   }, [contentDraft?._id])
@@ -1742,9 +1830,16 @@ export default function AdminCourseManagement({ onLogout }) {
     operation.request?.abort()
   }
 
-  async function uploadCourseMedia(file, assetType, module, lessonId, videoOperation = null) {
+  async function uploadCourseMedia(
+    file,
+    assetType,
+    module,
+    lessonId,
+    videoOperation = null,
+    videoLanguage = 'en',
+  ) {
     if (!editingId || !module?._id) throw new Error('Save course details and add a module before uploading lesson media.')
-    if (assetType === 'video' && !lessonId) throw new Error('Save the lesson details before uploading its video.')
+    if (assetType === 'video' && !lessonId) throw new Error('Save the lesson details before uploading media.')
     if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error('Choose a non-empty video or resource file.')
     const extension = file.name.split('.').pop()?.toLowerCase()
     const allowedVideo = new Map([
@@ -1756,14 +1851,20 @@ export default function AdminCourseManagement({ onLogout }) {
       ['pdf', ['application/pdf']], ['png', ['image/png']], ['jpg', ['image/jpeg']],
       ['jpeg', ['image/jpeg']], ['webp', ['image/webp']],
     ])
-    const allowed = assetType === 'video' ? allowedVideo : allowedResources
-    const limit = assetType === 'video' ? 2 * 1024 * 1024 * 1024 : 50 * 1024 * 1024
+    const allowed = assetType === 'video'
+      ? allowedVideo
+      : allowedResources
+    const limit = assetType === 'video'
+      ? 2 * 1024 * 1024 * 1024
+      : 50 * 1024 * 1024
     const acceptedMimes = allowed.get(extension)
     const mimeMatches = acceptedMimes?.includes(file.type) || (
       assetType === 'video' && (!file.type || file.type === 'application/octet-stream')
     )
     if (!mimeMatches) {
-      throw new Error(assetType === 'video' ? 'Choose an MP4, MOV, WebM, AVI, MKV, or OGV video file.' : 'Choose a PDF, PNG, JPEG, or WebP resource.')
+      throw new Error(assetType === 'video'
+        ? 'Choose an MP4, MOV, WebM, AVI, MKV, or OGV video file.'
+        : 'Choose a PDF, PNG, JPEG, or WebP resource.')
     }
     if (file.size > limit) throw new Error(`This file exceeds the ${assetType === 'video' ? '2 GB' : '50 MB'} upload limit.`)
     if (assetType === 'video') {
@@ -1773,7 +1874,7 @@ export default function AdminCourseManagement({ onLogout }) {
         + `/modules/${encodeURIComponent(module._id)}`
         + `/lessons/${encodeURIComponent(lessonId)}/media/video`
       )
-      const attemptKey = videoUploadAttemptKey(editingId, module._id, lessonId, file)
+      const attemptKey = videoUploadAttemptKey(editingId, module._id, lessonId, file, videoLanguage)
       const pendingVerification = pendingVideoVerificationsRef.current.get(attemptKey)
       if (pendingVerification) {
         videoOperation.verifying = true
@@ -1823,7 +1924,7 @@ export default function AdminCourseManagement({ onLogout }) {
         try {
           return await adminCourseRequest(`${videoApiPath}/signature`, onLogout, {
             method: 'POST',
-            body: { fileName: file.name, fileSize: file.size },
+            body: { fileName: file.name, fileSize: file.size, language: videoLanguage },
             signal: videoOperation.controller.signal,
           })
         } finally {
@@ -1955,6 +2056,15 @@ export default function AdminCourseManagement({ onLogout }) {
       : emptyContentItem(type)
     setActiveContentEditor({ moduleIndex, itemIndex })
     setContentDraft(draft)
+    if (type === 'video-lesson') {
+      setVideoVersionLanguage('en')
+      setAttentionQuestionLanguage('en')
+      const transcriptTexts = Object.fromEntries(['en', 'fr'].map((language) => (
+        [language, formatManualTranscriptEditorValue(getCourseVideoLanguageVersion(draft, language))]
+      )))
+      setManualTranscriptTexts(transcriptTexts)
+      setManualTranscriptText(transcriptTexts.en)
+    }
     setAiLessonContent(module.contentItems.filter((item) => item.type === 'video-lesson' || item.type === 'note').map((item) => item.content || '').filter(Boolean).join('\n\n'))
     setAiQuestionCount(5)
     setAiDifficulty('intermediate')
@@ -1970,8 +2080,11 @@ export default function AdminCourseManagement({ onLogout }) {
       setPanelError('Enter a title for this course item.')
       return
     }
-    if (contentDraft.type === 'video-lesson' && (!contentDraft.videoUrl?.trim() || !contentDraft.videoPublicId)) {
-      setPanelError('Upload a video to Cloudinary before saving this lesson.')
+    if (contentDraft.type === 'video-lesson' && !['en', 'fr'].some((language) => {
+      const version = getCourseVideoLanguageVersion(contentDraft, language)
+      return Boolean(version.videoUrl?.trim() && version.videoPublicId)
+    })) {
+      setPanelError('Upload an English or French video to Cloudinary before saving this lesson.')
       return
     }
     if (contentDraft.type === 'assignment') {
@@ -2016,21 +2129,20 @@ export default function AdminCourseManagement({ onLogout }) {
       const validQuestionCount = Number.isInteger(Number(questionsDuringVideo))
         && Number(questionsDuringVideo) >= 1
         && Number(questionsDuringVideo) <= 100
-      const validQuestions = questions.every((question) => (
-        question.prompt.trim()
-        && typeof question.selectedForPlayback === 'boolean'
-        && question.options.length >= 2
-        && question.options.length <= 10
-        && question.options.every((option) => option.trim())
-        && question.correctOptionIndices.length >= (question.type === 'multiple-select' ? 2 : 1)
-        && (question.type === 'multiple-select' || question.correctOptionIndices.length === 1)
-        && new Set(question.correctOptionIndices).size === question.correctOptionIndices.length
-        && question.correctOptionIndices.every((index) => question.options[index]?.trim())
-        && (question.type !== 'true-false' || (question.options.length === 2 && question.options[0] === 'True' && question.options[1] === 'False'))
-      ))
+      const validQuestions = questions.every((question) => {
+        const versions = ['en', 'fr'].map((language) => getAttentionQuestionVersion(question, language))
+        const populatedVersions = versions.filter(hasAttentionQuestionVersionContent)
+        return typeof question.selectedForPlayback === 'boolean'
+          && populatedVersions.length > 0
+          && ['en', 'fr'].every((language) => isValidAttentionQuestionVersion(
+            question,
+            getAttentionQuestionVersion(question, language),
+            language,
+          ))
+      })
       const selectedQuestionCount = questions.filter((question) => question.selectedForPlayback).length
       if (!validIntervals || !validQuestionCount || (enabled && selectedQuestionCount !== Number(questionsDuringVideo)) || !validQuestions) {
-        setPanelError('Configure valid intervals, select the configured number of playback questions, and finish or remove incomplete questions.')
+        setPanelError('Configure valid intervals, select the configured number of playback questions, and finish or remove incomplete English or French question versions.')
         return
       }
     }
@@ -2125,10 +2237,11 @@ export default function AdminCourseManagement({ onLogout }) {
     lessonContent,
     questionCount = Number(aiQuestionCount),
     editorSession = activeContentEditor,
+    language = 'en',
   ) {
     const questionTypes = [...aiQuestionTypes]
     const difficulty = aiDifficulty
-    const requestFingerprint = JSON.stringify({ lessonContent, questionCount, difficulty, questionTypes })
+    const requestFingerprint = JSON.stringify({ lessonContent, questionCount, difficulty, questionTypes, language })
     let requestId = quizGenerationRequestIds.current.get(requestFingerprint)
     if (!requestId) {
       requestId = createQuizGenerationRequestId()
@@ -2139,7 +2252,7 @@ export default function AdminCourseManagement({ onLogout }) {
     try {
       job = await adminCourseRequest('/admin/courses/generate-quiz-questions', onLogout, {
         method: 'POST',
-        body: { lessonContent, questionCount, difficulty, questionTypes, requestId },
+        body: { lessonContent, questionCount, difficulty, questionTypes, language, requestId },
       })
     } catch (requestError) {
       if (requestError?.status === 409) {
@@ -2223,7 +2336,12 @@ export default function AdminCourseManagement({ onLogout }) {
       setQuizGenerationStatus('Starting Gemini attention-question generation…')
     }
     try {
-      const questions = await fetchGeneratedQuestions(lessonContent, questionCount, generationEditor)
+      const questions = await fetchGeneratedQuestions(
+        lessonContent,
+        questionCount,
+        generationEditor,
+        attentionQuestionLanguage,
+      )
       if (activeContentEditorRef.current !== generationEditor) return
       setContentDraft((current) => ({
         ...current,
@@ -2231,7 +2349,31 @@ export default function AdminCourseManagement({ onLogout }) {
           ...current.attentionCheck,
           questions: [
             ...current.attentionCheck.questions,
-            ...questions.map((question) => ({ ...question, selectedForPlayback: false })),
+            ...questions.map((question) => {
+              const localized = {
+                prompt: question.prompt,
+                options: question.options,
+                correctOptionIndices: question.correctOptionIndices,
+                explanation: question.explanation || '',
+              }
+              const english = attentionQuestionLanguage === 'en'
+                ? localized
+                : question.type === 'true-false'
+                  ? { prompt: '', options: ['True', 'False'], correctOptionIndices: [], explanation: '' }
+                  : { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' }
+              const french = attentionQuestionLanguage === 'fr'
+                ? localized
+                : question.type === 'true-false'
+                  ? { prompt: '', options: ['Vrai', 'Faux'], correctOptionIndices: [], explanation: '' }
+                  : { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' }
+              return {
+                ...question,
+                _id: newMongoId(),
+                ...(attentionQuestionLanguage === 'en' ? localized : english),
+                translations: { en: english, fr: french },
+                selectedForPlayback: false,
+              }
+            }),
           ],
         },
       }))
@@ -2273,17 +2415,22 @@ export default function AdminCourseManagement({ onLogout }) {
         course.modules[activeContentEditor.moduleIndex],
         contentDraft._id,
         operation,
+        videoVersionLanguage,
       )
-      setContentDraft((current) => ({
-        ...current,
+      const videoFields = {
         videoUrl: result.url,
         videoPublicId: result.publicId,
         videoFileName: result.originalName || file.name,
         videoFormat: result.format,
         videoBytes: result.bytes,
-        durationSeconds: result.duration ? Math.round(result.duration) : current.durationSeconds,
+        durationSeconds: result.duration ? Math.round(result.duration) : getCourseVideoLanguageVersion(contentDraft, videoVersionLanguage).durationSeconds || 0,
         videoStored: true,
-      }))
+      }
+      setContentDraft((current) => updateCourseVideoLanguageVersion(
+        current,
+        videoVersionLanguage,
+        videoFields,
+      ))
     } catch (uploadError) {
       const message = operation.cancelled
         ? 'Video upload cancelled. You can select the file again to retry.'
@@ -2305,12 +2452,13 @@ export default function AdminCourseManagement({ onLogout }) {
     setTranscriptUploadError('')
     setManualTranscriptError('')
     setManualTranscriptStatus('')
-    if (!file.name.toLowerCase().endsWith('.srt')) {
-      setTranscriptUploadError('Choose a file with the .srt extension.')
+    const extension = file.name.toLowerCase().split('.').pop()
+    if (!['srt', 'vtt'].includes(extension)) {
+      setTranscriptUploadError('Choose an SRT or VTT transcript and subtitle file.')
       return
     }
     if (file.size > 2 * 1024 * 1024) {
-      setTranscriptUploadError('The SRT file exceeds the 2 MB upload limit.')
+      setTranscriptUploadError('The SRT/VTT file exceeds the 2 MB upload limit.')
       return
     }
     const module = course.modules[activeContentEditor.moduleIndex]
@@ -2318,8 +2466,9 @@ export default function AdminCourseManagement({ onLogout }) {
       setTranscriptUploadError('Save the course details and add a module before uploading a transcript.')
       return
     }
-    if (!contentDraft.videoUrl || !contentDraft.videoPublicId) {
-      setTranscriptUploadError('Upload a video before attaching its transcript.')
+    const languageVersion = getCourseVideoLanguageVersion(contentDraft, videoVersionLanguage)
+    if (!languageVersion.videoUrl || !languageVersion.videoPublicId) {
+      setTranscriptUploadError(`Upload the ${videoLanguageLabels[videoVersionLanguage]} video before attaching its transcript.`)
       return
     }
 
@@ -2334,28 +2483,46 @@ export default function AdminCourseManagement({ onLogout }) {
         setUploadProgress,
         {
           lesson: JSON.stringify(contentDraft),
+          language: videoVersionLanguage,
           moduleTitle: module.title,
         },
       )
-      if (result.saved !== true || !result.transcriptUrl || !result.transcriptPublicId || !Array.isArray(result.transcriptCues)) {
+      if (
+        result.saved !== true
+        || !result.transcriptUrl
+        || !result.transcriptPublicId
+        || !Array.isArray(result.transcriptCues)
+        || !Array.isArray(result.subtitleCues)
+      ) {
         throw new Error('The server did not confirm that the transcript and lesson were saved. Retry the upload.')
       }
       pendingAssets.current.push({ publicId: result.transcriptPublicId, resourceType: 'raw' })
-      setContentDraft((current) => ({
-        ...current,
+      const transcriptFields = {
         transcriptUrl: result.transcriptUrl,
         transcriptPublicId: result.transcriptPublicId,
         transcriptFileName: result.transcriptFileName,
         transcriptFormat: result.transcriptFormat,
         transcriptBytes: result.transcriptBytes,
-        transcriptSource: 'srt',
+        transcriptSource: result.transcriptSource,
         transcriptText: '',
         transcriptCues: result.transcriptCues,
         transcriptStored: true,
-        videoStored: true,
-      }))
+        transcriptStartOffsetSeconds: languageVersion.transcriptStartOffsetSeconds ?? 0,
+        subtitleUrl: '',
+        subtitlePublicId: '',
+        subtitleFileName: '',
+        subtitleFormat: '',
+        subtitleBytes: 0,
+        subtitleCues: result.subtitleCues,
+        subtitleStored: false,
+      }
+      setContentDraft((current) => updateCourseVideoLanguageVersion(
+        current,
+        videoVersionLanguage,
+        transcriptFields,
+      ))
       setManualTranscriptStatus('')
-      if (result.cleanupWarning) setTranscriptUploadError('Transcript saved, but the previous SRT file could not be removed from Cloudinary.')
+      if (result.cleanupWarning) setTranscriptUploadError('Transcript and subtitles saved, but a replaced transcript/subtitle file could not be removed from Cloudinary.')
     } catch (transcriptError) {
       setTranscriptUploadError(transcriptError instanceof Error ? transcriptError.message : 'The transcript could not be uploaded.')
     } finally {
@@ -2374,8 +2541,9 @@ export default function AdminCourseManagement({ onLogout }) {
       setManualTranscriptError('Save the course details and add a module before saving a transcript.')
       return
     }
-    if (!contentDraft.videoUrl || !contentDraft.videoPublicId) {
-      setManualTranscriptError('Upload a video before attaching its transcript.')
+    const languageVersion = getCourseVideoLanguageVersion(contentDraft, videoVersionLanguage)
+    if (!languageVersion.videoUrl || !languageVersion.videoPublicId) {
+      setManualTranscriptError(`Upload the ${videoLanguageLabels[videoVersionLanguage]} video before attaching its transcript.`)
       return
     }
 
@@ -2398,7 +2566,11 @@ export default function AdminCourseManagement({ onLogout }) {
         onLogout,
         {
           method: 'PUT',
-          body: { lesson: contentDraft, transcript: manualTranscriptText },
+          body: {
+            lesson: contentDraft,
+            transcript: manualTranscriptText,
+            language: videoVersionLanguage,
+          },
         },
       )
       if (
@@ -2410,8 +2582,7 @@ export default function AdminCourseManagement({ onLogout }) {
       ) {
         throw new Error('The server did not confirm that the manual transcript was saved. Retry the save.')
       }
-      setContentDraft((current) => ({
-        ...current,
+      const transcriptFields = {
         transcriptUrl: result.transcriptUrl || '',
         transcriptPublicId: result.transcriptPublicId || '',
         transcriptFileName: result.transcriptFileName,
@@ -2421,7 +2592,14 @@ export default function AdminCourseManagement({ onLogout }) {
         transcriptText: result.transcriptText,
         transcriptCues: result.transcriptCues,
         transcriptStored: true,
-      }))
+        transcriptStartOffsetSeconds: result.transcriptStartOffsetSeconds,
+      }
+      setContentDraft((current) => updateCourseVideoLanguageVersion(
+        current,
+        videoVersionLanguage,
+        transcriptFields,
+      ))
+      setManualTranscriptTexts((current) => ({ ...current, [videoVersionLanguage]: manualTranscriptText }))
       setManualTranscriptStatus('Manual transcript saved.')
     } catch (saveError) {
       setManualTranscriptError(saveError instanceof Error ? saveError.message : 'The manual transcript could not be saved.')
@@ -2440,23 +2618,37 @@ export default function AdminCourseManagement({ onLogout }) {
         const result = await adminCourseRequest(
           `/admin/courses/${encodeURIComponent(editingId)}/modules/${encodeURIComponent(module._id)}/lessons/${encodeURIComponent(contentDraft._id)}/media/transcript`,
           onLogout,
-          { method: 'DELETE', body: { lesson: contentDraft } },
+          {
+            method: 'DELETE',
+            body: { lesson: contentDraft, language: videoVersionLanguage, kind: 'transcript' },
+          },
         )
-        if (result.cleanupWarning) setTranscriptUploadError('Transcript removed, but the SRT file could not be removed from Cloudinary.')
+        if (result.cleanupWarning) setTranscriptUploadError('Transcript and subtitles removed, but a media file could not be removed from Cloudinary.')
       }
-      setContentDraft((current) => ({
-        ...current,
-        transcriptUrl: '',
-        transcriptPublicId: '',
-        transcriptFileName: '',
-        transcriptFormat: '',
-        transcriptBytes: 0,
-        transcriptSource: '',
-        transcriptText: '',
-        transcriptCues: [],
-        transcriptStored: false,
-      }))
+      setContentDraft((current) => updateCourseVideoLanguageVersion(
+        current,
+        videoVersionLanguage,
+        {
+          transcriptUrl: '',
+          transcriptPublicId: '',
+          transcriptFileName: '',
+          transcriptFormat: '',
+          transcriptBytes: 0,
+          transcriptSource: '',
+          transcriptText: '',
+          transcriptCues: [],
+          transcriptStored: false,
+          subtitleUrl: '',
+          subtitlePublicId: '',
+          subtitleFileName: '',
+          subtitleFormat: '',
+          subtitleBytes: 0,
+          subtitleCues: [],
+          subtitleStored: false,
+        },
+      ))
       setManualTranscriptText('')
+      setManualTranscriptTexts((current) => ({ ...current, [videoVersionLanguage]: '' }))
       setManualTranscriptStatus('')
       setManualTranscriptError('')
     } catch (transcriptError) {
@@ -2898,10 +3090,24 @@ export default function AdminCourseManagement({ onLogout }) {
 
   function renderContentStep() {
     const attentionQuestionCount = Number(contentDraft?.attentionCheck?.questionsDuringVideo)
+    const selectedLanguageVersion = getCourseVideoLanguageVersion(contentDraft, videoVersionLanguage)
     const isAttentionQuestionCountValid = Number.isInteger(attentionQuestionCount)
       && attentionQuestionCount >= 1
       && attentionQuestionCount <= 100
     const updateDraft = (field, value) => setContentDraft((current) => ({ ...current, [field]: value }))
+    const updateSelectedLanguageField = (field, value) => setContentDraft((current) => (
+      updateCourseVideoLanguageVersion(current, videoVersionLanguage, { [field]: value })
+    ))
+    const selectVideoVersionLanguage = (language) => {
+      setVideoVersionLanguage(language)
+      setManualTranscriptText(
+        manualTranscriptTexts[language]
+          ?? formatManualTranscriptEditorValue(getCourseVideoLanguageVersion(contentDraft, language)),
+      )
+      setManualTranscriptError('')
+      setManualTranscriptStatus('')
+      setTranscriptUploadError('')
+    }
     const updateQuiz = (field, value) => setContentDraft((current) => ({ ...current, quiz: { ...current.quiz, [field]: value } }))
     const updateQuestion = (questionIndex, field, value) => setContentDraft((current) => ({
       ...current,
@@ -2920,7 +3126,11 @@ export default function AdminCourseManagement({ onLogout }) {
       attentionCheck: {
         ...current.attentionCheck,
         questions: current.attentionCheck.questions.map((question, index) => (
-          index === questionIndex ? { ...question, [field]: value } : question
+          index === questionIndex
+            ? ['type', 'selectedForPlayback'].includes(field)
+              ? { ...question, [field]: value }
+              : updateAttentionQuestionVersion(question, attentionQuestionLanguage, field, value)
+            : question
         )),
       },
     }))
@@ -3019,7 +3229,18 @@ export default function AdminCourseManagement({ onLogout }) {
                       {contentDraft.type === 'video-lesson' && <>
                         <label className="ac-field"><span>Lesson description</span><textarea rows="3" maxLength="10000" value={contentDraft.description || ''} onChange={(event) => updateDraft('description', event.target.value)} placeholder="Briefly describe this lesson." /></label>
                         <label className="ac-field"><span>Lesson content</span><textarea rows="4" maxLength="20000" value={contentDraft.content || ''} onChange={(event) => updateDraft('content', event.target.value)} placeholder="Add the lesson text used to teach or explain this video." /></label>
-                        <label className="ac-resource-add ac-content-upload"><span aria-hidden="true">↑</span>{isUploading === 'video' ? `Uploading to Cloudinary · ${uploadProgress}%` : contentDraft.videoPublicId ? 'Replace uploaded video' : 'Upload video'}<input type="file" accept="video/mp4,video/quicktime,video/webm,video/x-msvideo,video/x-matroska,video/ogg,.m4v,.mkv,.avi,.ogv" onChange={uploadContentVideo} disabled={Boolean(isUploading)} /></label>
+                        <label className="ac-field">
+                          <span>Video language</span>
+                          <select
+                            value={videoVersionLanguage}
+                            disabled={Boolean(isUploading)}
+                            onChange={(event) => selectVideoVersionLanguage(event.target.value)}
+                          >
+                            <option value="en">English</option>
+                            <option value="fr">French</option>
+                          </select>
+                        </label>
+                        <label className="ac-resource-add ac-content-upload"><span aria-hidden="true">↑</span>{isUploading === 'video' ? `Uploading ${videoLanguageLabels[videoVersionLanguage]} video · ${uploadProgress}%` : selectedLanguageVersion.videoPublicId ? `Replace ${videoLanguageLabels[videoVersionLanguage]} video` : `Upload ${videoLanguageLabels[videoVersionLanguage]} video`}<input type="file" accept="video/mp4,video/quicktime,video/webm,video/x-msvideo,video/x-matroska,video/ogg,.m4v,.mkv,.avi,.ogv" onChange={uploadContentVideo} disabled={Boolean(isUploading)} /></label>
                         {isUploading === 'video' && <>
                           <progress className="ac-content-progress" max="100" value={uploadProgress} aria-label={`Video upload ${uploadProgress}%`} />
                           <small className="ac-content-uploaded">{videoUploadStatus}</small>
@@ -3052,8 +3273,8 @@ export default function AdminCourseManagement({ onLogout }) {
                           {' · '}Django verification {formatUploadDuration(videoUploadMetrics.verificationMs)}
                         </small>}
                         <small className="ac-content-uploaded">
-                          Video: {contentDraft.videoStored ? 'Uploaded' : contentDraft.videoPublicId ? 'Pending course save' : 'Not uploaded'}
-                          {contentDraft.videoFileName ? ` · ${contentDraft.videoFileName}` : ''}
+                          {videoLanguageLabels[videoVersionLanguage]} video: {selectedLanguageVersion.videoStored ? 'Uploaded' : selectedLanguageVersion.videoPublicId ? 'Pending course save' : 'Not uploaded'}
+                          {selectedLanguageVersion.videoFileName ? ` · ${selectedLanguageVersion.videoFileName}` : ''}
                         </small>
                         {contentDraft.videoUrl && contentDraft.videoPublicId && (
                           <label className="ac-ai-quiz__types">
@@ -3073,33 +3294,35 @@ export default function AdminCourseManagement({ onLogout }) {
                             min="-43200"
                             max="43200"
                             step="0.001"
-                            value={contentDraft.transcriptStartOffsetSeconds ?? 0}
-                            onChange={(event) => updateDraft('transcriptStartOffsetSeconds', event.target.value)}
+                            value={selectedLanguageVersion.transcriptStartOffsetSeconds ?? 0}
+                            onChange={(event) => updateSelectedLanguageField('transcriptStartOffsetSeconds', event.target.value)}
                           />
-                          <small>Use this when SRT time 00:00 starts later or earlier in the video. Positive values delay the cues; negative values move them earlier.</small>
+                            <small>Use this when transcript or subtitle timestamps start later or earlier than the selected video.</small>
                         </label>
                         <label className="ac-resource-add ac-content-upload">
                           <span aria-hidden="true">↑</span>
                           {isUploading === 'transcript'
-                            ? `Uploading transcript · ${uploadProgress}%`
-                            : contentDraft.transcriptPublicId ? 'Replace SRT transcript' : 'Upload SRT transcript'}
+                            ? `Uploading ${videoLanguageLabels[videoVersionLanguage]} transcript & subtitles · ${uploadProgress}%`
+                            : selectedLanguageVersion.transcriptPublicId
+                              ? `Replace ${videoLanguageLabels[videoVersionLanguage]} transcript & subtitles (SRT/VTT)`
+                              : `Upload ${videoLanguageLabels[videoVersionLanguage]} transcript & subtitles (SRT/VTT)`}
                           <input
                             type="file"
-                            accept=".srt"
+                            accept=".srt,.vtt"
                             onChange={uploadContentTranscript}
                             disabled={Boolean(isUploading)}
                           />
                         </label>
-                        {isUploading === 'transcript' && <><progress className="ac-content-progress" max="100" value={uploadProgress} aria-label={`Transcript upload ${uploadProgress}%`} /><small className="ac-content-uploaded">{uploadProgress >= 100 ? 'Saving transcript to the lesson…' : `Uploading to server · ${uploadProgress}%`}</small></>}
+                        {isUploading === 'transcript' && <><progress className="ac-content-progress" max="100" value={uploadProgress} aria-label={`Transcript and subtitle upload ${uploadProgress}%`} /><small className="ac-content-uploaded">{uploadProgress >= 100 ? 'Saving transcript and subtitles to the lesson…' : `Uploading to server · ${uploadProgress}%`}</small></>}
                         {transcriptUploadError && <p className="ac-inline-error" role="alert">{transcriptUploadError}</p>}
-                        {contentDraft.transcriptStored || contentDraft.transcriptCues?.length > 0 ? (
+                        {selectedLanguageVersion.transcriptStored || selectedLanguageVersion.transcriptCues?.length > 0 ? (
                           <div className="ac-resource-heading">
                             <small className="ac-content-uploaded">
-                              {contentDraft.transcriptSource === 'manual'
+                              {selectedLanguageVersion.transcriptSource === 'manual'
                                 ? 'Manual transcript: Saved'
-                                : `SRT transcript: ${contentDraft.transcriptStored ? 'Uploaded' : 'Not uploaded'}`}
-                              {contentDraft.transcriptSource !== 'manual' && contentDraft.transcriptFileName ? ` · ${contentDraft.transcriptFileName}` : ''}
-                              {contentDraft.transcriptCues?.length ? ` · ${contentDraft.transcriptCues.length} cues` : ''}
+                                : `${videoLanguageLabels[videoVersionLanguage]} transcript & subtitles (SRT/VTT): ${selectedLanguageVersion.transcriptStored ? 'Uploaded' : 'Not uploaded'}`}
+                              {selectedLanguageVersion.transcriptSource !== 'manual' && selectedLanguageVersion.transcriptFileName ? ` · ${selectedLanguageVersion.transcriptFileName}` : ''}
+                              {selectedLanguageVersion.transcriptCues?.length ? ` · ${selectedLanguageVersion.transcriptCues.length} cues` : ''}
                             </small>
                             <button
                               type="button"
@@ -3107,10 +3330,10 @@ export default function AdminCourseManagement({ onLogout }) {
                               disabled={Boolean(isUploading)}
                               onClick={removeContentTranscript}
                             >
-                              Remove transcript
+                              Remove transcript & subtitles
                             </button>
                           </div>
-                        ) : <small className="ac-content-uploaded">SRT transcript: Not uploaded</small>}
+                        ) : <small className="ac-content-uploaded">{videoLanguageLabels[videoVersionLanguage]} transcript & subtitles (SRT/VTT): Not uploaded</small>}
                         <button
                           type="button"
                           className="ac-text-button"
@@ -3119,7 +3342,10 @@ export default function AdminCourseManagement({ onLogout }) {
                             if (manualTranscriptEditorOpen) {
                               setManualTranscriptEditorOpen(false)
                             } else {
-                              setManualTranscriptText(formatManualTranscriptEditorValue(contentDraft))
+                              setManualTranscriptText(
+                                manualTranscriptTexts[videoVersionLanguage]
+                                  ?? formatManualTranscriptEditorValue(selectedLanguageVersion),
+                              )
                               setTranscriptUploadError('')
                               setManualTranscriptError('')
                               setManualTranscriptStatus('')
@@ -3129,7 +3355,7 @@ export default function AdminCourseManagement({ onLogout }) {
                         >
                           {manualTranscriptEditorOpen
                             ? 'Close Manual Transcript Editor'
-                            : contentDraft.transcriptSource === 'manual'
+                            : selectedLanguageVersion.transcriptSource === 'manual'
                               ? 'Edit Manual Transcript'
                               : 'Add Transcript Manually'}
                         </button>
@@ -3146,6 +3372,10 @@ export default function AdminCourseManagement({ onLogout }) {
                                 value={manualTranscriptText}
                                 onChange={(event) => {
                                   setManualTranscriptText(event.target.value)
+                                  setManualTranscriptTexts((current) => ({
+                                    ...current,
+                                    [videoVersionLanguage]: event.target.value,
+                                  }))
                                   setManualTranscriptError('')
                                   setManualTranscriptStatus('')
                                 }}
@@ -3187,41 +3417,48 @@ export default function AdminCourseManagement({ onLogout }) {
                             <label className="ac-field"><span>Maximum interval (seconds)</span><input type="number" min="10" max="7200" step="1" value={contentDraft.attentionCheck.maxIntervalSeconds} onChange={(event) => updateAttentionCheck('maxIntervalSeconds', event.target.value)} /></label>
                           </div>
                           <p className="ac-manual-quiz-help">AI questions use this lesson’s title, description, and lesson content.</p>
+                          <label className="ac-field"><span>Question language</span><select value={attentionQuestionLanguage} onChange={(event) => setAttentionQuestionLanguage(event.target.value)}><option value="en">English</option><option value="fr">French</option></select></label>
                           <div className="ac-form-columns">
                             <label className="ac-field"><span>Difficulty</span><select value={aiDifficulty} onChange={(event) => setAiDifficulty(event.target.value)}>{Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
                           </div>
                           <div className="ac-ai-quiz__types"><span>Question types</span>{[['multiple-choice', 'MCQ'], ['multiple-select', 'Multiple select'], ['true-false', 'True / False']].map(([value, label]) => <label key={value}><input type="checkbox" checked={aiQuestionTypes.includes(value)} onChange={(event) => setAiQuestionTypes((current) => event.target.checked ? [...current, value] : current.filter((type) => type !== value))} />{label}</label>)}</div>
-                          <button type="button" className="ac-button ac-button--outline" disabled={isGeneratingQuiz || !isAttentionQuestionCountValid} onClick={generateAttentionQuestions}>{isGeneratingQuiz ? 'Generating…' : `Generate ${attentionQuestionCount} question${attentionQuestionCount === 1 ? '' : 's'} with AI`}</button>
+                          <button type="button" className="ac-button ac-button--outline" disabled={isGeneratingQuiz || !isAttentionQuestionCountValid} onClick={generateAttentionQuestions}>{isGeneratingQuiz ? 'Generating…' : `Generate ${attentionQuestionCount} ${videoLanguageLabels[attentionQuestionLanguage]} question${attentionQuestionCount === 1 ? '' : 's'} with AI`}</button>
                           {quizGenerationStatus && <p className="ac-quiz-generation-status" role="status">{quizGenerationStatus}</p>}
                           <h5 className="ac-manual-quiz-heading">Questions (optional)</h5>
                           <p className="ac-manual-quiz-help">Choose exactly {contentDraft.attentionCheck.questionsDuringVideo} question{Number(contentDraft.attentionCheck.questionsDuringVideo) === 1 ? '' : 's'} for playback. Review generated questions or add and edit questions manually. Correct answers are not sent to students.</p>
                           <p className="ac-manual-quiz-help">Selected for playback: {contentDraft.attentionCheck.questions.filter((question) => question.selectedForPlayback).length} / {contentDraft.attentionCheck.questionsDuringVideo}</p>
                           <div className="ac-quiz-question-list">
-                            {contentDraft.attentionCheck.questions.map((question, questionIndex) => (
+                            {contentDraft.attentionCheck.questions.map((question, questionIndex) => {
+                              const version = getAttentionQuestionVersion(question, attentionQuestionLanguage)
+                              return (
                               <section className="ac-quiz-question" key={question._localId || question._id || questionIndex}>
                                 <div className="ac-quiz-question__top"><strong>Question {questionIndex + 1}</strong><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete attention question ${questionIndex + 1}`} onClick={() => updateAttentionCheck('questions', contentDraft.attentionCheck.questions.filter((_, index) => index !== questionIndex))}>×</button></div>
                                 <label className="ac-ai-quiz__types"><input type="checkbox" checked={question.selectedForPlayback} onChange={(event) => updateAttentionQuestion(questionIndex, 'selectedForPlayback', event.target.checked)} />Use this question during video playback</label>
                                 <label className="ac-field"><span>Question type</span><select value={question.type} onChange={(event) => {
                                   const nextType = event.target.value
-                                  const options = nextType === 'true-false' ? ['True', 'False'] : question.options.length >= 2 ? question.options : ['', '']
+                                  const options = nextType === 'true-false'
+                                    ? attentionQuestionLanguage === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
+                                    : version.options.length >= 2 ? version.options : ['', '']
                                   updateAttentionQuestion(questionIndex, 'type', nextType)
                                   updateAttentionQuestion(questionIndex, 'options', options)
                                   updateAttentionQuestion(questionIndex, 'correctOptionIndices', [0])
                                 }}><option value="multiple-choice">MCQ</option><option value="multiple-select">Multiple select</option><option value="true-false">True / False</option></select></label>
-                                <label className="ac-field"><span>Prompt</span><textarea rows="2" maxLength="2000" value={question.prompt} onChange={(event) => updateAttentionQuestion(questionIndex, 'prompt', event.target.value)} /></label>
-                                <div className="ac-answer-options"><span>Options and correct answer</span>{question.options.map((option, optionIndex) => <label className="ac-answer-option" key={optionIndex}><input type={question.type === 'multiple-select' ? 'checkbox' : 'radio'} name={`attention-question-${question._localId || questionIndex}`} checked={question.correctOptionIndices.includes(optionIndex)} onChange={(event) => {
+                                <label className="ac-field"><span>{videoLanguageLabels[attentionQuestionLanguage]} question</span><textarea rows="2" maxLength="2000" value={version.prompt} onChange={(event) => updateAttentionQuestion(questionIndex, 'prompt', event.target.value)} /></label>
+                                <div className="ac-answer-options"><span>Options and correct answer ({videoLanguageLabels[attentionQuestionLanguage]})</span>{version.options.map((option, optionIndex) => <label className="ac-answer-option" key={optionIndex}><input type={question.type === 'multiple-select' ? 'checkbox' : 'radio'} name={`attention-question-${question._localId || questionIndex}-${attentionQuestionLanguage}`} checked={version.correctOptionIndices.includes(optionIndex)} onChange={(event) => {
                                   const selected = question.type === 'multiple-select'
-                                    ? event.target.checked ? [...question.correctOptionIndices, optionIndex] : question.correctOptionIndices.filter((selectedIndex) => selectedIndex !== optionIndex)
+                                    ? event.target.checked ? [...version.correctOptionIndices, optionIndex] : version.correctOptionIndices.filter((selectedIndex) => selectedIndex !== optionIndex)
                                     : [optionIndex]
                                   updateAttentionQuestion(questionIndex, 'correctOptionIndices', selected)
-                                }} /><input aria-label={`Attention question ${questionIndex + 1}, option ${optionIndex + 1}`} value={option} disabled={question.type === 'true-false'} onChange={(event) => updateAttentionQuestion(questionIndex, 'options', question.options.map((entry, index) => index === optionIndex ? event.target.value : entry))} /><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" disabled={question.type === 'true-false' || question.options.length <= 2} aria-label={`Remove option ${optionIndex + 1}`} onClick={() => {
-                                  updateAttentionQuestion(questionIndex, 'options', question.options.filter((_, index) => index !== optionIndex))
-                                  updateAttentionQuestion(questionIndex, 'correctOptionIndices', question.correctOptionIndices.filter((index) => index !== optionIndex).map((index) => index > optionIndex ? index - 1 : index))
+                                }} /><input aria-label={`Attention question ${questionIndex + 1}, ${videoLanguageLabels[attentionQuestionLanguage]} option ${optionIndex + 1}`} value={option} disabled={question.type === 'true-false'} onChange={(event) => updateAttentionQuestion(questionIndex, 'options', version.options.map((entry, index) => index === optionIndex ? event.target.value : entry))} /><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" disabled={question.type === 'true-false' || version.options.length <= 2} aria-label={`Remove option ${optionIndex + 1}`} onClick={() => {
+                                  updateAttentionQuestion(questionIndex, 'options', version.options.filter((_, index) => index !== optionIndex))
+                                  updateAttentionQuestion(questionIndex, 'correctOptionIndices', version.correctOptionIndices.filter((index) => index !== optionIndex).map((index) => index > optionIndex ? index - 1 : index))
                                 }}>×</button></label>)}
-                                  {question.type !== 'true-false' && <button type="button" className="ac-text-button" disabled={question.options.length >= 10} onClick={() => updateAttentionQuestion(questionIndex, 'options', [...question.options, ''])}>+ Add option</button>}
+                                  {question.type !== 'true-false' && <button type="button" className="ac-text-button" disabled={version.options.length >= 10} onClick={() => updateAttentionQuestion(questionIndex, 'options', [...version.options, ''])}>+ Add option</button>}
                                 </div>
+                                <label className="ac-field"><span>{videoLanguageLabels[attentionQuestionLanguage]} explanation</span><textarea rows="2" maxLength="2000" value={version.explanation} onChange={(event) => updateAttentionQuestion(questionIndex, 'explanation', event.target.value)} /></label>
                               </section>
-                            ))}
+                              )
+                            })}
                           </div>
                           <button type="button" className="ac-button ac-button--outline" onClick={addAttentionQuestion}>+ Add attention question manually</button>
                         </section>

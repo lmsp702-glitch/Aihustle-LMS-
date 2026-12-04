@@ -42,6 +42,9 @@ _SRT_TIMESTAMP = re.compile(
     r"^(\d{2,}):([0-5]\d):([0-5]\d)[,.](\d{3})\s+-->\s+"
     r"(\d{2,}):([0-5]\d):([0-5]\d)[,.](\d{3})$"
 )
+_WEBVTT_TIMESTAMP = re.compile(
+    r"^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$"
+)
 _SRT_TIMESTAMP_CUE_MARKER = re.compile(r"(?m)^\s*(?:\d+\s*\n)?\d+:[^\n]*(?:-->|->)")
 _MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
 _MAX_TRANSCRIPT_CUES = 10_000
@@ -66,7 +69,9 @@ def _is_course_asset(public_id, resource_type):
             "aihustle-lms/course-thumbnail/",
             "aihustle-lms/course_resource/",
         ),
-        "video": ("aihustle-lms/course_video/",),
+        "video": (
+            "aihustle-lms/course_video/",
+        ),
         "raw": (
             "aihustle-lms/course_pdf/",
             "aihustle-lms/course_resource/",
@@ -105,6 +110,24 @@ def _module_index(course, module_id):
         if str(module.get("_id") or module.get("id") or "") == str(module_id):
             return index, module
     return None, None
+
+
+def _course_lesson(module, lesson_id):
+    for field in ("lessons", "videoLessons", "contentItems"):
+        items = module.get(field)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            lesson = item.get("lesson") if isinstance(item.get("lesson"), dict) else item
+            if (
+                str(lesson.get("_id") or lesson.get("id") or "") == str(lesson_id)
+                and item.get("type", "video-lesson") == "video-lesson"
+                and (lesson.get("videoUrl") or lesson.get("videoPublicId"))
+            ):
+                return lesson
+    return None
 
 
 def _asset_document(metadata, owner_id, purpose, **links):
@@ -251,6 +274,7 @@ def _verified_video_response(asset):
     return {
         **_media_upload_response(asset),
         "uploadId": str(asset["_id"]),
+        "language": asset.get("language", "en"),
         "verified": True,
     }
 
@@ -261,6 +285,9 @@ class AdminCourseVideoUploadSignatureView(APIView):
     parser_classes = [JSONParser]
 
     def post(self, request, course_id, module_id, lesson_id):
+        language = request.data.get("language", "en")
+        if language not in {"en", "fr"}:
+            return Response({"message": "Choose English or French for this video."}, status=status.HTTP_400_BAD_REQUEST)
         filename = _course_video_upload_filename(request.data.get("fileName"))
         file_size = request.data.get("fileSize")
         if filename is None:
@@ -308,6 +335,7 @@ class AdminCourseVideoUploadSignatureView(APIView):
             "courseId": str(course_id),
             "moduleId": str(module_id),
             "lessonId": str(lesson_id),
+            "language": language,
             "publicId": signed_upload["publicId"],
             "resourceType": "video",
             "originalName": filename,
@@ -483,6 +511,119 @@ def _parse_transcript(uploaded_file):
             raise MediaValidationError(f"Transcript cue {index + 1} has invalid timing or text.")
         cues.append({"startTimeMs": start, "endTimeMs": end, "text": text})
     return sorted(cues, key=lambda cue: cue["startTimeMs"])
+
+
+def _parse_webvtt(source):
+    normalized_source = source.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not re.match(r"^WEBVTT(?:[ \t].*)?(?:\n|$)", normalized_source):
+        raise MediaValidationError("The WebVTT subtitle file must start with WEBVTT.")
+    blocks = re.split(r"\n[ \t]*\n", normalized_source)[1:]
+    if len(blocks) > _MAX_TRANSCRIPT_CUES:
+        raise MediaValidationError("The subtitle file contains too many cues.")
+    cues = []
+    for index, block in enumerate(blocks):
+        lines = block.split("\n")
+        if re.match(r"^(NOTE|STYLE|REGION)(?:\s|$)", lines[0].strip()):
+            continue
+        timestamp_index = next(
+            (line_index for line_index, line in enumerate(lines) if "-->" in line),
+            None,
+        )
+        timestamp_parts = (
+            re.split(r"\s+-->\s+", lines[timestamp_index].strip(), maxsplit=1)
+            if timestamp_index is not None
+            else []
+        )
+        if len(timestamp_parts) != 2:
+            raise MediaValidationError(f"Subtitle cue {index + 1} has an invalid timestamp.")
+
+        def timestamp_to_ms(value):
+            match = _WEBVTT_TIMESTAMP.fullmatch(value.strip())
+            if match is None:
+                return None
+            hours, minutes, seconds, milliseconds = match.groups()
+            return (
+                int(hours or 0) * 3_600_000
+                + int(minutes) * 60_000
+                + int(seconds) * 1_000
+                + int(milliseconds)
+            )
+
+        start_time_ms = timestamp_to_ms(timestamp_parts[0])
+        end_time_ms = timestamp_to_ms(timestamp_parts[1].split()[0])
+        text = re.sub(
+            r"<[^>]*>",
+            "",
+            "\n".join(lines[timestamp_index + 1 :]),
+        ).strip()
+        if (
+            start_time_ms is None
+            or end_time_ms is None
+            or end_time_ms <= start_time_ms
+            or end_time_ms > _MAX_TRANSCRIPT_DURATION_MS
+            or not text
+            or len(text) > 5000
+        ):
+            raise MediaValidationError(f"Subtitle cue {index + 1} has invalid timing or text.")
+        cues.append({
+            "startTimeMs": start_time_ms,
+            "endTimeMs": end_time_ms,
+            "text": text,
+        })
+    if not cues:
+        raise MediaValidationError("The subtitle file does not contain any cues.")
+    return sorted(cues, key=lambda cue: cue["startTimeMs"])
+
+
+def _parse_subtitle_file(uploaded_file):
+    if not uploaded_file.name.lower().endswith((".srt", ".vtt")):
+        raise MediaValidationError("Choose an SRT or VTT transcript and subtitle file.")
+    if uploaded_file.size > _MAX_TRANSCRIPT_BYTES:
+        raise MediaValidationError("The subtitle file exceeds the 2 MB size limit.")
+    uploaded_file.seek(0)
+    try:
+        source = uploaded_file.read().decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise MediaValidationError("The subtitle file must be valid UTF-8 text.") from exc
+    finally:
+        uploaded_file.seek(0)
+    if uploaded_file.name.lower().endswith(".vtt"):
+        return _parse_webvtt(source)
+    return _parse_transcript(
+        SimpleUploadedFile(
+            uploaded_file.name,
+            source.encode("utf-8"),
+            content_type="text/plain",
+        )
+    )
+
+
+def _lesson_language_version(lesson, language):
+    versions = lesson.get("languageVersions")
+    version = versions.get(language) if isinstance(versions, dict) else None
+    if not isinstance(version, dict):
+        version = {}
+    if language == "en":
+        return {
+            **{
+                key: value
+                for key, value in lesson.items()
+                if key.startswith(("video", "transcript", "subtitle"))
+            },
+            **version,
+        }
+    return version
+
+
+def _language_version_fields(lesson, language, fields):
+    versions = lesson.get("languageVersions")
+    versions = dict(versions) if isinstance(versions, dict) else {}
+    current = versions.get(language)
+    versions[language] = {
+        **(current if isinstance(current, dict) else {}),
+        **fields,
+    }
+    return versions
 
 
 def _parse_manual_transcript(source):
@@ -808,6 +949,10 @@ class AdminCourseTranscriptView(APIView):
         denied = _main_admin_required(request)
         if denied:
             return denied
+        language = request.data.get("language", "en")
+        kind = request.data.get("kind", "transcript")
+        if language not in {"en", "fr"} or kind not in {"transcript", "subtitle"}:
+            return Response({"message": "Choose a supported language and media type."}, status=status.HTTP_400_BAD_REQUEST)
         course = _find_course(course_id)
         if course is None:
             return Response({"message": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -817,7 +962,7 @@ class AdminCourseTranscriptView(APIView):
         uploaded_file = request.FILES.get("file")
         lesson_value = request.data.get("lesson")
         if uploaded_file is None or not isinstance(lesson_value, str):
-            return Response({"message": "The transcript file and lesson details are required."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"message": "The media file and lesson details are required."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             lesson = json.loads(lesson_value)
         except (TypeError, ValueError):
@@ -831,7 +976,7 @@ class AdminCourseTranscriptView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            cues = _parse_transcript(uploaded_file)
+            cues = _parse_subtitle_file(uploaded_file)
             metadata = upload_media(
                 uploaded_file,
                 "course_transcript",
@@ -854,19 +999,50 @@ class AdminCourseTranscriptView(APIView):
             ),
             None,
         )
+        asset_fields = (
+            {
+                "subtitleUrl": metadata["secureUrl"],
+                "subtitlePublicId": metadata["publicId"],
+                "subtitleFileName": metadata["originalName"],
+                "subtitleFormat": metadata["format"],
+                "subtitleBytes": metadata["bytes"],
+                "subtitleCues": cues,
+                "subtitleStored": True,
+            }
+            if kind == "subtitle"
+            else {
+                "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
+                "transcriptUrl": metadata["secureUrl"],
+                "transcriptPublicId": metadata["publicId"],
+                "transcriptFileName": metadata["originalName"],
+                "transcriptFormat": metadata["format"],
+                "transcriptBytes": metadata["bytes"],
+                "transcriptSource": metadata["format"].lower(),
+                "transcriptText": "",
+                "transcriptCues": cues,
+                "transcriptStored": True,
+                "subtitleUrl": "",
+                "subtitlePublicId": "",
+                "subtitleFileName": "",
+                "subtitleFormat": "",
+                "subtitleBytes": 0,
+                "subtitleCues": cues,
+                "subtitleStored": False,
+            }
+        )
+        current_lesson = content_items[lesson_index] if lesson_index is not None else lesson
+        previous_version = _lesson_language_version(current_lesson, language)
+        previous_public_ids = {
+            previous_version.get("subtitlePublicId" if kind == "subtitle" else "transcriptPublicId")
+        }
+        if kind == "transcript":
+            previous_public_ids.add(previous_version.get("subtitlePublicId"))
+        language_versions = _language_version_fields(lesson, language, asset_fields)
         saved_lesson = {
             **lesson,
-            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
-            "transcriptUrl": metadata["secureUrl"],
-            "transcriptPublicId": metadata["publicId"],
-            "transcriptFileName": metadata["originalName"],
-            "transcriptFormat": metadata["format"],
-            "transcriptBytes": metadata["bytes"],
-            "transcriptSource": "srt",
-            "transcriptText": "",
-            "transcriptCues": cues,
-            "transcriptStored": True,
-            "videoStored": True,
+            "languageVersions": language_versions,
+            **(asset_fields if language == "en" else {}),
+            **({"videoStored": True} if language == "en" else {}),
         }
         asset_document = _asset_document(
             metadata,
@@ -875,6 +1051,8 @@ class AdminCourseTranscriptView(APIView):
             courseId=course_id,
             moduleId=module_id,
             lessonId=lesson_id,
+            language=language,
+            mediaType=kind,
         )
         try:
             asset_result = collection("media_assets").insert_one(asset_document)
@@ -885,10 +1063,17 @@ class AdminCourseTranscriptView(APIView):
         if lesson_index is None:
             update = {"$push": {f"{module_path}.contentItems": saved_lesson}}
         else:
-            update = {"$set": {
-                f"{module_path}.contentItems.{lesson_index}.{key}": value
-                for key, value in saved_lesson.items()
-            }}
+            lesson_path = f"{module_path}.contentItems.{lesson_index}"
+            fields_to_save = {
+                f"{lesson_path}.languageVersions.{language}.{key}": value
+                for key, value in asset_fields.items()
+            }
+            if language == "en":
+                fields_to_save.update({
+                    f"{lesson_path}.{key}": value for key, value in asset_fields.items()
+                })
+                fields_to_save[f"{lesson_path}.videoStored"] = True
+            update = {"$set": fields_to_save}
         try:
             result = collection("courses").update_one({"_id": course["_id"]}, update)
         except (PyMongoError, RuntimeError):
@@ -904,23 +1089,29 @@ class AdminCourseTranscriptView(APIView):
             finally:
                 _cleanup_uploaded_asset(metadata)
             return Response({"message": "The lesson could not be saved."}, status=status.HTTP_409_CONFLICT)
+        cleanup_warning = False
+        for previous_public_id in previous_public_ids:
+            if not previous_public_id or previous_public_id == metadata["publicId"]:
+                continue
+            try:
+                delete_media(previous_public_id, "raw")
+                collection("media_assets").delete_one({"publicId": previous_public_id})
+            except (CloudinaryConfigurationError, CloudinaryStorageError, MediaValidationError):
+                cleanup_warning = True
         return Response({
             "saved": True,
-            "transcriptUrl": metadata["secureUrl"],
-            "transcriptPublicId": metadata["publicId"],
-            "transcriptFileName": metadata["originalName"],
-            "transcriptFormat": metadata["format"],
-            "transcriptBytes": metadata["bytes"],
-            "transcriptSource": "srt",
-            "transcriptText": "",
-            "transcriptCues": cues,
-            "transcriptStartOffsetSeconds": transcript_start_offset_seconds,
+            **asset_fields,
+            "cues": cues,
+            "cleanupWarning": cleanup_warning,
         })
 
     def put(self, request, course_id, module_id, lesson_id):
         denied = _main_admin_required(request)
         if denied:
             return denied
+        language = request.data.get("language", "en")
+        if language not in {"en", "fr"}:
+            return Response({"message": "Choose a supported transcript language."}, status=status.HTTP_400_BAD_REQUEST)
         lesson = request.data.get("lesson")
         transcript = request.data.get("transcript")
         if (
@@ -958,13 +1149,21 @@ class AdminCourseTranscriptView(APIView):
             None,
         )
         stored_lesson = content_items[lesson_index] if lesson_index is not None else lesson
+        language_version = (
+            _lesson_language_version(stored_lesson, language)
+            if isinstance(stored_lesson, dict)
+            else {}
+        )
         if (
             not isinstance(stored_lesson, dict)
             or stored_lesson.get("type") != "video-lesson"
-            or not stored_lesson.get("videoUrl")
-            or not stored_lesson.get("videoPublicId")
+            or not language_version.get("videoUrl")
+            or not language_version.get("videoPublicId")
         ):
-            return Response({"message": "Upload a video to this lesson before attaching its transcript."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"message": f"Upload the {language.upper()} video to this lesson before attaching its transcript."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         transcript_fields = {
             "transcriptUrl": "",
@@ -979,14 +1178,26 @@ class AdminCourseTranscriptView(APIView):
             "transcriptStored": True,
         }
         module_path = f"modules.{module_index}"
+        language_versions = _language_version_fields(lesson, language, transcript_fields)
         if lesson_index is None:
-            saved_lesson = {**lesson, **transcript_fields}
+            saved_lesson = {
+                **lesson,
+                "languageVersions": language_versions,
+                **(transcript_fields if language == "en" else {}),
+            }
             update = {"$push": {f"{module_path}.contentItems": saved_lesson}}
         else:
-            update = {"$set": {
-                f"{module_path}.contentItems.{lesson_index}.{key}": value
+            lesson_path = f"{module_path}.contentItems.{lesson_index}"
+            fields_to_save = {
+                f"{lesson_path}.languageVersions.{language}.{key}": value
                 for key, value in transcript_fields.items()
-            }}
+            }
+            if language == "en":
+                fields_to_save.update({
+                    f"{lesson_path}.{key}": value
+                    for key, value in transcript_fields.items()
+                })
+            update = {"$set": fields_to_save}
         module_id_field = "_id" if module.get("_id") is not None else "id"
         query = {"_id": course["_id"], f"{module_path}.{module_id_field}": module.get(module_id_field)}
         if lesson_index is not None:
@@ -1019,6 +1230,10 @@ class AdminCourseTranscriptView(APIView):
         denied = _main_admin_required(request)
         if denied:
             return denied
+        language = request.data.get("language", "en")
+        kind = request.data.get("kind", "transcript")
+        if language not in {"en", "fr"} or kind not in {"transcript", "subtitle"}:
+            return Response({"message": "Choose a supported language and media type."}, status=status.HTTP_400_BAD_REQUEST)
         course = _find_course(course_id)
         if course is None:
             return Response({"message": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -1027,12 +1242,15 @@ class AdminCourseTranscriptView(APIView):
             return Response({"message": "Course module not found."}, status=status.HTTP_404_NOT_FOUND)
         lesson_value = request.data.get("lesson")
         try:
-            lesson = json.loads(lesson_value) if isinstance(lesson_value, str) else {}
+            lesson = (
+                json.loads(lesson_value)
+                if isinstance(lesson_value, str)
+                else lesson_value if isinstance(lesson_value, dict) else {}
+            )
         except ValueError:
             lesson = {}
         if not isinstance(lesson, dict) or str(lesson.get("_id") or "") != str(lesson_id):
             return Response({"message": "Lesson details are invalid."}, status=status.HTTP_400_BAD_REQUEST)
-        public_id = lesson.get("transcriptPublicId")
         content_items = module.get("contentItems")
         if isinstance(content_items, list):
             lesson_index = next(
@@ -1044,29 +1262,64 @@ class AdminCourseTranscriptView(APIView):
             )
         else:
             lesson_index = None
+        stored_lesson = content_items[lesson_index] if lesson_index is not None else lesson
+        version = _lesson_language_version(stored_lesson, language)
+        prefix = "subtitle" if kind == "subtitle" else "transcript"
+        public_ids = {version.get(f"{prefix}PublicId")}
+        if kind == "transcript":
+            public_ids.add(version.get("subtitlePublicId"))
+        fields = (
+            {
+                "subtitleUrl": "",
+                "subtitlePublicId": "",
+                "subtitleFileName": "",
+                "subtitleFormat": "",
+                "subtitleBytes": 0,
+                "subtitleCues": [],
+                "subtitleStored": False,
+            }
+            if kind == "subtitle"
+            else {
+                "transcriptUrl": "",
+                "transcriptPublicId": "",
+                "transcriptFileName": "",
+                "transcriptFormat": "",
+                "transcriptBytes": 0,
+                "transcriptSource": "",
+                "transcriptText": "",
+                "transcriptCues": [],
+                "transcriptStored": False,
+                "subtitleUrl": "",
+                "subtitlePublicId": "",
+                "subtitleFileName": "",
+                "subtitleFormat": "",
+                "subtitleBytes": 0,
+                "subtitleCues": [],
+                "subtitleStored": False,
+            }
+        )
         if lesson_index is not None:
+            lesson_path = f"modules.{module_index}.contentItems.{lesson_index}"
+            fields_to_clear = {
+                f"{lesson_path}.languageVersions.{language}.{key}": value
+                for key, value in fields.items()
+            }
+            if language == "en":
+                fields_to_clear.update({
+                    f"{lesson_path}.{key}": value
+                    for key, value in fields.items()
+                })
             collection("courses").update_one(
                 {"_id": course["_id"]},
-                {"$set": {
-                    f"modules.{module_index}.contentItems.{lesson_index}.{key}": value
-                    for key, value in {
-                        "transcriptUrl": "",
-                        "transcriptPublicId": "",
-                        "transcriptFileName": "",
-                        "transcriptFormat": "",
-                        "transcriptBytes": 0,
-                        "transcriptSource": "",
-                        "transcriptText": "",
-                        "transcriptCues": [],
-                        "transcriptStored": False,
-                    }.items()
-                }},
+                {"$set": fields_to_clear},
             )
-        if not public_id:
-            return Response({"deleted": True, "cleanupWarning": False})
-        try:
-            delete_media(public_id, "raw")
-        except (CloudinaryConfigurationError, CloudinaryStorageError):
-            return Response({"deleted": True, "cleanupWarning": True})
-        collection("media_assets").delete_one({"publicId": public_id})
-        return Response({"deleted": True, "cleanupWarning": False})
+        cleanup_warning = False
+        for public_id in public_ids:
+            if not public_id:
+                continue
+            try:
+                delete_media(public_id, "raw")
+                collection("media_assets").delete_one({"publicId": public_id})
+            except (CloudinaryConfigurationError, CloudinaryStorageError):
+                cleanup_warning = True
+        return Response({"deleted": True, "cleanupWarning": cleanup_warning})

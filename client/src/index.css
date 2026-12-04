@@ -134,7 +134,8 @@ textarea:focus-visible {
 
 :root[data-theme='dark'] .student-sidebar__link:hover,
 :root[data-theme='dark'] .student-icon-button:hover,
-:root[data-theme='dark'] .student-topbar .student-theme-toggle:hover {
+:root[data-theme='dark'] .student-topbar .student-theme-toggle:hover,
+:root[data-theme='dark'] .pending-approval__topbar .student-theme-toggle:hover {
   border-color: #46564d;
   background: #29332e;
   color: #dce8df;

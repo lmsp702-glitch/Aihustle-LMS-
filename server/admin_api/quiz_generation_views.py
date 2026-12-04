@@ -43,6 +43,7 @@ class QuizQuestionGenerationRequestSerializer(serializers.Serializer):
     lessonContent = serializers.CharField(min_length=1, max_length=30000)
     questionCount = serializers.IntegerField(min_value=1, max_value=100)
     difficulty = serializers.ChoiceField(choices=DIFFICULTIES)
+    language = serializers.ChoiceField(choices=("en", "fr"), default="en")
     requestId = serializers.UUIDField(required=False)
     questionTypes = serializers.ListField(
         child=serializers.ChoiceField(choices=QUESTION_TYPES),
@@ -129,8 +130,10 @@ def _generate_with_retries(client, model, prompt, config, max_retries=GEMINI_MAX
             _sleep_before_gemini_retry(attempt, model)
 
 
-def _generate_with_gemini(lesson_content, question_count, difficulty, question_types):
+def _generate_with_gemini(lesson_content, question_count, difficulty, question_types, language="en"):
     question_types_text = ", ".join(question_types)
+    language_name = "French" if language == "fr" else "English"
+    true_false_options = '["Vrai", "Faux"]' if language == "fr" else '["True", "False"]'
     prompt = (
         "Create assessment questions using only the supplied lesson content. "
         "Do not invent facts or rely on outside knowledge. Return exactly "
@@ -139,9 +142,10 @@ def _generate_with_gemini(lesson_content, question_count, difficulty, question_t
         "as possible when more than one type is requested. For multiple-choice, "
         "provide 2 to 10 options and exactly one correct option. For multiple-select, "
         "provide 2 to 10 options and at least two correct options. For true-false, "
-        'use options exactly ["True", "False"] and one correct option. '
+        f"use options exactly {true_false_options} and one correct option. "
         "Keep prompts concise, include a brief explanation, and set "
-        "correctOptionIndices to zero-based option indices.\n\n"
+        f"correctOptionIndices to zero-based option indices. Write every question, "
+        f"answer option, and explanation in {language_name}.\n\n"
         f"Lesson content:\n{lesson_content}"
     )
     max_output_tokens = min(8192, max(1024, question_count * 280))
@@ -191,7 +195,7 @@ def _generate_with_gemini(lesson_content, question_count, difficulty, question_t
         client.close()
 
 
-def _validated_questions(response_text, question_count, question_types):
+def _validated_questions(response_text, question_count, question_types, language="en"):
     try:
         result = json.loads(response_text)
     except (TypeError, json.JSONDecodeError) as exc:
@@ -233,9 +237,10 @@ def _validated_questions(response_text, question_count, question_types):
             raise ValueError("Gemini returned an invalid multiple-select answer.")
 
         if question_type == "true-false":
-            if [option.strip().lower() for option in options] != ["true", "false"]:
+            expected_options = ["vrai", "faux"] if language == "fr" else ["true", "false"]
+            if [option.strip().lower() for option in options] != expected_options:
                 raise ValueError("Gemini returned invalid true/false options.")
-            options = ["True", "False"]
+            options = ["Vrai", "Faux"] if language == "fr" else ["True", "False"]
 
         validated.append({
             "type": question_type,
@@ -253,6 +258,7 @@ def _generation_fingerprint(data):
         "questionCount": data["questionCount"],
         "difficulty": data["difficulty"],
         "questionTypes": data["questionTypes"],
+        "language": data["language"],
     }
     return sha256(
         json.dumps(fingerprint_data, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -303,12 +309,14 @@ def _run_generation_job(job_id, worker_id, payload):
                 batch_count,
                 payload["difficulty"],
                 payload["questionTypes"],
+                payload.get("language", "en"),
             )
             generated_questions.extend(
                 _validated_questions(
                     response_text,
                     batch_count,
                     payload["questionTypes"],
+                    payload.get("language", "en"),
                 )
             )
             jobs.update_one(
@@ -451,6 +459,7 @@ class AdminQuizQuestionGenerationView(GenericAPIView):
                     "questionCount": data["questionCount"],
                     "difficulty": data["difficulty"],
                     "questionTypes": data["questionTypes"],
+                    "language": data["language"],
                 },
                 "createdAt": now,
                 "updatedAt": now,

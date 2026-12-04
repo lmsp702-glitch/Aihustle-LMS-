@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import {
@@ -22,8 +22,14 @@ import { clearStudentNotificationCache } from './student-notifications-cache.js'
 import { STUDENT_LEARNING_PROGRESS_UPDATED_EVENT } from './student-notifications-events.js'
 import { filterCoursesByCategory, getCourseCategoryNames, normalizeCourseCategory } from './course-categories.js'
 import { getCourseActivityProgress } from './student-course-progress.js'
-import { findActiveTranscriptCueIndex, formatTranscriptTime } from './srt-transcript.js'
-import { createAttentionCheckSchedule } from './video-attention-checks.js'
+import { getCourseVideoLanguageVersion } from './course-video-language.js'
+import {
+  alignTranscriptTextWithCues,
+  findActiveTranscriptCueIndex,
+  formatTranscriptTime,
+  formatWebVttSubtitles,
+} from './srt-transcript.js'
+import { createAttentionCheckSchedule, getAttentionCheckCopy } from './video-attention-checks.js'
 import StudentProfile from './StudentProfile.jsx'
 import './StudentDashboard.css'
 
@@ -45,8 +51,13 @@ const studentReferralRequests = new Map()
 let studentDashboardCacheGeneration = 0
 let studentLearningCacheGeneration = 0
 const LEGACY_ASSIGNMENT_PASSING_PERCENTAGE = 75
+const EMPTY_TRANSCRIPT_CUES = []
 const COURSE_CERTIFICATE_KEY = 'course-certificate'
 const COURSE_RESOURCES_KEY = 'course-resources'
+const VIDEO_LANGUAGE_LABELS = {
+  en: 'English',
+  fr: 'French',
+}
 
 function normalizeLessons(lessons) {
   if (Array.isArray(lessons)) return lessons
@@ -827,22 +838,62 @@ function getLearningActivityDateRanges(now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   const monday = new Date(today)
   monday.setDate(today.getDate() - ((today.getDay() + 6) % 7))
-  const previousMonday = new Date(monday)
-  previousMonday.setDate(monday.getDate() - 7)
   const datesForWeek = (mondayDate) => Array.from({ length: 7 }, (_value, index) => {
     const date = new Date(mondayDate)
     date.setDate(mondayDate.getDate() + index)
     return getLocalLearningDateKey(date)
   })
-  const currentWeek = datesForWeek(monday)
-  const previousWeek = datesForWeek(previousMonday)
+  const weekOptions = [
+    { value: 'current', label: 'This Week' },
+    { value: 'previous', label: 'Previous Week' },
+    { value: 'two-weeks-ago', label: '2 Weeks Ago' },
+    { value: 'three-weeks-ago', label: '3 Weeks Ago' },
+    { value: 'four-weeks-ago', label: '4 Weeks Ago' },
+  ]
+  const weeks = weekOptions.map((option, index) => {
+    const weekMonday = new Date(monday)
+    weekMonday.setDate(monday.getDate() - (index * 7))
+    return { ...option, dates: datesForWeek(weekMonday) }
+  })
+  const currentWeek = weeks[0].dates
+  const earliestDate = new Date(today)
+  earliestDate.setDate(today.getDate() - 120)
   return {
     today: getLocalLearningDateKey(today),
     currentWeek,
-    previousWeek,
-    start: previousWeek[0],
+    minDate: getLocalLearningDateKey(earliestDate),
+    weeks,
+    start: weeks[weeks.length - 1].dates[0],
     end: currentWeek[currentWeek.length - 1],
   }
+}
+
+function getLearningActivityDates(startDate, endDate) {
+  if (!startDate || !endDate || endDate < startDate) return []
+  const dates = []
+  const date = new Date(`${startDate}T12:00:00`)
+  const end = new Date(`${endDate}T12:00:00`)
+  while (date <= end) {
+    dates.push(getLocalLearningDateKey(date))
+    date.setDate(date.getDate() + 1)
+  }
+  return dates
+}
+
+function mergeLearningActivityDays(existingDays, newDays) {
+  const daysByDate = new Map(existingDays.map((day) => [day.date, day]))
+  newDays.forEach((day) => daysByDate.set(day.date, day))
+  return Array.from(daysByDate.values()).sort((first, second) => first.date.localeCompare(second.date))
+}
+
+function createLearningActivityLinePath(points) {
+  if (!points.length) return ''
+  return points.reduce((path, point, index) => {
+    if (index === 0) return `M ${point.x} ${point.y}`
+    const previous = points[index - 1]
+    const middleX = (previous.x + point.x) / 2
+    return `${path} C ${middleX} ${previous.y}, ${middleX} ${point.y}, ${point.x} ${point.y}`
+  }, '')
 }
 
 async function fetchStudentLearningActivity(onLogout, startDate, endDate, signal) {
@@ -4045,6 +4096,9 @@ function StudentCourseLearning({
   const [lessonInfoTab, setLessonInfoTab] = useState('overview')
   const [videoOpenSequence, setVideoOpenSequence] = useState(0)
   const [transcriptPlayback, setTranscriptPlayback] = useState({ lessonKey: '', cueIndex: -1 })
+  const [selectedVideoLanguage, setSelectedVideoLanguage] = useState('en')
+  const attentionCheckCopy = getAttentionCheckCopy(selectedVideoLanguage)
+  const [transcriptSearch, setTranscriptSearch] = useState('')
   const [expandedModules, setExpandedModules] = useState(() => new Set(
     orderedCourseModules.length
       ? [String(orderedCourseModules[0].module._id || `${orderedCourseModules[0].module.title}-0`)]
@@ -4075,12 +4129,15 @@ function StudentCourseLearning({
   const [courseCertificatePdfRetry, setCourseCertificatePdfRetry] = useState(0)
   const courseCertificatePdfUrlRef = useRef('')
   const videoPlayerRef = useRef(null)
+  const pendingVideoLanguageSwitchRef = useRef(null)
   const videoPlayerContainerRef = useRef(null)
   const videoControlsHideTimeoutRef = useRef(null)
   const [failedVideoSourceKey, setFailedVideoSourceKey] = useState('')
   const [isVideoPlayerFullscreen, setIsVideoPlayerFullscreen] = useState(false)
   const [videoPlayerFullscreenError, setVideoPlayerFullscreenError] = useState('')
   const [isVideoMuted, setIsVideoMuted] = useState(false)
+  const [isVideoSettingsMenuOpen, setIsVideoSettingsMenuOpen] = useState(false)
+  const [isVideoLanguageOptionsOpen, setIsVideoLanguageOptionsOpen] = useState(false)
   const [areVideoControlsVisible, setAreVideoControlsVisible] = useState(false)
   const [areVideoControlsKeyboardFocused, setAreVideoControlsKeyboardFocused] = useState(false)
   const transcriptCueListRef = useRef(null)
@@ -4125,25 +4182,72 @@ function StudentCourseLearning({
   const activeVideoKey = activeEntry
     ? `${String(course._id || '')}:${String(activeEntry.lesson?._id || activeEntry.lessonKey || '')}`
     : ''
-  const activeVideoUrl = activeEntry?.lesson?.videoUrl || ''
+  const activeVideoLanguageVersion = getCourseVideoLanguageVersion(
+    activeEntry?.lesson,
+    selectedVideoLanguage,
+  )
+  const activeVideoUrl = activeVideoLanguageVersion.videoUrl || ''
   const videoSourceKey = activeVideoUrl
-    ? `${activeVideoKey}:${activeVideoUrl}:${videoOpenSequence}`
+    ? `${activeVideoKey}:${selectedVideoLanguage}:${activeVideoUrl}:${videoOpenSequence}`
     : ''
+  useEffect(() => {
+    setIsVideoSettingsMenuOpen(false)
+    setIsVideoLanguageOptionsOpen(false)
+    setIsVideoMuted(false)
+    if (videoPlayerRef.current) videoPlayerRef.current.muted = false
+  }, [videoSourceKey])
+
   const videoMediaFailed = Boolean(videoSourceKey && failedVideoSourceKey === videoSourceKey)
-  const transcriptCues = Array.isArray(activeEntry?.lesson?.transcriptCues)
-    ? activeEntry.lesson.transcriptCues
-    : []
-  const transcriptText = typeof activeEntry?.lesson?.transcriptText === 'string'
-    ? activeEntry.lesson.transcriptText
+  const savedTranscriptCues = Array.isArray(activeVideoLanguageVersion.transcriptCues)
+    ? activeVideoLanguageVersion.transcriptCues
+    : EMPTY_TRANSCRIPT_CUES
+  const subtitleCues = Array.isArray(activeVideoLanguageVersion.subtitleCues)
+    ? activeVideoLanguageVersion.subtitleCues
+    : EMPTY_TRANSCRIPT_CUES
+  const transcriptText = typeof activeVideoLanguageVersion.transcriptText === 'string'
+    ? activeVideoLanguageVersion.transcriptText
     : ''
-  const configuredTranscriptStartOffset = Number(activeEntry?.lesson?.transcriptStartOffsetSeconds)
+  const transcriptCues = useMemo(() => (
+    savedTranscriptCues.length
+      ? savedTranscriptCues
+      : alignTranscriptTextWithCues(transcriptText, subtitleCues)
+  ), [savedTranscriptCues, subtitleCues, transcriptText])
+  const configuredTranscriptStartOffset = Number(activeVideoLanguageVersion.transcriptStartOffsetSeconds)
   const transcriptStartOffsetSeconds = Number.isFinite(configuredTranscriptStartOffset)
     && Math.abs(configuredTranscriptStartOffset) <= 43200
     ? configuredTranscriptStartOffset
     : 0
+  const effectiveTranscriptStartOffsetSeconds = savedTranscriptCues.length
+    ? transcriptStartOffsetSeconds
+    : 0
+  const filteredTranscriptCues = transcriptCues
+    .map((cue, index) => ({ cue, index }))
+    .filter(({ cue }) => cue.text.toLocaleLowerCase().includes(transcriptSearch.trim().toLocaleLowerCase()))
+  const transcriptTextBlocks = transcriptText
+    .split(/\n+/)
+    .map((block) => block.trim())
+    .filter((block) => block && block.toLocaleLowerCase().includes(transcriptSearch.trim().toLocaleLowerCase()))
+  const subtitleTrackUrl = useMemo(() => {
+    if (!subtitleCues.length) return ''
+    return URL.createObjectURL(new Blob(
+      [formatWebVttSubtitles(subtitleCues)],
+      { type: 'text/vtt;charset=utf-8' },
+    ))
+  }, [activeVideoKey, selectedVideoLanguage, subtitleCues])
+  useEffect(() => () => {
+    if (subtitleTrackUrl) URL.revokeObjectURL(subtitleTrackUrl)
+  }, [subtitleTrackUrl])
   const activeTranscriptCueIndex = transcriptPlayback.lessonKey === activeVideoKey
+    && transcriptPlayback.language === selectedVideoLanguage
     ? transcriptPlayback.cueIndex
-    : findActiveTranscriptCueIndex(transcriptCues, 0, transcriptStartOffsetSeconds)
+    : findActiveTranscriptCueIndex(transcriptCues, 0, effectiveTranscriptStartOffsetSeconds)
+  useEffect(() => {
+    pendingVideoLanguageSwitchRef.current = null
+    setSelectedVideoLanguage('en')
+    setTranscriptSearch('')
+    setIsVideoSettingsMenuOpen(false)
+    setIsVideoLanguageOptionsOpen(false)
+  }, [activeVideoKey])
   const activeContentItem = allContentItems.find((item) => item._learningKey === activeContentItemId)
   const showCourseCertificate = course.generateCertificate !== false
   const hasCurrentCourseCertificate = String(courseCertificate?.courseId || '') === String(course._id || '')
@@ -4320,8 +4424,36 @@ function StudentCourseLearning({
   function seekToTranscriptCue(cue) {
     const video = videoPlayerRef.current
     if (!video || !Number.isFinite(cue.startTimeMs)) return
-    video.currentTime = Math.max(0, cue.startTimeMs / 1000 + transcriptStartOffsetSeconds)
+    video.currentTime = Math.max(0, cue.startTimeMs / 1000 + effectiveTranscriptStartOffsetSeconds)
     updateTranscriptPlaybackTime(video)
+  }
+
+  function switchVideoLanguage(language) {
+    if (!['en', 'fr'].includes(language) || language === selectedVideoLanguage) {
+      setIsVideoSettingsMenuOpen(false)
+      setIsVideoLanguageOptionsOpen(false)
+      return
+    }
+    const video = videoPlayerRef.current
+    const previousSwitch = pendingVideoLanguageSwitchRef.current
+    if (video && activeVideoUrl) {
+      const positionSeconds = Number(video.currentTime) || 0
+      saveLessonPlaybackPosition(activeEntry, positionSeconds, true, !video.paused)
+      pendingVideoLanguageSwitchRef.current = {
+        lessonKey: activeVideoKey,
+        language,
+        positionSeconds,
+        wasPlaying: !video.paused,
+      }
+    } else if (previousSwitch?.lessonKey === activeVideoKey) {
+      pendingVideoLanguageSwitchRef.current = { ...previousSwitch, language }
+    } else {
+      pendingVideoLanguageSwitchRef.current = null
+    }
+    setSelectedVideoLanguage(language)
+    setFailedVideoSourceKey('')
+    setIsVideoSettingsMenuOpen(false)
+    setIsVideoLanguageOptionsOpen(false)
   }
 
   function updateTranscriptPlaybackTime(video) {
@@ -4329,12 +4461,14 @@ function StudentCourseLearning({
     const cueIndex = findActiveTranscriptCueIndex(
       transcriptCues,
       video.currentTime,
-      transcriptStartOffsetSeconds,
+      effectiveTranscriptStartOffsetSeconds,
     )
     setTranscriptPlayback((current) => (
-      current.lessonKey === activeVideoKey && current.cueIndex === cueIndex
+      current.lessonKey === activeVideoKey
+        && current.language === selectedVideoLanguage
+        && current.cueIndex === cueIndex
         ? current
-        : { lessonKey: activeVideoKey, cueIndex }
+        : { lessonKey: activeVideoKey, language: selectedVideoLanguage, cueIndex }
     ))
   }
 
@@ -4655,11 +4789,20 @@ function StudentCourseLearning({
           Authorization: `Bearer ${auth.token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ sessionId: session.sessionId, triggerIndex, positionSeconds }),
+        body: JSON.stringify({
+          sessionId: session.sessionId,
+          triggerIndex,
+          positionSeconds,
+          language: selectedVideoLanguage,
+        }),
       }, API_BASE_URL, auth.token)
       const result = await response.json()
       if (isInvalidSessionResponse(response, result)) {
         onLogout()
+        return
+      }
+      if (response.ok && result.exhausted === true) {
+        completeAttentionCheck(triggerIndex)
         return
       }
       if (result.recorded === true && ['answered', 'not_answered'].includes(result.status)) {
@@ -4667,7 +4810,7 @@ function StudentCourseLearning({
         return
       }
       if (!response.ok || !result.responseId || !result.question) {
-        throw new Error(result.message || 'The attention check could not be loaded.')
+        throw new Error(result.message || attentionCheckCopy.questionError)
       }
       setAttentionCheckAnswer([])
       attentionResponseFinalizationRef.current = ''
@@ -4676,7 +4819,7 @@ function StudentCourseLearning({
       setAttentionCheckChallenge({ ...result, triggerIndex })
     } catch (requestError) {
       session.pending = false
-      setAttentionCheckError(requestError instanceof Error ? requestError.message : 'The attention check could not be loaded.')
+      setAttentionCheckError(requestError instanceof Error ? requestError.message : attentionCheckCopy.questionError)
       setAttentionCheckRetry({ triggerIndex, positionSeconds })
     } finally {
       setAttentionCheckLoading(false)
@@ -4708,7 +4851,11 @@ function StudentCourseLearning({
     setAttentionCheckPlaybackError('')
     const playback = video?.play()
     if (playback && typeof playback.catch === 'function') {
-      playback.catch(() => setAttentionCheckPlaybackError('Your response was recorded. Resume the video when ready.'))
+      playback.catch(() => setAttentionCheckPlaybackError(
+        selectedVideoLanguage === 'fr'
+          ? 'La lecture n’a pas pu reprendre. Appuyez sur Lecture dans les commandes vidéo.'
+          : 'Playback could not resume. Press play on the video controls.',
+      ))
     }
   }
 
@@ -4734,8 +4881,8 @@ function StudentCourseLearning({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(notAnswered
-          ? { responseId, notAnswered: true }
-          : { responseId, selectedOptionIndices }),
+          ? { responseId, notAnswered: true, language: selectedVideoLanguage }
+          : { responseId, selectedOptionIndices, language: selectedVideoLanguage }),
       }, API_BASE_URL, auth.token)
       const result = await response.json()
       if (isInvalidSessionResponse(response, result)) {
@@ -4743,7 +4890,7 @@ function StudentCourseLearning({
         return
       }
       if (!response.ok || result.recorded !== true) {
-        if (notAnswered && response.status === 409 && result.message === 'The 10-second response window is still active.') {
+        if (notAnswered && response.status === 409 && result.code === 'window_active') {
           attentionResponseFinalizationRef.current = ''
           window.setTimeout(() => {
             if (
@@ -4755,12 +4902,12 @@ function StudentCourseLearning({
           }, 100)
           return
         }
-        throw new Error(result.message || 'Your attention check response could not be recorded.')
+        throw new Error(result.message || attentionCheckCopy.responseError)
       }
       completeAttentionCheck(attentionCheckChallenge.triggerIndex)
     } catch (submitError) {
       attentionResponseFinalizationRef.current = ''
-      setAttentionCheckError(submitError instanceof Error ? submitError.message : 'Your attention check response could not be recorded.')
+      setAttentionCheckError(submitError instanceof Error ? submitError.message : attentionCheckCopy.responseError)
       if (notAnswered || attentionCheckSecondsRemaining <= 0) {
         window.setTimeout(() => {
           if (
@@ -4832,11 +4979,16 @@ function StudentCourseLearning({
     }
   }
 
+  function handleVideoVolumeChange(event) {
+    setIsVideoMuted(event.currentTarget.muted)
+  }
+
   function toggleVideoMute() {
     const video = videoPlayerRef.current
     if (!video) return
-    video.muted = !video.muted
-    setIsVideoMuted(video.muted)
+    const nextMuted = !isVideoMuted
+    setIsVideoMuted(nextMuted)
+    video.muted = nextMuted
   }
 
   function toggleVideoPlaybackFromSurface(event) {
@@ -4907,11 +5059,6 @@ function StudentCourseLearning({
     const session = attentionSessionRef.current
     const lessonId = String(activeEntry?.lesson?._id || activeEntry?.lessonKey || '')
     if (!lessonId || session.lessonId !== lessonId) return
-    if (video.currentTime <= 1 && session.lastVideoPositionSeconds > 5 && !session.pending && !session.blocked) {
-      sessionStorage.removeItem(getAttentionCheckSessionStorageKey(lessonId))
-      attentionSessionRef.current = createEmptyAttentionSession(lessonId)
-      initializeAttentionCheckSession(video)
-    }
     attentionSessionRef.current.lastVideoPositionSeconds = video.currentTime
   }
 
@@ -4937,8 +5084,13 @@ function StudentCourseLearning({
       && String(item._id || item._learningKey) === requestedLessonId
     ))
     if (matchedLesson && matchedActivity && isCourseItemAccessible(matchedActivity)) {
-      setActiveLessonId(String(matchedLesson.lesson._id))
-      setExpandedModules((current) => new Set(current).add(matchedLesson.moduleKey))
+      const lessonId = String(matchedLesson.lesson._id)
+      setActiveLessonId((current) => current === lessonId ? current : lessonId)
+      setExpandedModules((current) => (
+        current.has(matchedLesson.moduleKey)
+          ? current
+          : new Set(current).add(matchedLesson.moduleKey)
+      ))
     } else if (lessons.length && !lessons.some(({ lesson, lessonKey }) => String(lesson._id || lessonKey) === activeLessonId)) {
       setActiveLessonId(lessons[0].lessonKey)
     }
@@ -5246,9 +5398,16 @@ function StudentCourseLearning({
   function handleVideoMetadata(video, entry) {
     initializeAttentionCheckSession(video, entry)
     const lessonId = String(entry?.lesson?._id || '')
-    video.currentTime = 0
+    const pendingSwitch = pendingVideoLanguageSwitchRef.current
+    const restoringLanguage = pendingSwitch?.lessonKey === activeVideoKey
+      && pendingSwitch.language === selectedVideoLanguage
+    video.currentTime = restoringLanguage
+      ? Math.min(pendingSwitch.positionSeconds, Math.max(0, video.duration || pendingSwitch.positionSeconds))
+      : 0
+    if (restoringLanguage) pendingVideoLanguageSwitchRef.current = null
     updateTranscriptPlaybackTime(video)
     setAutoplayBlockedLessonId('')
+    if (restoringLanguage && !pendingSwitch.wasPlaying) return
     const playback = video.play()
     if (playback && typeof playback.catch === 'function') {
       playback.catch((playError) => {
@@ -5896,12 +6055,13 @@ function StudentCourseLearning({
                     src={activeVideoUrl}
                     onClick={toggleVideoPlaybackFromSurface}
                     onLoadedMetadata={(event) => {
-                      handleVideoMetadata(event.currentTarget, activeEntry)
-                      updateTranscriptPlaybackTime(event.currentTarget)
-                      setIsVideoMuted(event.currentTarget.muted)
+                      const video = event.currentTarget
+                      handleVideoMetadata(video, activeEntry)
+                      updateTranscriptPlaybackTime(video)
+                      setIsVideoMuted(video.muted)
                     }}
                     onError={() => setFailedVideoSourceKey(videoSourceKey)}
-                    onVolumeChange={(event) => setIsVideoMuted(event.currentTarget.muted)}
+                    onVolumeChange={handleVideoVolumeChange}
                     onPlaying={(event) => resetLearningActivitySample(activeEntry, event.currentTarget)}
                     onPlay={(event) => {
                       updateTranscriptPlaybackTime(event.currentTarget)
@@ -5929,7 +6089,9 @@ function StudentCourseLearning({
                       updateTranscriptPlaybackTime(event.currentTarget)
                       resetLearningActivitySample(activeEntry, event.currentTarget)
                     }}
-                    onWaiting={(event) => resetLearningActivitySample(activeEntry, event.currentTarget)}
+                    onWaiting={(event) => {
+                      resetLearningActivitySample(activeEntry, event.currentTarget)
+                    }}
                     onPause={(event) => {
                       updateTranscriptPlaybackTime(event.currentTarget)
                       recordLearningActivity(activeEntry, event.currentTarget, true)
@@ -5947,6 +6109,16 @@ function StudentCourseLearning({
                       }
                     }}
                   >
+                    {subtitleTrackUrl && selectedVideoLanguage !== 'fr' && (
+                      <track
+                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
+                        kind="subtitles"
+                        srcLang={selectedVideoLanguage}
+                        label={VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}
+                        src={subtitleTrackUrl}
+                        default
+                      />
+                    )}
                     Your browser does not support video playback.
                   </video>
                   : courseContentStatus === 'loading'
@@ -5959,18 +6131,20 @@ function StudentCourseLearning({
                         Video details could not be loaded.
                       </div>
                       : activeEntry
-                        ? <div className="student-course-learning__no-video">No video has been uploaded for this lesson.</div>
+                        ? <div className="student-course-learning__no-video">
+                          No {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} video has been uploaded for this lesson.
+                        </div>
                         : <div className="student-course-learning__no-video">Select a lesson to view its video.</div>}
                 {videoMediaFailed && (
                   <div className="student-course-learning__video-state" role="alert">
                     This video could not be loaded. Please try selecting the lesson again.
                   </div>
                 )}
-                {activeVideoUrl && (
+                {showVideoPlayer && (
                   <div
-                    className={`student-course-learning__custom-controls${areVideoControlsVisible ? ' is-visible' : ''}${areVideoControlsKeyboardFocused ? ' is-keyboard-focused' : ''}`}
+                    className={`student-course-learning__custom-controls${!activeVideoUrl || areVideoControlsVisible ? ' is-visible' : ''}${areVideoControlsKeyboardFocused ? ' is-keyboard-focused' : ''}`}
                     role="group"
-                    aria-label="Video controls"
+                    aria-label="Video language and controls"
                     onFocus={(event) => setAreVideoControlsKeyboardFocused(event.target.matches(':focus-visible'))}
                     onBlur={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget)) {
@@ -5978,7 +6152,7 @@ function StudentCourseLearning({
                       }
                     }}
                   >
-                    <button
+                    {activeVideoUrl && <button
                       className="student-course-learning__volume-button"
                       type="button"
                       aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
@@ -5991,8 +6165,73 @@ function StudentCourseLearning({
                           ? <path d="m16 9 5 6m0-6-5 6" />
                           : <><path d="M16 9a5 5 0 0 1 0 6" /><path d="M18.5 6a9 9 0 0 1 0 12" /></>}
                       </svg>
-                    </button>
-                    <button
+                    </button>}
+                    <div className="student-course-learning__language-settings">
+                      <button
+                        className="student-course-learning__language-settings-button"
+                        type="button"
+                        aria-label="Video settings"
+                        aria-haspopup="menu"
+                        aria-expanded={isVideoSettingsMenuOpen}
+                        title="Settings"
+                        onClick={() => {
+                          setIsVideoSettingsMenuOpen((open) => !open)
+                          setIsVideoLanguageOptionsOpen(false)
+                        }}
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" />
+                          <path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .9v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.9l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.9-3H3.7a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .9-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.9v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .9l-.1.1a1.8 1.8 0 0 1 2.5 2.5l.1.1a1.8 1.8 0 0 0 .9 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.9 3z" />
+                        </svg>
+                      </button>
+                      {isVideoSettingsMenuOpen && (
+                        <div
+                          className="student-course-learning__settings-menu"
+                          role="menu"
+                          aria-label="Video settings"
+                        >
+                          <p>Settings</p>
+                          <button
+                            className="student-course-learning__settings-language"
+                            type="button"
+                            role="menuitem"
+                            aria-haspopup="true"
+                            aria-expanded={isVideoLanguageOptionsOpen}
+                            onClick={() => setIsVideoLanguageOptionsOpen((open) => !open)}
+                          >
+                            <span>Language</span>
+                            <span className="student-course-learning__settings-language-value">
+                              {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}
+                              <span aria-hidden="true">›</span>
+                            </span>
+                          </button>
+                          {isVideoLanguageOptionsOpen && (
+                            <div
+                              className="student-course-learning__language-options"
+                              role="group"
+                              aria-label="Language"
+                            >
+                              {['en', 'fr'].map((language) => (
+                                <button
+                                  key={language}
+                                  className={`student-course-learning__language-option${selectedVideoLanguage === language ? ' is-selected' : ''}`}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={selectedVideoLanguage === language}
+                                  onClick={() => switchVideoLanguage(language)}
+                                >
+                                  <span>{VIDEO_LANGUAGE_LABELS[language]}</span>
+                                  {selectedVideoLanguage === language && (
+                                    <span className="student-course-learning__language-check" aria-label="Selected">✓</span>
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {activeVideoUrl && <button
                       className="student-course-learning__fullscreen-button"
                       type="button"
                       aria-label={isVideoPlayerFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
@@ -6005,16 +6244,16 @@ function StudentCourseLearning({
                           ? <path d="M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6" />
                           : <path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" />}
                       </svg>
-                    </button>
+                    </button>}
                   </div>
                 )}
                 {attentionCheckLoading && !attentionCheckChallenge && (
-                  <div className="student-course-learning__attention-overlay" role="status">Loading attention check…</div>
+                  <div className="student-course-learning__attention-overlay" role="status">{attentionCheckCopy.loading}</div>
                 )}
                 {attentionCheckChallenge && (
                   <form className="student-course-learning__attention-overlay student-course-learning__attention-overlay--question" onSubmit={submitAttentionAnswer} role="dialog" aria-modal="true" aria-labelledby="student-attention-question">
                     <h3 id="student-attention-question">{attentionCheckChallenge.question.prompt}</h3>
-                    <p role="timer" aria-live="off">Time remaining: {attentionCheckSecondsRemaining}s</p>
+                    <p role="timer" aria-live="off">{attentionCheckCopy.remaining(attentionCheckSecondsRemaining)}</p>
                     <div className="student-course-learning__attention-options">
                       {attentionCheckChallenge.question.options.map((option, index) => {
                         const multiSelect = attentionCheckChallenge.question.type === 'multiple-select'
@@ -6039,7 +6278,7 @@ function StudentCourseLearning({
                     </div>
                     {attentionCheckError && <p role="alert">{attentionCheckError}</p>}
                     <button type="submit" disabled={attentionCheckLoading || !attentionCheckAnswer.length || attentionCheckSecondsRemaining <= 0}>
-                      {attentionCheckLoading ? 'Recording…' : 'Submit answer'}
+                      {attentionCheckLoading ? attentionCheckCopy.recording : attentionCheckCopy.submit}
                     </button>
                   </form>
                 )}
@@ -6047,7 +6286,7 @@ function StudentCourseLearning({
                   <div className="student-course-learning__attention-overlay" role="alert">
                     <p>{attentionCheckError}</p>
                     {attentionCheckRetry && (
-                      <button type="button" onClick={() => requestAttentionQuestion(attentionCheckRetry.triggerIndex, attentionCheckRetry.positionSeconds)}>Retry attention check</button>
+                      <button type="button" onClick={() => requestAttentionQuestion(attentionCheckRetry.triggerIndex, attentionCheckRetry.positionSeconds)}>{attentionCheckCopy.retry}</button>
                     )}
                   </div>
                 )}
@@ -6068,8 +6307,12 @@ function StudentCourseLearning({
                 {attentionCheckPlaybackError}{' '}
                 <button type="button" onClick={() => {
                   setAttentionCheckPlaybackError('')
-                  videoPlayerRef.current?.play()?.catch(() => setAttentionCheckPlaybackError('Playback could not resume. Press play on the video controls.'))
-                }}>Resume video</button>
+                  videoPlayerRef.current?.play()?.catch(() => setAttentionCheckPlaybackError(
+                    selectedVideoLanguage === 'fr'
+                      ? 'La lecture n’a pas pu reprendre. Appuyez sur Lecture dans les commandes vidéo.'
+                      : 'Playback could not resume. Press play on the video controls.',
+                  ))
+                }}>{selectedVideoLanguage === 'fr' ? 'Reprendre la vidéo' : 'Resume video'}</button>
               </p>
             )}
             {showVideoPlayer && autoplayBlockedLessonId === String(activeEntry?.lesson?._id || activeEntry?.lessonKey || '') && (
@@ -6184,15 +6427,28 @@ function StudentCourseLearning({
                 <div className="student-course-learning__tab-content">
                   <section className="student-course-learning__transcript" aria-labelledby="student-course-transcript-title">
                     <h3 id="student-course-transcript-title">Transcript</h3>
+                    <input
+                      className="student-course-learning__transcript-search"
+                      type="search"
+                      aria-label={`Search ${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript`}
+                      placeholder={`Search ${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript`}
+                      value={transcriptSearch}
+                      onChange={(event) => setTranscriptSearch(event.target.value)}
+                    />
+                    {!subtitleCues.length && (
+                      <p className="student-course-learning__transcript-empty" role="status">
+                        Subtitles are unavailable in {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}.
+                      </p>
+                    )}
                     {transcriptCues.length ? lessonInfoTab === 'transcript' ? (
                       <div
-                        key={activeVideoKey}
+                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
                         ref={transcriptScriptRef}
                         className="student-course-learning__transcript-script"
                         aria-label="Video transcript"
                       >
                         <p>
-                          {transcriptCues.map((cue, index) => (
+                          {filteredTranscriptCues.map(({ cue, index }) => (
                             <React.Fragment key={`${activeVideoKey}-${cue.startTimeMs}-${index}`}>
                               {index > 0 ? ' ' : ''}
                               <button
@@ -6200,7 +6456,7 @@ function StudentCourseLearning({
                                 ref={(element) => { transcriptScriptCueRefs.current[index] = element }}
                                 className={`student-course-learning__transcript-script-cue${index === activeTranscriptCueIndex ? ' is-active' : ''}`}
                                 aria-current={index === activeTranscriptCueIndex ? 'true' : undefined}
-                                aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}: ${cue.text}`}
+                                aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000))}: ${cue.text}`}
                                 onClick={() => seekToTranscriptCue(cue)}
                               >
                                 {cue.text}
@@ -6208,42 +6464,52 @@ function StudentCourseLearning({
                             </React.Fragment>
                           ))}
                         </p>
+                        {!filteredTranscriptCues.length && (
+                          <p className="student-course-learning__transcript-empty">No transcript matches your search.</p>
+                        )}
                       </div>
                     ) : (
                       <ol
-                        key={activeVideoKey}
+                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
                         ref={transcriptCueListRef}
                         className="student-course-learning__transcript-cues"
                         aria-label="Video transcript"
                       >
-                        {transcriptCues.map((cue, index) => (
+                        {filteredTranscriptCues.map(({ cue, index }) => (
                           <li
                             key={`${activeVideoKey}-${cue.startTimeMs}-${index}`}
                             ref={(element) => { transcriptCueRefs.current[index] = element }}
                             className={`student-course-learning__transcript-cue${index === activeTranscriptCueIndex ? ' is-active' : ''}`}
                             aria-current={index === activeTranscriptCueIndex ? 'true' : undefined}
                           >
-                            <time>{formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}</time>
+                            <time>{formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000))}</time>
                             <button
                               type="button"
                               className="student-course-learning__transcript-text"
-                              aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + transcriptStartOffsetSeconds * 1000))}: ${cue.text}`}
+                              aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000))}: ${cue.text}`}
                               onClick={() => seekToTranscriptCue(cue)}
                             >
                               {cue.text}
                             </button>
                           </li>
                         ))}
+                        {!filteredTranscriptCues.length && (
+                          <li className="student-course-learning__transcript-empty">No transcript matches your search.</li>
+                        )}
                       </ol>
                     ) : transcriptText ? (
                       <div
-                        key={activeVideoKey}
+                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
                         className="student-course-learning__transcript-script"
                         aria-label="Video transcript"
                       >
-                        <p>{transcriptText}</p>
+                        {transcriptTextBlocks.length
+                          ? transcriptTextBlocks.map((block, index) => <p key={`${index}-${block}`}>{block}</p>)
+                          : <p className="student-course-learning__transcript-empty">No transcript matches your search.</p>}
                       </div>
-                    ) : <p className="student-course-learning__transcript-empty">Transcript not available</p>}
+                    ) : <p className="student-course-learning__transcript-empty">
+                      Transcript not available in {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}.
+                    </p>}
                   </section>
                 </div>
               ) : (
@@ -7444,6 +7710,12 @@ function StudentLearningActivityPanel({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedWeek, setSelectedWeek] = useState('current')
+  const [customRangeStart, setCustomRangeStart] = useState(calendar.currentWeek[0])
+  const [customRangeEnd, setCustomRangeEnd] = useState(calendar.today)
+  const [customRangeLoading, setCustomRangeLoading] = useState(false)
+  const [customRangeError, setCustomRangeError] = useState('')
+  const [customRangeResolvedKey, setCustomRangeResolvedKey] = useState('')
+  const chartGradientId = `learning-activity-area-${useId().replace(/:/g, '')}`
   const goalOptions = [30, 60, 90, 120]
   const goalStorageKey = `lms.learning-goal:${studentId || 'student'}`
   const [goalMinutes, setGoalMinutes] = useState(() => {
@@ -7456,7 +7728,7 @@ function StudentLearningActivityPanel({
     fetchStudentLearningActivity(onLogout, calendar.start, calendar.end, controller.signal)
       .then((loadedDays) => {
         if (!controller.signal.aborted) {
-          setDays(loadedDays)
+          setDays((currentDays) => mergeLearningActivityDays(currentDays, loadedDays))
           setError('')
         }
       })
@@ -7471,25 +7743,81 @@ function StudentLearningActivityPanel({
     return () => controller.abort()
   }, [calendar, onLogout])
 
+  const customRangeKey = `${customRangeStart}|${customRangeEnd}`
+  useEffect(() => {
+    if (selectedWeek !== 'custom') return undefined
+
+    if (!customRangeStart || !customRangeEnd) {
+      setCustomRangeError('Choose both a start and end date.')
+      setCustomRangeLoading(false)
+      return undefined
+    }
+
+    const [startYear, startMonth, startDay] = customRangeStart.split('-').map(Number)
+    const [endYear, endMonth, endDay] = customRangeEnd.split('-').map(Number)
+    const dateDifference = (
+      Date.UTC(endYear, endMonth - 1, endDay)
+      - Date.UTC(startYear, startMonth - 1, startDay)
+    ) / 86400000
+    if (customRangeStart > customRangeEnd) {
+      setCustomRangeError('The start date must be on or before the end date.')
+      setCustomRangeLoading(false)
+      return undefined
+    }
+    if (dateDifference > 120 || customRangeStart < calendar.minDate || customRangeEnd > calendar.today) {
+      setCustomRangeError('Choose a date range within the last 120 days.')
+      setCustomRangeLoading(false)
+      return undefined
+    }
+
+    const controller = new AbortController()
+    setCustomRangeLoading(true)
+    setCustomRangeError('')
+    fetchStudentLearningActivity(onLogout, customRangeStart, customRangeEnd, controller.signal)
+      .then((loadedDays) => {
+        if (!controller.signal.aborted) {
+          setDays((currentDays) => mergeLearningActivityDays(currentDays, loadedDays))
+          setCustomRangeResolvedKey(customRangeKey)
+        }
+      })
+      .catch((loadError) => {
+        if (!controller.signal.aborted) {
+          setCustomRangeError(loadError instanceof Error ? loadError.message : 'Learning activity could not be loaded.')
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCustomRangeLoading(false)
+      })
+    return () => controller.abort()
+  }, [calendar.minDate, calendar.today, customRangeEnd, customRangeKey, customRangeStart, onLogout, selectedWeek])
+
   useEffect(() => {
     localStorage.setItem(goalStorageKey, String(goalMinutes))
   }, [goalMinutes, goalStorageKey])
 
   const activityByDate = new Map(days.map((day) => [day.date, day]))
-  const weekDates = selectedWeek === 'current' ? calendar.currentWeek : calendar.previousWeek
+  const selectedWeekOption = calendar.weeks.find((week) => week.value === selectedWeek)
+  const weekDates = selectedWeek === 'custom'
+    ? getLearningActivityDates(customRangeStart, customRangeEnd)
+    : selectedWeekOption?.dates || calendar.currentWeek
   const weekData = weekDates.map((date) => activityByDate.get(date))
   const activityLoaded = !loading && !error
+  const weeklyDataLoaded = selectedWeek === 'custom'
+    ? Boolean(customRangeResolvedKey === customRangeKey && !customRangeLoading && !customRangeError)
+    : activityLoaded
   const todayActivity = activityByDate.get(calendar.today)
-  const totalWeekSeconds = activityLoaded
+  const totalWeekSeconds = weeklyDataLoaded
     ? weekData.reduce((total, day) => total + (day?.seconds || 0), 0)
     : null
-  const averageDaySeconds = totalWeekSeconds === null ? null : totalWeekSeconds / 7
-  const mostActiveDay = activityLoaded
+  const averageDaySeconds = totalWeekSeconds === null || !weekDates.length
+    ? null
+    : totalWeekSeconds / weekDates.length
+  const mostActiveDay = weeklyDataLoaded
     ? weekData.reduce((mostActive, day) => (
       day && (!mostActive || day.seconds > mostActive.seconds) ? day : mostActive
     ), null)
     : null
-  const maxDaySeconds = Math.max(3600, ...weekData.map((day) => day?.seconds || 0))
+  const maxDaySeconds = Math.max(3600, ...(weeklyDataLoaded ? weekData.map((day) => day?.seconds || 0) : []))
   const todaySeconds = activityLoaded ? todayActivity?.seconds || 0 : null
   const goalProgress = todaySeconds === null
     ? 0
@@ -7497,13 +7825,39 @@ function StudentLearningActivityPanel({
   const remainingGoalMinutes = todaySeconds === null
     ? null
     : Math.ceil(Math.max(0, goalMinutes * 60 - todaySeconds) / 60)
+  const visibleError = error || (selectedWeek === 'custom' ? customRangeError : '')
+  const chartWidth = Math.max(640, weekDates.length * 52)
+  const chartHeight = 208
+  const chartPadding = { top: 16, right: 14, bottom: 38, left: 44 }
+  const chartInnerWidth = chartWidth - chartPadding.left - chartPadding.right
+  const chartInnerHeight = chartHeight - chartPadding.top - chartPadding.bottom
+  const maxActivityMinutes = Math.max(60, Math.ceil(maxDaySeconds / 60 / 15) * 15)
+  const chartPoints = weeklyDataLoaded && weekDates.length
+    ? weekDates.map((date, index) => {
+      const seconds = weekData[index]?.seconds || 0
+      return {
+        date,
+        seconds,
+        x: chartPadding.left + (weekDates.length === 1 ? chartInnerWidth / 2 : (index * chartInnerWidth) / (weekDates.length - 1)),
+        y: chartPadding.top + chartInnerHeight - ((seconds / 60) / maxActivityMinutes) * chartInnerHeight,
+      }
+    })
+    : []
+  const activityLinePath = createLearningActivityLinePath(chartPoints)
+  const activityAreaPath = chartPoints.length
+    ? `${activityLinePath} L ${chartPoints[chartPoints.length - 1].x} ${chartPadding.top + chartInnerHeight} L ${chartPoints[0].x} ${chartPadding.top + chartInnerHeight} Z`
+    : ''
+  const customRangeHasHorizontalScroll = selectedWeek === 'custom' && weekDates.length > 7
+  const weekSummaryLabel = selectedWeek === 'custom'
+    ? 'Total custom range'
+    : `Total ${selectedWeekOption?.label.toLowerCase() || 'this week'}`
 
   return (
     <section
       className="student-learning-activity"
       aria-labelledby={showHeading ? 'student-learning-activity-title' : undefined}
       aria-label={showHeading ? undefined : 'Your learning activity'}
-      aria-busy={loading}
+      aria-busy={loading || customRangeLoading}
     >
       {showHeading && (
         <header className="student-learning-activity__heading">
@@ -7512,7 +7866,7 @@ function StudentLearningActivityPanel({
           <p>Track your daily learning habits and weekly progress.</p>
         </header>
       )}
-      {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
+      {visibleError && <p className="student-courses__message is-error" role="alert">{visibleError}</p>}
       <div className="student-learning-activity__grid">
         <article className="student-learning-activity__card student-learning-activity__daily">
           <div className="student-learning-activity__card-heading">
@@ -7579,43 +7933,128 @@ function StudentLearningActivityPanel({
               <span className="student-eyebrow">7-DAY ACTIVITY</span>
               <h3>Weekly Learning Activity</h3>
             </div>
-            <div className="student-learning-activity__week-switch" role="group" aria-label="Choose activity week">
-              <button
-                className={selectedWeek === 'current' ? 'is-selected' : ''}
-                type="button"
-                aria-pressed={selectedWeek === 'current'}
-                onClick={() => setSelectedWeek('current')}
+            <label className="student-learning-activity__week-select">
+              <select
+                aria-label="Choose activity period"
+                value={selectedWeek}
+                onChange={(event) => setSelectedWeek(event.target.value)}
               >
-                This Week
-              </button>
-              <button
-                className={selectedWeek === 'previous' ? 'is-selected' : ''}
-                type="button"
-                aria-pressed={selectedWeek === 'previous'}
-                onClick={() => setSelectedWeek('previous')}
-              >
-                Previous Week
-              </button>
-            </div>
+                {calendar.weeks.map((week) => (
+                  <option value={week.value} key={week.value}>{week.label}</option>
+                ))}
+                <option value="custom">Custom Date Range</option>
+              </select>
+            </label>
           </div>
-          <div className="student-learning-activity__chart" role="group" aria-label={`${selectedWeek === 'current' ? 'This week' : 'Previous week'} daily learning time`}>
-            {weekDates.map((date, index) => {
-              const day = weekData[index]
-              const seconds = day?.seconds || 0
-              const fillHeight = seconds ? Math.max(4, Math.min(100, (seconds / maxDaySeconds) * 100)) : 0
-              const weekday = new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short' })
-              return (
-                <div className="student-learning-activity__day" key={date} role="img" aria-label={`${weekday}: ${activityLoaded ? formatLearningActivityDuration(seconds) : 'unavailable'}`}>
-                  <div className="student-learning-activity__bar"><span style={{ height: `${fillHeight}%` }} /></div>
-                  <small>{weekday}</small>
-                </div>
-              )
-            })}
+          {selectedWeek === 'custom' && (
+            <div className="student-learning-activity__custom-range">
+              <label>
+                <span>From</span>
+                <input
+                  type="date"
+                  value={customRangeStart}
+                  min={calendar.minDate}
+                  max={customRangeEnd || calendar.today}
+                  onChange={(event) => setCustomRangeStart(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>To</span>
+                <input
+                  type="date"
+                  value={customRangeEnd}
+                  min={customRangeStart || calendar.minDate}
+                  max={calendar.today}
+                  onChange={(event) => setCustomRangeEnd(event.target.value)}
+                />
+              </label>
+            </div>
+          )}
+          <div
+            className={`student-learning-activity__chart${customRangeHasHorizontalScroll ? ' is-scrollable' : ''}`}
+            role="group"
+            aria-label={`${selectedWeek === 'custom' ? 'Custom date range' : selectedWeekOption?.label || 'This week'} daily learning time`}
+            aria-busy={!weeklyDataLoaded}
+          >
+            {!weeklyDataLoaded ? (
+              <p className="student-learning-activity__chart-status" role="status">
+                {customRangeLoading || loading
+                  ? 'Loading learning activity…'
+                  : customRangeError
+                    ? 'Choose a valid date range to view activity.'
+                    : 'Learning activity is unavailable.'}
+              </p>
+            ) : (
+              <svg
+                className="student-learning-activity__line-chart"
+                width={chartWidth}
+                height={chartHeight}
+                viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                role="img"
+                aria-label="Daily learning time in minutes"
+                style={{ minWidth: customRangeHasHorizontalScroll ? `${chartWidth}px` : undefined }}
+              >
+                <defs>
+                  <linearGradient id={chartGradientId} x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0%" stopColor="#5e9b82" stopOpacity=".25" />
+                    <stop offset="100%" stopColor="#5e9b82" stopOpacity=".02" />
+                  </linearGradient>
+                </defs>
+                {[maxActivityMinutes, Math.round(maxActivityMinutes / 2), 0].map((minutes) => {
+                  const y = chartPadding.top + chartInnerHeight - (minutes / maxActivityMinutes) * chartInnerHeight
+                  return (
+                    <g className="student-learning-activity__y-tick" key={minutes}>
+                      <line x1={chartPadding.left} x2={chartWidth - chartPadding.right} y1={y} y2={y} />
+                      <text x={chartPadding.left - 8} y={y + 3} textAnchor="end">{minutes}</text>
+                    </g>
+                  )
+                })}
+                <text
+                  className="student-learning-activity__axis-label"
+                  transform={`translate(12 ${chartPadding.top + chartInnerHeight / 2}) rotate(-90)`}
+                  textAnchor="middle"
+                >
+                  Minutes
+                </text>
+                <path className="student-learning-activity__area" d={activityAreaPath} fill={`url(#${chartGradientId})`} />
+                <path className="student-learning-activity__line" d={activityLinePath} />
+                {chartPoints.map((point) => {
+                  const date = new Date(`${point.date}T12:00:00`)
+                  const weekday = date.toLocaleDateString('en-US', { weekday: 'short' })
+                  const dateLabel = date.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric' })
+                  const exactDuration = formatLearningActivityDuration(point.seconds)
+                  return (
+                    <g
+                      className="student-learning-activity__point"
+                      key={point.date}
+                      tabIndex={0}
+                      aria-label={`${weekday}, ${dateLabel}: ${exactDuration}`}
+                    >
+                      <title>{`${date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}: ${exactDuration}`}</title>
+                      <circle className="student-learning-activity__point-hit-area" cx={point.x} cy={point.y} r="10" />
+                      <circle className="student-learning-activity__point-dot" cx={point.x} cy={point.y} r="3.5" />
+                      <text className="student-learning-activity__x-label" x={point.x} y={chartHeight - 22} textAnchor="middle">{weekday}</text>
+                      {selectedWeek === 'custom' && (
+                        <text className="student-learning-activity__x-date" x={point.x} y={chartHeight - 8} textAnchor="middle">{dateLabel}</text>
+                      )}
+                    </g>
+                  )
+                })}
+              </svg>
+            )}
           </div>
           <div className="student-learning-activity__week-stats">
-            <div><small>{selectedWeek === 'current' ? 'Total this week' : 'Total last week'}</small><strong>{totalWeekSeconds === null ? '—' : formatLearningActivityMinutes(totalWeekSeconds)}</strong></div>
+            <div><small>{weekSummaryLabel}</small><strong>{totalWeekSeconds === null ? '—' : formatLearningActivityMinutes(totalWeekSeconds)}</strong></div>
             <div><small>Daily average</small><strong>{averageDaySeconds === null ? '—' : `${formatLearningActivityMinutes(averageDaySeconds)} / day`}</strong></div>
-            <div><small>Most active day</small><strong>{mostActiveDay?.seconds ? new Date(`${mostActiveDay.date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short' }) : '—'}</strong></div>
+            <div>
+              <small>Most active day</small>
+              <strong>{mostActiveDay?.seconds
+                ? new Date(`${mostActiveDay.date}T12:00:00`).toLocaleDateString('en-US', {
+                  weekday: 'short',
+                  ...(selectedWeek === 'custom' ? { month: 'numeric', day: 'numeric' } : {}),
+                })
+                : '—'}</strong>
+            </div>
           </div>
         </article>
       </div>

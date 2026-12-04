@@ -15,6 +15,28 @@ def is_published_course(course, user=None):
     }
 
 
+def remove_legacy_course_audio_fields(course):
+    if not isinstance(course, dict):
+        return course
+    for module in course.get("modules", []) or []:
+        if not isinstance(module, dict):
+            continue
+        for field in ("lessons", "videoLessons", "contentItems"):
+            items = module.get(field)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                item.pop("audioTracks", None)
+                item.pop("videoAudioLanguage", None)
+                nested_lesson = item.get("lesson")
+                if isinstance(nested_lesson, dict):
+                    nested_lesson.pop("audioTracks", None)
+                    nested_lesson.pop("videoAudioLanguage", None)
+    return course
+
+
 def public_preview_course(course):
     preview_videos = []
     seen_video_ids = set()

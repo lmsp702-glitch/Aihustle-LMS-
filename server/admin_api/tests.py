@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import jwt
 from bson import ObjectId
@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 from pymongo.errors import PyMongoError
 
 from core.cloudinary_storage import CloudinaryStorageError
-from admin_api.quiz_generation_views import _generate_with_gemini
+from admin_api.quiz_generation_views import _generate_with_gemini, _validated_questions
 
 
 class AdminCloudinaryApiTests(SimpleTestCase):
@@ -207,6 +207,53 @@ class AdminCloudinaryApiTests(SimpleTestCase):
 
     @patch("admin_api.media_views._find_course")
     @patch("admin_api.media_views.collection")
+    def test_french_manual_transcript_updates_only_the_french_lesson_version(
+        self,
+        collection,
+        find_course,
+    ):
+        course_id, module_id = ObjectId(), ObjectId()
+        lesson_id = "lesson-bilingual"
+        lesson = {
+            "_id": lesson_id,
+            "type": "video-lesson",
+            "videoUrl": "https://res.cloudinary.com/test/video/upload/english.mp4",
+            "videoPublicId": "aihustle-lms/course_video/english",
+            "languageVersions": {
+                "fr": {
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/french.mp4",
+                    "videoPublicId": "aihustle-lms/course_video/french",
+                },
+            },
+        }
+        find_course.return_value = {
+            "_id": course_id,
+            "modules": [{"_id": module_id, "contentItems": [lesson]}],
+        }
+        collection.return_value.update_one.return_value.matched_count = 1
+
+        response = self._authenticated_request(
+            "put",
+            self._transcript_path(course_id, module_id, lesson_id),
+            {
+                "lesson": lesson,
+                "transcript": "Bonjour tout le monde.",
+                "language": "fr",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        saved = collection.return_value.update_one.call_args.args[1]["$set"]
+        self.assertEqual(
+            saved["modules.0.contentItems.0.languageVersions.fr.transcriptText"],
+            "Bonjour tout le monde.",
+        )
+        self.assertNotIn("modules.0.contentItems.0.transcriptText", saved)
+        self.assertNotIn("modules.0.contentItems.0.videoUrl", saved)
+
+    @patch("admin_api.media_views._find_course")
+    @patch("admin_api.media_views.collection")
     def test_manual_transcript_attaches_a_new_unsaved_lesson_to_its_module(
         self,
         collection,
@@ -322,12 +369,179 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(response.json()["transcriptSource"], "srt")
         self.assertEqual(response.json()["transcriptText"], "")
         self.assertEqual(response.json()["transcriptCues"][0]["text"], "A transcript cue.")
+        self.assertEqual(response.json()["subtitleCues"], response.json()["transcriptCues"])
         self.assertEqual(response.json()["transcriptStartOffsetSeconds"], 3.5)
         upload.assert_called_once()
         saved = collection.return_value.update_one.call_args.args[1]["$set"]
         self.assertEqual(saved["modules.0.contentItems.0.transcriptSource"], "srt")
         self.assertEqual(saved["modules.0.contentItems.0.transcriptStartOffsetSeconds"], 3.5)
         self.assertEqual(saved["modules.0.contentItems.0.transcriptText"], "")
+        self.assertEqual(
+            saved["modules.0.contentItems.0.subtitleCues"],
+            saved["modules.0.contentItems.0.transcriptCues"],
+        )
+        self.assertEqual(saved["modules.0.contentItems.0.subtitlePublicId"], "")
+
+    @patch("admin_api.media_views.upload_media")
+    @patch("admin_api.media_views._find_course")
+    def test_transcript_upload_rejects_files_other_than_srt_and_vtt(
+        self,
+        find_course,
+        upload,
+    ):
+        course_id, module_id = ObjectId(), ObjectId()
+        lesson_id = "lesson-1"
+        lesson = {"_id": lesson_id, "type": "video-lesson"}
+        find_course.return_value = {
+            "_id": course_id,
+            "modules": [{"_id": module_id, "contentItems": [lesson]}],
+        }
+        file = SimpleUploadedFile(
+            "french.txt",
+            b"1\n00:00:00,000 --> 00:00:01,000\nBonjour.",
+            content_type="text/plain",
+        )
+
+        response = self._authenticated_request(
+            "post",
+            self._transcript_path(course_id, module_id, lesson_id),
+            {"file": file, "lesson": json.dumps(lesson), "language": "fr"},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("SRT or VTT", response.json()["message"])
+        upload.assert_not_called()
+
+    @patch("admin_api.media_views.upload_media")
+    @patch("admin_api.media_views.delete_media")
+    @patch("admin_api.media_views._find_course")
+    @patch("admin_api.media_views.collection")
+    def test_french_vtt_upload_saves_transcript_and_subtitle_cues_without_replacing_english_media(
+        self,
+        collection,
+        find_course,
+        delete_media,
+        upload,
+    ):
+        course_id, module_id = ObjectId(), ObjectId()
+        lesson_id = "lesson-bilingual"
+        lesson = {
+            "_id": lesson_id,
+            "type": "video-lesson",
+            "videoUrl": "https://res.cloudinary.com/test/video/upload/english.mp4",
+            "videoPublicId": "aihustle-lms/course_video/english",
+            "languageVersions": {
+                "fr": {
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/french.mp4",
+                    "videoPublicId": "aihustle-lms/course_video/french",
+                    "transcriptPublicId": "aihustle-lms/course_transcript/old-french",
+                    "subtitlePublicId": "aihustle-lms/course_transcript/old-french-subtitles",
+                },
+            },
+        }
+        find_course.return_value = {
+            "_id": course_id,
+            "modules": [{"_id": module_id, "contentItems": [lesson]}],
+        }
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        collection.return_value.update_one.return_value.matched_count = 1
+        upload.return_value = {
+            "secureUrl": "https://res.cloudinary.com/test/raw/upload/french.vtt",
+            "publicId": "aihustle-lms/course_transcript/french",
+            "resourceType": "raw",
+            "format": "vtt",
+            "bytes": 72,
+            "originalName": "french.vtt",
+            "width": None,
+            "height": None,
+            "duration": None,
+            "version": 1,
+        }
+        transcript_file = SimpleUploadedFile(
+            "french.vtt",
+            b"WEBVTT\n\nintro\n00:00.000 --> 00:02.500 align:start\nBonjour tout le monde.",
+            content_type="text/vtt",
+        )
+
+        response = self._authenticated_request(
+            "post",
+            self._transcript_path(course_id, module_id, lesson_id),
+            {
+                "file": transcript_file,
+                "lesson": json.dumps(lesson),
+                "language": "fr",
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["transcriptSource"], "vtt")
+        self.assertEqual(response.json()["transcriptFileName"], "french.vtt")
+        expected_cues = [{"startTimeMs": 0, "endTimeMs": 2500, "text": "Bonjour tout le monde."}]
+        self.assertEqual(response.json()["transcriptCues"], expected_cues)
+        self.assertEqual(response.json()["subtitleCues"], expected_cues)
+        saved = collection.return_value.update_one.call_args.args[1]["$set"]
+        self.assertEqual(
+            saved["modules.0.contentItems.0.languageVersions.fr.transcriptUrl"],
+            "https://res.cloudinary.com/test/raw/upload/french.vtt",
+        )
+        self.assertEqual(saved["modules.0.contentItems.0.languageVersions.fr.subtitleUrl"], "")
+        self.assertEqual(saved["modules.0.contentItems.0.languageVersions.fr.subtitlePublicId"], "")
+        self.assertEqual(
+            saved["modules.0.contentItems.0.languageVersions.fr.subtitleCues"],
+            expected_cues,
+        )
+        self.assertNotIn("modules.0.contentItems.0.videoUrl", saved)
+        delete_media.assert_has_calls([
+            call("aihustle-lms/course_transcript/old-french", "raw"),
+            call("aihustle-lms/course_transcript/old-french-subtitles", "raw"),
+        ], any_order=True)
+
+    @patch("admin_api.media_views.delete_media")
+    @patch("admin_api.media_views._find_course")
+    @patch("admin_api.media_views.collection")
+    def test_removing_combined_transcript_clears_both_cue_sets_and_legacy_assets(
+        self,
+        collection,
+        find_course,
+        delete_media,
+    ):
+        course_id, module_id = ObjectId(), ObjectId()
+        lesson_id = "lesson-bilingual"
+        lesson = {
+            "_id": lesson_id,
+            "type": "video-lesson",
+            "languageVersions": {
+                "fr": {
+                    "transcriptPublicId": "aihustle-lms/course_transcript/french",
+                    "subtitlePublicId": "aihustle-lms/course_transcript/french-subtitle",
+                    "transcriptCues": [{"startTimeMs": 0, "endTimeMs": 1000, "text": "Bonjour."}],
+                    "subtitleCues": [{"startTimeMs": 0, "endTimeMs": 1000, "text": "Bonjour."}],
+                },
+            },
+        }
+        find_course.return_value = {
+            "_id": course_id,
+            "modules": [{"_id": module_id, "contentItems": [lesson]}],
+        }
+
+        response = self._authenticated_request(
+            "delete",
+            self._transcript_path(course_id, module_id, lesson_id),
+            {"lesson": lesson, "language": "fr"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"deleted": True, "cleanupWarning": False})
+        saved = collection.return_value.update_one.call_args.args[1]["$set"]
+        self.assertEqual(saved["modules.0.contentItems.0.languageVersions.fr.transcriptCues"], [])
+        self.assertEqual(saved["modules.0.contentItems.0.languageVersions.fr.subtitleCues"], [])
+        delete_media.assert_has_calls([
+            call("aihustle-lms/course_transcript/french", "raw"),
+            call("aihustle-lms/course_transcript/french-subtitle", "raw"),
+        ], any_order=True)
 
     @patch("admin_api.media_views.check_cloudinary_connection", return_value={"status": "ok"})
     def test_cloudinary_health_does_not_expose_credentials(self, check_connection):
@@ -495,6 +709,10 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertIn("invalid signature", response.json()["message"])
         upload.assert_called_once()
 
+
+
+
+
     @patch("admin_api.media_views.delete_media")
     @patch("admin_api.media_views.upload_media")
     @patch("admin_api.media_views._find_course")
@@ -588,7 +806,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         response = self._authenticated_request(
             "post",
             self._video_upload_path(course_id, module_id, lesson_id, "signature"),
-            {"fileName": "lesson.mp4", "fileSize": 64},
+            {"fileName": "lesson.mp4", "fileSize": 64, "language": "fr"},
             format="json",
         )
 
@@ -610,9 +828,48 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(pending["courseId"], course_id)
         self.assertEqual(pending["moduleId"], module_id)
         self.assertEqual(pending["lessonId"], lesson_id)
+        self.assertEqual(pending["language"], "fr")
         self.assertEqual(pending["publicId"], body["publicId"])
         self.assertEqual(pending["status"], "awaiting_direct_upload")
         self.assertEqual(body["uploadId"], str(pending["_id"]))
+
+    @patch(
+        "admin_api.media_views.create_signed_course_video_upload",
+        return_value={
+            "cloudName": "test-cloud",
+            "apiKey": "public-key",
+            "timestamp": 123,
+            "publicId": "aihustle-lms/course_video/course/module/admin/video-asset",
+            "filenameOverride": "lesson.mp4",
+            "overwrite": "false",
+            "type": "upload",
+            "resourceType": "video",
+            "signature": "signed-value",
+        },
+    )
+    @patch("admin_api.media_views._find_course")
+    @patch("admin_api.media_views.collection")
+    def test_video_signature_defaults_to_the_english_complete_video(
+        self,
+        collection,
+        find_course,
+        create_signature,
+    ):
+        course_id, module_id, lesson_id = str(ObjectId()), str(ObjectId()), str(ObjectId())
+        find_course.return_value = {"modules": [{"_id": module_id}]}
+
+        response = self._authenticated_request(
+            "post",
+            self._video_upload_path(course_id, module_id, lesson_id, "signature"),
+            {"fileName": "lesson.mp4", "fileSize": 64},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        pending = collection.return_value.insert_one.call_args.args[0]
+        self.assertEqual(pending["purpose"], "course_video")
+        self.assertEqual(pending["language"], "en")
+        self.assertEqual(pending["originalName"], "lesson.mp4")
 
     @patch("admin_api.media_views.create_signed_course_video_upload")
     @patch("admin_api.media_views.collection")
@@ -681,7 +938,13 @@ class AdminCloudinaryApiTests(SimpleTestCase):
     ):
         course_id, module_id, lesson_id = "course", "module", "lesson"
         upload_id = ObjectId()
-        pending = self._pending_video_upload(upload_id, course_id, module_id, lesson_id)
+        pending = self._pending_video_upload(
+            upload_id,
+            course_id,
+            module_id,
+            lesson_id,
+            language="fr",
+        )
         collection.return_value.find_one.return_value = pending
         collection.return_value.update_one.return_value.matched_count = 1
         find_course.return_value = {"modules": [{"_id": module_id}]}
@@ -715,6 +978,7 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["url"], get_metadata.return_value["secureUrl"])
         self.assertEqual(response.json()["publicId"], pending["publicId"])
+        self.assertEqual(response.json()["language"], "fr")
         self.assertTrue(response.json()["verified"])
         get_metadata.assert_called_once_with(pending["publicId"], "video")
         stored = collection.return_value.update_one.call_args.args[1]["$set"]
@@ -727,6 +991,33 @@ class AdminCloudinaryApiTests(SimpleTestCase):
         self.assertEqual(query["moduleId"], module_id)
         self.assertEqual(query["lessonId"], lesson_id)
         self.assertNotIn("secureUrl", query)
+
+    @patch("admin_api.media_views.collection")
+    def test_video_verification_reports_saved_english_version(self, collection):
+        course_id, module_id, lesson_id = "course", "module", "lesson"
+        upload_id = ObjectId()
+        saved = self._pending_video_upload(
+            upload_id,
+            course_id,
+            module_id,
+            lesson_id,
+            language="en",
+            secureUrl="https://res.cloudinary.com/test-cloud/video/upload/english.mp4",
+            format="mp4",
+            bytes=64,
+            status="uploaded",
+        )
+        collection.return_value.find_one.return_value = saved
+
+        response = self._authenticated_request(
+            "post",
+            self._video_upload_path(course_id, module_id, lesson_id, "verify"),
+            {"uploadId": str(upload_id)},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["language"], "en")
 
     @patch("admin_api.media_views.get_media_metadata")
     @patch("admin_api.media_views._find_course")
@@ -1157,6 +1448,113 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertEqual(response.json()["course"]["_id"], str(course_id))
         query = collection.return_value.find_one_and_update.call_args.args[0]
         self.assertEqual(query, {"_id": course_id})
+
+    @patch("admin_api.directory_views.delete_media")
+    @patch("admin_api.directory_views.collection")
+    def test_main_admin_can_delete_draft_course_and_unshared_assets(
+        self,
+        collection,
+        delete_media,
+    ):
+        course_id = ObjectId()
+        video_public_id = "aihustle-lms/course_video/course/lesson"
+        shared_thumbnail_id = "aihustle-lms/course-thumbnail/shared"
+        pending_asset_id = "aihustle-lms/course_resource/pending"
+        course = {
+            "_id": course_id,
+            "status": "draft",
+            "thumbnailPublicId": shared_thumbnail_id,
+            "modules": [{
+                "contentItems": [{
+                    "type": "video-lesson",
+                    "videoPublicId": video_public_id,
+                }],
+            }],
+        }
+        another_course = {"_id": ObjectId(), "thumbnailPublicId": shared_thumbnail_id}
+        courses = MagicMock()
+        courses.find_one.return_value = course
+        courses.delete_one.return_value.deleted_count = 1
+        courses.find.return_value = [another_course]
+        media_assets = MagicMock()
+        media_assets.find.return_value = [{
+            "courseId": str(course_id),
+            "publicId": pending_asset_id,
+            "resourceType": "raw",
+        }]
+        collection.side_effect = lambda name: {
+            "courses": courses,
+            "media_assets": media_assets,
+        }[name]
+
+        response = self._request("delete", f"/api/admin/courses/{course_id}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "deleted": True,
+            "message": "Draft course deleted.",
+            "assetCleanupFailed": False,
+        })
+        courses.delete_one.assert_called_once()
+        delete_media.assert_has_calls([
+            call(video_public_id, "video"),
+            call(pending_asset_id, "raw"),
+        ], any_order=True)
+        self.assertEqual(delete_media.call_count, 2)
+        self.assertEqual(media_assets.delete_many.call_count, 2)
+
+    @patch("admin_api.directory_views.collection")
+    def test_published_course_cannot_be_deleted(self, collection):
+        course_id = ObjectId()
+        courses = MagicMock()
+        courses.find_one.return_value = {
+            "_id": course_id,
+            "status": "published",
+        }
+        collection.return_value = courses
+
+        response = self._request("delete", f"/api/admin/courses/{course_id}")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["message"], "Only draft courses can be deleted.")
+        courses.delete_one.assert_not_called()
+
+    @patch(
+        "admin_api.directory_views.delete_media",
+        side_effect=CloudinaryStorageError("storage unavailable"),
+    )
+    @patch("admin_api.directory_views.collection")
+    def test_draft_course_stays_deleted_when_cloudinary_cleanup_fails(
+        self,
+        collection,
+        delete_media,
+    ):
+        course_id = ObjectId()
+        courses = MagicMock()
+        courses.find_one.return_value = {
+            "_id": course_id,
+            "status": "draft",
+            "thumbnailPublicId": "aihustle-lms/course-thumbnail/draft",
+        }
+        courses.delete_one.return_value.deleted_count = 1
+        courses.find.return_value = []
+        media_assets = MagicMock()
+        media_assets.find.return_value = []
+        collection.side_effect = lambda name: {
+            "courses": courses,
+            "media_assets": media_assets,
+        }[name]
+
+        response = self._request("delete", f"/api/admin/courses/{course_id}")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["deleted"])
+        self.assertTrue(response.json()["assetCleanupFailed"])
+        courses.delete_one.assert_called_once()
+        delete_media.assert_called_once_with(
+            "aihustle-lms/course-thumbnail/draft",
+            "image",
+        )
 
     @patch("admin_api.directory_views.collection")
     def test_course_update_persists_preview_selection_on_existing_video(self, collection):
@@ -1764,7 +2162,61 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
             self.payload["questionCount"],
             self.payload["difficulty"],
             self.payload["questionTypes"],
+            "en",
         )
+
+    def test_french_question_generation_uses_the_same_content_and_language(self):
+        french_question = {
+            "type": "multiple-choice",
+            "prompt": "Quel processus transforme un liquide en vapeur ?",
+            "options": ["La condensation", "L’évaporation"],
+            "correctOptionIndices": [1],
+            "explanation": "L’évaporation transforme un liquide en vapeur.",
+        }
+        response_text = json.dumps({"questions": [french_question]}, ensure_ascii=False)
+        payload = {
+            **self.payload,
+            "questionCount": 1,
+            "questionTypes": ["multiple-choice"],
+            "language": "fr",
+        }
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch(
+                "admin_api.quiz_generation_views._generate_with_gemini",
+                return_value=response_text,
+            ) as generate,
+        ):
+            response = self._request("post", self.path, payload, format="json")
+            self._run_scheduled_task()
+            status_response = self._status()
+
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(status_response.status_code, 200)
+        self.assertEqual(status_response.json()["questions"], [french_question])
+        generate.assert_called_once_with(
+            self.payload["lessonContent"],
+            1,
+            self.payload["difficulty"],
+            ["multiple-choice"],
+            "fr",
+        )
+
+    def test_french_true_false_questions_keep_localized_answer_options(self):
+        response_text = json.dumps({
+            "questions": [{
+                "type": "true-false",
+                "prompt": "La condensation forme des nuages.",
+                "options": ["Vrai", "Faux"],
+                "correctOptionIndices": [0],
+                "explanation": "La condensation forme des gouttelettes d’eau.",
+            }],
+        }, ensure_ascii=False)
+
+        validated = _validated_questions(response_text, 1, ["true-false"], "fr")
+
+        self.assertEqual(validated[0]["options"], ["Vrai", "Faux"])
+        self.assertEqual(validated[0]["explanation"], "La condensation forme des gouttelettes d’eau.")
 
     def test_large_generation_is_split_into_bounded_batches(self):
         payload = {**self.payload, "questionCount": 11}
@@ -1772,7 +2224,7 @@ class AdminQuizQuestionGenerationApiTests(SimpleTestCase):
             override_settings(GEMINI_API_KEY="test-key"),
             patch(
                 "admin_api.quiz_generation_views._generate_with_gemini",
-                side_effect=lambda content, count, difficulty, types: json.dumps({
+                side_effect=lambda content, count, difficulty, types, language: json.dumps({
                     "questions": self._generated_questions(count),
                 }),
             ) as generate,

@@ -138,8 +138,7 @@
   color: #3b806d;
 }
 
-.pending-approval__menu,
-.pending-approval__theme {
+.pending-approval__menu {
   display: grid;
   width: 30px;
   height: 32px;

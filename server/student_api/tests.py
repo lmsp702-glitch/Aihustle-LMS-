@@ -178,6 +178,188 @@ class StudentApiTests(SimpleTestCase):
         ):
             return getattr(self.client, method)(path, *args, **kwargs)
 
+    def test_attention_check_start_returns_selected_language_without_answer_key(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        lesson = {
+            "_id": lesson_id,
+            "attentionCheck": {
+                "enabled": True,
+                "questions": [{
+                    "prompt": "Which process changes liquid to vapor?",
+                    "options": ["Condensation", "Evaporation"],
+                    "correctOptionIndices": [1],
+                    "explanation": "Evaporation changes liquid into vapor.",
+                    "translations": {
+                        "fr": {
+                            "prompt": "Quel processus transforme un liquide en vapeur ?",
+                            "options": ["La condensation", "L’évaporation"],
+                            "correctOptionIndices": [1],
+                            "explanation": "L’évaporation transforme un liquide en vapeur.",
+                        },
+                    },
+                }],
+            },
+        }
+        self._collection("enrollments").find_one.return_value = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+        }
+        with patch("student_api.views._course_document", return_value={"modules": [{"lessons": [lesson]}]}):
+            response = self._request(
+                "post",
+                f"/api/courses/{course_id}/attention-checks/{lesson_id}/start",
+                {"language": "fr", "sessionId": "session", "triggerIndex": 0},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["language"], "fr")
+        self.assertEqual(response.json()["question"]["prompt"], "Quel processus transforme un liquide en vapeur ?")
+        self.assertEqual(response.json()["question"]["options"], ["La condensation", "L’évaporation"])
+        self.assertEqual(response.json()["question"]["explanation"], "L’évaporation transforme un liquide en vapeur.")
+        self.assertNotIn("correctOptionIndices", response.json()["question"])
+        saved_response = self._collection("attention_check_responses").insert_one.call_args.args[0]
+        self.assertEqual(saved_response["language"], "fr")
+
+    def test_attention_check_keeps_english_as_the_default_for_legacy_questions(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        lesson = {
+            "_id": lesson_id,
+            "attentionCheck": {
+                "enabled": True,
+                "questions": [{
+                    "prompt": "Legacy English question",
+                    "options": ["First", "Second"],
+                    "correctOptionIndices": [0],
+                }],
+            },
+        }
+        self._collection("enrollments").find_one.return_value = {"_id": ObjectId()}
+        with patch("student_api.views._course_document", return_value={"modules": [{"lessons": [lesson]}]}):
+            response = self._request(
+                "post",
+                f"/api/courses/{course_id}/attention-checks/{lesson_id}/start",
+                {"sessionId": "english-legacy-session", "triggerIndex": 0},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["language"], "en")
+        self.assertEqual(response.json()["question"]["prompt"], "Legacy English question")
+
+    def test_attention_check_selects_unused_question_ids_across_languages_then_exhausts(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        questions = [
+            {
+                "_id": "shared-question-one",
+                "prompt": "English question one",
+                "options": ["A", "B"],
+                "correctOptionIndices": [0],
+                "translations": {
+                    "fr": {
+                        "prompt": "Question française une",
+                        "options": ["A", "B"],
+                        "correctOptionIndices": [0],
+                    },
+                },
+            },
+            {
+                "_id": "shared-question-two",
+                "prompt": "English question two",
+                "options": ["C", "D"],
+                "correctOptionIndices": [1],
+                "translations": {
+                    "fr": {
+                        "prompt": "Question française deux",
+                        "options": ["C", "D"],
+                        "correctOptionIndices": [1],
+                    },
+                },
+            },
+        ]
+        lesson = {
+            "_id": lesson_id,
+            "attentionCheck": {"enabled": True, "questions": questions},
+        }
+        self._collection("enrollments").find_one.return_value = {"_id": ObjectId()}
+        response_records = self._collection("attention_check_responses")
+        used_records = []
+        response_records.find.return_value = used_records
+        url = f"/api/courses/{course_id}/attention-checks/{lesson_id}/start"
+        with (
+            patch("student_api.views._course_document", return_value={"modules": [{"lessons": [lesson]}]}),
+            patch("student_api.views.secrets.choice", side_effect=lambda available: available[0]),
+        ):
+            first = self._request(
+                "post",
+                url,
+                {"sessionId": "shared-session", "triggerIndex": 0, "language": "en"},
+                format="json",
+            )
+            first_record = response_records.insert_one.call_args.args[0]
+            response_records.find_one.return_value = first_record
+            retried_first = self._request(
+                "post",
+                url,
+                {"sessionId": "shared-session", "triggerIndex": 0, "language": "en"},
+                format="json",
+            )
+            response_records.find_one.return_value = None
+            used_records.append({"questionId": first_record["questionId"]})
+            second = self._request(
+                "post",
+                url,
+                {"sessionId": "shared-session", "triggerIndex": 1, "language": "fr"},
+                format="json",
+            )
+            second_record = response_records.insert_one.call_args.args[0]
+            used_records.append({"questionId": second_record["questionId"]})
+            exhausted = self._request(
+                "post",
+                url,
+                {"sessionId": "shared-session", "triggerIndex": 2, "language": "fr"},
+                format="json",
+            )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(retried_first.json()["responseId"], first.json()["responseId"])
+        self.assertEqual(second.status_code, 200)
+        self.assertNotEqual(first.json()["questionId"], second.json()["questionId"])
+        self.assertEqual(second.json()["question"]["prompt"], "Question française deux")
+        self.assertEqual(exhausted.status_code, 200)
+        self.assertEqual(exhausted.json(), {"exhausted": True})
+        self.assertEqual(response_records.insert_one.call_count, 2)
+
+    def test_attention_check_does_not_fall_back_to_english_for_missing_french(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        lesson = {
+            "_id": lesson_id,
+            "attentionCheck": {
+                "enabled": True,
+                "questions": [{
+                    "prompt": "English only",
+                    "options": ["One", "Two"],
+                    "correctOptionIndices": [0],
+                }],
+            },
+        }
+        self._collection("enrollments").find_one.return_value = {"_id": ObjectId()}
+        with patch("student_api.views._course_document", return_value={"modules": [{"lessons": [lesson]}]}):
+            response = self._request(
+                "post",
+                f"/api/courses/{course_id}/attention-checks/{lesson_id}/start",
+                {"language": "fr", "sessionId": "missing-french-session", "triggerIndex": 0},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertIn("français", response.json()["message"])
+
     def test_dashboard_endpoints_return_expected_empty_json_shapes(self):
         cases = [
             ("/api/enrollments/me", "enrollments"),
@@ -242,6 +424,7 @@ class StudentApiTests(SimpleTestCase):
                 )
                 self.assertEqual(response.status_code, 403)
                 self.assertIn("pending administrator approval", response.json().get("message", response.json().get("detail", "")).lower())
+
 
     def test_existing_pending_session_unlocks_learning_apis_after_approval(self):
         self.user_document.update({
@@ -713,9 +896,23 @@ class StudentApiTests(SimpleTestCase):
                     {
                         "_id": "lesson-1",
                         "type": "video-lesson",
+                        "videoAudioLanguage": "en",
+                        "audioTracks": [{"language": "fr"}],
                         "transcriptSource": "manual",
                         "transcriptFormat": "srt",
                         "transcriptCues": cues,
+                        "languageVersions": {
+                            "en": {
+                                "videoUrl": "https://res.cloudinary.com/test/video/upload/english.mp4",
+                                "transcriptText": "Opening line. Second line.",
+                                "subtitleCues": cues,
+                            },
+                            "fr": {
+                                "videoUrl": "https://res.cloudinary.com/test/video/upload/french.mp4",
+                                "transcriptText": "Première ligne. Deuxième ligne.",
+                                "subtitleCues": cues,
+                            },
+                        },
                     },
                     {
                         "_id": "lesson-2",
@@ -737,8 +934,23 @@ class StudentApiTests(SimpleTestCase):
         student_lessons = response.json()["courses"][0]["modules"][0]["contentItems"]
         self.assertEqual(student_lessons[0]["transcriptSource"], "manual")
         self.assertEqual(student_lessons[0]["transcriptCues"], cues)
+        self.assertEqual(
+            student_lessons[0]["languageVersions"]["en"]["videoUrl"],
+            "https://res.cloudinary.com/test/video/upload/english.mp4",
+        )
+        self.assertEqual(
+            student_lessons[0]["languageVersions"]["fr"]["videoUrl"],
+            "https://res.cloudinary.com/test/video/upload/french.mp4",
+        )
+        self.assertNotIn("videoAudioLanguage", student_lessons[0])
+        self.assertNotIn("audioTracks", student_lessons[0])
         self.assertEqual(student_lessons[1]["transcriptText"], "Plain transcript, first line.\nSecond line.")
         self.assertEqual(student_lessons[1]["transcriptCues"], [])
+        self.assertEqual(
+            student_lessons[0]["languageVersions"]["fr"]["transcriptText"],
+            "Première ligne. Deuxième ligne.",
+        )
+        self.assertEqual(student_lessons[0]["languageVersions"]["fr"]["subtitleCues"], cues)
 
     def test_certificate_page_includes_in_progress_enrollment_requirements(self):
         course_id = ObjectId()
