@@ -1159,6 +1159,236 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(saved_attempt["timeLimitMinutes"], 12)
         self.assertEqual(response.json()["attempt"]["timeLimitMinutes"], 12)
 
+    def test_quiz_start_defaults_to_30_minutes_and_reuses_the_saved_deadline(self):
+        course_id, quiz_id = ObjectId(), ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+        }
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("courses").find_one.return_value = {
+            "_id": course_id,
+            "quizzes": [{
+                "_id": quiz_id,
+                "questions": [{
+                    "prompt": "Question",
+                    "options": ["A", "B"],
+                    "correctOptionIndices": [0],
+                }],
+            }],
+        }
+        attempts = self._collection("quiz_attempts")
+        attempts.insert_one.return_value.inserted_id = ObjectId()
+        attempts.find.return_value.sort.return_value.limit.side_effect = lambda _limit: (
+            [dict(attempts.insert_one.call_args.args[0])]
+            if attempts.insert_one.called
+            else []
+        )
+
+        start_url = f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/start"
+        started = self._request("post", start_url, {}, format="json")
+
+        self.assertEqual(started.status_code, 201)
+        saved = attempts.insert_one.call_args.args[0]
+        self.assertEqual(saved["timeLimitMinutes"], 30)
+        self.assertEqual(saved["durationSeconds"], 1800)
+        self.assertEqual(saved["deadlineAt"] - saved["startedAt"], timedelta(seconds=1800))
+
+        resumed = self._request("post", start_url, {}, format="json")
+
+        self.assertEqual(resumed.status_code, 200)
+        self.assertEqual(resumed.json()["attempt"]["_id"], started.json()["attempt"]["_id"])
+        self.assertEqual(resumed.json()["attempt"]["deadlineAt"], started.json()["attempt"]["deadlineAt"])
+        self.assertEqual(attempts.insert_one.call_count, 1)
+
+    def test_expired_quiz_status_submits_saved_answers_and_preserves_a_failed_retake(self):
+        course_id, quiz_id, attempt_id = ObjectId(), ObjectId(), ObjectId()
+        first_question_id, second_question_id = ObjectId(), ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+        }
+        questions = [
+            {
+                "_id": first_question_id,
+                "prompt": "Question one",
+                "options": ["Correct", "Incorrect"],
+                "correctOptionIndices": [0],
+                "marks": 1,
+            },
+            {
+                "_id": second_question_id,
+                "prompt": "Question two",
+                "options": ["Incorrect", "Correct"],
+                "correctOptionIndices": [1],
+                "marks": 1,
+            },
+        ]
+        course = {
+            "_id": course_id,
+            "title": "Timed quiz course",
+            "quizzes": [{
+                "_id": quiz_id,
+                "title": "Timed quiz",
+                "maxAttempts": 2,
+                "timeLimitMinutes": 1,
+                "questions": questions,
+            }],
+        }
+
+        class FrozenDateTime(datetime):
+            current = datetime(2026, 12, 6, 9, 31, tzinfo=timezone.utc)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current if tz else cls.current.replace(tzinfo=None)
+
+        deadline = FrozenDateTime.current - timedelta(seconds=1)
+        attempt = {
+            "_id": attempt_id,
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "quizId": str(quiz_id),
+            "enrollmentId": str(enrollment["_id"]),
+            "status": "started",
+            "startedAt": deadline - timedelta(seconds=59),
+            "createdAt": deadline - timedelta(seconds=59),
+            "timeLimitMinutes": 1,
+            "durationSeconds": 60,
+            "deadlineAt": deadline,
+            "passingPercentage": 70,
+            "policyCycleId": "active-cycle",
+            "questions": questions,
+            "answers": [{
+                "questionId": str(first_question_id),
+                "selectedOptionIndices": [0],
+            }],
+        }
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("courses").find_one.return_value = course
+        attempts = self._collection("quiz_attempts")
+        attempt_state = {"attempts": [attempt]}
+        attempts.find.return_value.sort.return_value.limit.side_effect = lambda _limit: [
+            dict(item) for item in attempt_state["attempts"]
+        ]
+        attempts.find_one.side_effect = lambda _query: dict(attempt_state["attempts"][-1])
+
+        def update_attempt(_query, update, **_kwargs):
+            attempt_state["attempts"][-1].update(update["$set"])
+            return dict(attempt_state["attempts"][-1])
+
+        def insert_attempt(document):
+            attempt_state["attempts"].append(dict(document))
+            return SimpleNamespace(inserted_id=document["_id"])
+
+        attempts.find_one_and_update.side_effect = update_attempt
+        attempts.insert_one.side_effect = insert_attempt
+        policy_id = f"{self.user_id}:{course_id}:{quiz_id}"
+        self._collection("quiz_attempt_policies")._documents[policy_id] = {
+            "_id": policy_id,
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "quizId": str(quiz_id),
+            "cycleId": "active-cycle",
+            "completedAttempts": 0,
+            "completedAttemptIds": [],
+            "lockedUntil": None,
+            "activeAttemptId": str(attempt_id),
+        }
+
+        status_url = f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/status"
+        with (
+            patch("student_api.views.datetime", FrozenDateTime),
+            patch("student_api.views.refresh_course_progress", return_value={"percentage": 50}),
+            patch("student_api.views._is_hustler_user", return_value=False),
+        ):
+            expired = self._request("get", status_url)
+
+        self.assertEqual(expired.status_code, 200)
+        result = expired.json()["attempt"]
+        self.assertEqual(result["status"], "submitted")
+        self.assertEqual(result["submissionReason"], "time_expired")
+        self.assertEqual(result["scorePercentage"], 50)
+        self.assertFalse(result["passed"])
+        self.assertEqual(
+            result["answers"],
+            [
+                {
+                    "questionId": str(first_question_id),
+                    "selectedOptionIndices": [0],
+                    "correctOptionIndices": [0],
+                },
+                {
+                    "questionId": str(second_question_id),
+                    "selectedOptionIndices": [],
+                    "correctOptionIndices": [1],
+                },
+            ],
+        )
+        self.assertEqual(expired.json()["quizStatus"]["attemptsRemaining"], 1)
+
+        FrozenDateTime.current += timedelta(seconds=5)
+        with (
+            patch("student_api.views.datetime", FrozenDateTime),
+            patch("student_api.views.refresh_course_progress", return_value={"percentage": 50}),
+            patch("student_api.views._is_hustler_user", return_value=False),
+        ):
+            retake = self._request(
+                "post",
+                f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/start",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(retake.status_code, 201)
+        self.assertNotEqual(retake.json()["attempt"]["_id"], str(attempt_id))
+        self.assertEqual(retake.json()["attempt"]["durationSeconds"], 60)
+        self.assertEqual(len(attempt_state["attempts"]), 2)
+        self.assertEqual(attempt_state["attempts"][0]["status"], "submitted")
+        retake_started_at = datetime.fromisoformat(
+            retake.json()["attempt"]["startedAt"].replace("Z", "+00:00")
+        )
+        retake_deadline = datetime.fromisoformat(
+            retake.json()["attempt"]["deadlineAt"].replace("Z", "+00:00")
+        )
+        self.assertEqual(retake_deadline - retake_started_at, timedelta(seconds=60))
+
+        FrozenDateTime.current += timedelta(seconds=61)
+        with (
+            patch("student_api.views.datetime", FrozenDateTime),
+            patch("student_api.views.refresh_course_progress", return_value={"percentage": 50}),
+            patch("student_api.views._is_hustler_user", return_value=False),
+        ):
+            expired_retake = self._request(
+                "post",
+                f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{retake.json()['attempt']['_id']}/submit",
+                {
+                    "answers": [
+                        {"questionId": str(first_question_id), "selectedOptionIndices": [0]},
+                        {"questionId": str(second_question_id), "selectedOptionIndices": [1]},
+                    ],
+                },
+                format="json",
+            )
+
+        self.assertEqual(expired_retake.status_code, 200)
+        expired_answers = expired_retake.json()["attempt"]["answers"]
+        self.assertEqual([answer["selectedOptionIndices"] for answer in expired_answers], [[], []])
+        self.assertEqual(expired_retake.json()["attempt"]["scorePercentage"], 0)
+        self.assertEqual(expired_retake.json()["attempt"]["submissionReason"], "time_expired")
+        self.assertTrue(all(item["status"] == "submitted" for item in attempt_state["attempts"]))
+        submission_updates = attempts.find_one_and_update.call_count
+        duplicate_submission = self._request(
+            "post",
+            f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/{retake.json()['attempt']['_id']}/submit",
+            {"answers": []},
+            format="json",
+        )
+        self.assertEqual(duplicate_submission.status_code, 404)
+        self.assertEqual(attempts.find_one_and_update.call_count, submission_updates)
+
     def test_quiz_policy_counts_only_completed_attempts_and_resets_after_24_hours(self):
         from student_api.views import (
             QUIZ_ATTEMPT_LOCK_DURATION,
@@ -1452,6 +1682,7 @@ class StudentApiTests(SimpleTestCase):
     def test_quiz_answer_is_saved_to_its_question_without_duplicates(self):
         course_id, quiz_id, attempt_id, question_id = (ObjectId() for _ in range(4))
         enrollment = {"_id": ObjectId(), "studentId": str(self.user_id), "courseId": str(course_id)}
+        started_at = datetime.now(timezone.utc)
         course = {
             "_id": course_id,
             "quizzes": [{"_id": quiz_id, "passingPercentage": 70, "questions": [{
@@ -1467,6 +1698,10 @@ class StudentApiTests(SimpleTestCase):
             "courseId": str(course_id),
             "quizId": str(quiz_id),
             "status": "started",
+            "startedAt": started_at,
+            "timeLimitMinutes": 30,
+            "durationSeconds": 1800,
+            "deadlineAt": started_at + timedelta(seconds=1800),
             "policyCycleId": "active-cycle",
             "questions": course["quizzes"][0]["questions"],
             "answers": [],

@@ -27,8 +27,8 @@ import {
   alignTranscriptTextWithCues,
   findActiveTranscriptCueIndex,
   formatTranscriptTime,
-  formatWebVttSubtitles,
 } from './srt-transcript.js'
+import { disableVideoTextTracks } from './video-playback.js'
 import { createAttentionCheckSchedule, getAttentionCheckCopy } from './video-attention-checks.js'
 import StudentProfile from './StudentProfile.jsx'
 import './StudentDashboard.css'
@@ -4227,16 +4227,6 @@ function StudentCourseLearning({
     .split(/\n+/)
     .map((block) => block.trim())
     .filter((block) => block && block.toLocaleLowerCase().includes(transcriptSearch.trim().toLocaleLowerCase()))
-  const subtitleTrackUrl = useMemo(() => {
-    if (!subtitleCues.length) return ''
-    return URL.createObjectURL(new Blob(
-      [formatWebVttSubtitles(subtitleCues)],
-      { type: 'text/vtt;charset=utf-8' },
-    ))
-  }, [activeVideoKey, selectedVideoLanguage, subtitleCues])
-  useEffect(() => () => {
-    if (subtitleTrackUrl) URL.revokeObjectURL(subtitleTrackUrl)
-  }, [subtitleTrackUrl])
   const activeTranscriptCueIndex = transcriptPlayback.lessonKey === activeVideoKey
     && transcriptPlayback.language === selectedVideoLanguage
     ? transcriptPlayback.cueIndex
@@ -6056,6 +6046,7 @@ function StudentCourseLearning({
                     onClick={toggleVideoPlaybackFromSurface}
                     onLoadedMetadata={(event) => {
                       const video = event.currentTarget
+                      disableVideoTextTracks(video)
                       handleVideoMetadata(video, activeEntry)
                       updateTranscriptPlaybackTime(video)
                       setIsVideoMuted(video.muted)
@@ -6109,16 +6100,6 @@ function StudentCourseLearning({
                       }
                     }}
                   >
-                    {subtitleTrackUrl && selectedVideoLanguage !== 'fr' && (
-                      <track
-                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
-                        kind="subtitles"
-                        srcLang={selectedVideoLanguage}
-                        label={VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}
-                        src={subtitleTrackUrl}
-                        default
-                      />
-                    )}
                     Your browser does not support video playback.
                   </video>
                   : courseContentStatus === 'loading'

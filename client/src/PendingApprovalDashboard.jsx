@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import { disableVideoTextTracks } from './video-playback.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import './PendingApprovalDashboard.css'
 
@@ -42,7 +43,6 @@ function Icon({ name, size = 18 }) {
     </svg>
   )
 }
-
 function ApprovalIllustration() {
   return (
     <svg className="pending-approval-hero__art" viewBox="0 0 330 190" fill="none" aria-hidden="true">
@@ -59,7 +59,6 @@ function ApprovalIllustration() {
     </svg>
   )
 }
-
 function formatDuration(seconds) {
   const value = Number(seconds)
   if (!Number.isFinite(value) || value <= 0) return ''
@@ -302,7 +301,7 @@ export default function PendingApprovalDashboard({
               <div><span className="pending-approval__preview-label"><Icon name="play" size={13} /> Preview</span><h2 id="pending-video-title">{currentVideo.title}</h2><p>{activeCourse.title}</p></div>
               <button type="button" onClick={() => setActiveVideo(null)} aria-label="Close preview">×</button>
             </header>
-            <video key={currentVideo.id || currentVideo.videoUrl} controls playsInline controlsList="nodownload" src={currentVideo.videoUrl}>
+            <video key={currentVideo.id || currentVideo.videoUrl} controls playsInline controlsList="nodownload" src={currentVideo.videoUrl} onLoadedMetadata={(event) => disableVideoTextTracks(event.currentTarget)}>
               Your browser does not support video playback.
             </video>
             {activeCourse.previewVideos.length > 1 && (

@@ -22,6 +22,7 @@ from core.cloudinary_storage import (
     delete_media,
 )
 from core.mongodb import collection
+from core.quiz_duration import normalize_course_quiz_durations
 from core.student_notifications import create_student_notification
 
 
@@ -92,6 +93,18 @@ class AdminCourseWriteSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         issues = []
+        attention_issues = []
+
+        def integer_value(value):
+            if isinstance(value, bool):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(number) or not number.is_integer():
+                return None
+            return int(number)
 
         def validate_assignment(assignment, label):
             total_value = assignment.get("points")
@@ -124,6 +137,109 @@ class AdminCourseWriteSerializer(serializers.Serializer):
                     f"{label}: passing marks must be greater than zero and no higher than total marks."
                 )
 
+        def validate_attention_check(lesson, label):
+            versions = lesson.get("languageVersions")
+            versions = versions if isinstance(versions, dict) else {}
+            english = versions.get("en")
+            french = versions.get("fr")
+            english = english if isinstance(english, dict) else {}
+            french = french if isinstance(french, dict) else {}
+            enabled_languages = []
+            if (
+                (english.get("videoUrl") or lesson.get("videoUrl"))
+                and (english.get("videoPublicId") or lesson.get("videoPublicId"))
+            ):
+                enabled_languages.append("en")
+            if french.get("videoUrl") and french.get("videoPublicId"):
+                enabled_languages.append("fr")
+            if not enabled_languages:
+                return
+
+            if "attentionCheck" not in lesson:
+                return
+            attention = lesson.get("attentionCheck")
+            if not isinstance(attention, dict):
+                attention_issues.append(f"{label}: attention-check settings must be an object.")
+                return
+
+            questions = attention.get("questions", [])
+            if not isinstance(questions, list):
+                attention_issues.append(f"{label}: attention-check questions must be a list.")
+                return
+
+            questions_during_video = integer_value(attention.get("questionsDuringVideo"))
+            min_interval = integer_value(attention.get("minIntervalSeconds"))
+            max_interval = integer_value(attention.get("maxIntervalSeconds"))
+            if questions_during_video is None or not 1 <= questions_during_video <= 100:
+                attention_issues.append(f"{label}: configure 1 to 100 attention questions.")
+            if (
+                min_interval is None
+                or max_interval is None
+                or not 10 <= min_interval <= 7200
+                or not min_interval <= max_interval <= 7200
+            ):
+                attention_issues.append(f"{label}: configure valid attention-check intervals.")
+
+            if attention.get("enabled") is True:
+                selected_count = sum(
+                    1 for question in questions
+                    if isinstance(question, dict) and question.get("selectedForPlayback") is True
+                )
+                if questions_during_video is not None and selected_count != questions_during_video:
+                    attention_issues.append(
+                        f"{label}: select exactly {questions_during_video} attention questions for playback."
+                    )
+
+            for question_index, question in enumerate(questions, start=1):
+                question_label = f"{label} question {question_index}"
+                if not isinstance(question, dict):
+                    attention_issues.append(f"{question_label}: question must be an object.")
+                    continue
+                if not isinstance(question.get("selectedForPlayback"), bool):
+                    attention_issues.append(f"{question_label}: playback selection must be specified.")
+                translations = question.get("translations")
+                translations = translations if isinstance(translations, dict) else {}
+                question_type = question.get("type", "multiple-choice")
+                if question_type not in {"multiple-choice", "multiple-select", "true-false"}:
+                    attention_issues.append(f"{question_label}: question type is invalid.")
+                    continue
+
+                for language in enabled_languages:
+                    localized = translations.get(language)
+                    localized = localized if isinstance(localized, dict) else {}
+                    if language == "en":
+                        localized = {**question, **localized}
+                    prompt = localized.get("prompt")
+                    options = localized.get("options")
+                    correct_indices = localized.get("correctOptionIndices")
+                    valid = (
+                        isinstance(prompt, str)
+                        and bool(prompt.strip())
+                        and isinstance(options, list)
+                        and 2 <= len(options) <= 10
+                        and all(isinstance(option, str) and option.strip() for option in options)
+                        and isinstance(correct_indices, list)
+                        and len(correct_indices) >= (2 if question_type == "multiple-select" else 1)
+                        and (
+                            question_type == "multiple-select"
+                            or len(correct_indices) == 1
+                        )
+                        and all(
+                            isinstance(index, int)
+                            and not isinstance(index, bool)
+                            and 0 <= index < len(options)
+                            for index in correct_indices
+                        )
+                        and len(set(correct_indices)) == len(correct_indices)
+                    )
+                    if question_type == "true-false":
+                        expected_options = ["Vrai", "Faux"] if language == "fr" else ["True", "False"]
+                        valid = valid and options == expected_options
+                    if not valid:
+                        attention_issues.append(
+                            f"{question_label}: complete a valid {language.upper()} question version."
+                        )
+
         for index, assignment in enumerate(attrs.get("assignments", []), start=1):
             validate_assignment(assignment, f"Course-level assignment {index}")
         for module_index, module in enumerate(attrs.get("modules", []), start=1):
@@ -143,18 +259,37 @@ class AdminCourseWriteSerializer(serializers.Serializer):
             if not isinstance(content_items, list):
                 issues.append(f"Module {module_index} content items must be a list.")
                 content_items = []
+            video_lessons = []
             for item_index, item in enumerate(content_items, start=1):
                 if not isinstance(item, dict):
                     issues.append(f"Module {module_index} content item {item_index} must be an object.")
                     continue
+                if str(item.get("type", "")).lower() == "video-lesson":
+                    video_lessons.append((item, f"Module {module_index} lesson {item_index}"))
                 if str(item.get("type", "")).lower() == "assignment":
                     validate_assignment(
                         item,
                         f"Module {module_index} item {item_index}",
                     )
+            if not video_lessons:
+                legacy_lessons = module.get("lessons") or module.get("videoLessons") or []
+                if isinstance(legacy_lessons, list):
+                    video_lessons = [
+                        (lesson, f"Module {module_index} lesson {lesson_index}")
+                        for lesson_index, lesson in enumerate(legacy_lessons, start=1)
+                        if isinstance(lesson, dict)
+                    ]
+            for lesson, label in video_lessons:
+                validate_attention_check(lesson, label)
 
-        if issues:
-            raise serializers.ValidationError({"assignmentMarks": issues})
+        if issues or attention_issues:
+            errors = {}
+            if issues:
+                errors["assignmentMarks"] = issues
+            if attention_issues:
+                errors["attentionQuestions"] = attention_issues
+            raise serializers.ValidationError(errors)
+        normalize_course_quiz_durations(attrs)
         return attrs
 
 

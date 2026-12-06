@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from bson import ObjectId
+from django.core.management import call_command
 from cloudinary.exceptions import Error as CloudinaryError, GeneralError
 from django.test import SimpleTestCase
 from django.test import override_settings
@@ -22,6 +23,93 @@ from core.cloudinary_storage import (
 )
 from core.assignment_attempts import assignment_policy_status, get_assignment_policy
 from core.course_progress import calculate_course_progress
+from core.quiz_duration import (
+    DEFAULT_QUIZ_DURATION_MINUTES,
+    normalize_course_quiz_durations,
+    normalize_quiz_duration_minutes,
+)
+
+
+class QuizDurationNormalizationTests(SimpleTestCase):
+    def test_invalid_quiz_durations_use_default_and_custom_durations_are_preserved(self):
+        course = {
+            "quizzes": [
+                {"_id": "missing"},
+                {"_id": "custom", "timeLimitMinutes": 45},
+                {"_id": "invalid", "timeLimitMinutes": 0},
+            ],
+            "modules": [{
+                "quiz": {"_id": "module-quiz", "timeLimitMinutes": "15"},
+                "contentItems": [
+                    {"type": "quiz", "quiz": {"_id": "nested-quiz", "timeLimitMinutes": None}},
+                    {"type": "quiz", "_id": "legacy-item"},
+                    {"type": "video-lesson", "attentionCheck": {"timeLimitMinutes": 0}},
+                ],
+            }],
+        }
+
+        self.assertTrue(normalize_course_quiz_durations(course))
+
+        self.assertEqual(course["quizzes"][0]["timeLimitMinutes"], DEFAULT_QUIZ_DURATION_MINUTES)
+        self.assertEqual(course["quizzes"][1]["timeLimitMinutes"], 45)
+        self.assertEqual(course["quizzes"][2]["timeLimitMinutes"], DEFAULT_QUIZ_DURATION_MINUTES)
+        self.assertEqual(course["modules"][0]["quiz"]["timeLimitMinutes"], 15)
+        self.assertEqual(
+            course["modules"][0]["contentItems"][0]["quiz"]["timeLimitMinutes"],
+            DEFAULT_QUIZ_DURATION_MINUTES,
+        )
+        self.assertEqual(
+            course["modules"][0]["contentItems"][1]["timeLimitMinutes"],
+            DEFAULT_QUIZ_DURATION_MINUTES,
+        )
+        self.assertEqual(
+            course["modules"][0]["contentItems"][2]["attentionCheck"]["timeLimitMinutes"],
+            0,
+        )
+        self.assertFalse(normalize_course_quiz_durations(course))
+
+    def test_duration_normalizer_rejects_non_integer_and_out_of_range_values(self):
+        for value in (None, 0, -1, 1.5, 601, True, "not-a-number"):
+            self.assertEqual(
+                normalize_quiz_duration_minutes(value),
+                DEFAULT_QUIZ_DURATION_MINUTES,
+            )
+        self.assertEqual(normalize_quiz_duration_minutes("45"), 45)
+
+    @patch("core.management.commands.normalize_quiz_durations.collection")
+    def test_quiz_duration_migration_persists_defaults_without_overwriting_custom_values(
+        self,
+        collection,
+    ):
+        courses = collection.return_value
+        course = {
+            "_id": ObjectId(),
+            "quizzes": [
+                {"_id": "missing"},
+                {"_id": "custom", "timeLimitMinutes": 60},
+            ],
+            "modules": [{
+                "quiz": {"_id": "invalid", "timeLimitMinutes": 0},
+                "contentItems": [{
+                    "type": "quiz",
+                    "quiz": {"_id": "nested"},
+                }],
+            }],
+        }
+        courses.find.return_value = [course]
+        courses.update_one.return_value.matched_count = 1
+
+        call_command("normalize_quiz_durations")
+
+        courses.update_one.assert_called_once()
+        persisted = courses.update_one.call_args.args[1]["$set"]
+        self.assertEqual(persisted["quizzes"][0]["timeLimitMinutes"], 30)
+        self.assertEqual(persisted["quizzes"][1]["timeLimitMinutes"], 60)
+        self.assertEqual(persisted["modules"][0]["quiz"]["timeLimitMinutes"], 30)
+        self.assertEqual(
+            persisted["modules"][0]["contentItems"][0]["quiz"]["timeLimitMinutes"],
+            30,
+        )
 
 
 class CloudinaryStorageTests(SimpleTestCase):

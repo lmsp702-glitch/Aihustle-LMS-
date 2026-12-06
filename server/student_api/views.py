@@ -42,6 +42,10 @@ from core.course_access import (
     public_preview_course,
     remove_legacy_course_audio_fields,
 )
+from core.quiz_duration import (
+    normalize_course_quiz_durations,
+    normalize_quiz_duration_minutes,
+)
 from core.cloudinary_storage import (
     CloudinaryConfigurationError,
     CloudinaryStorageError,
@@ -171,6 +175,7 @@ def _public_course(course):
     result = _remove_quiz_answers(_document(course))
     if result is None:
         return None
+    normalize_course_quiz_durations(result)
     remove_legacy_course_audio_fields(result)
     course_quizzes = result.get("quizzes")
     if isinstance(course_quizzes, list):
@@ -373,7 +378,14 @@ def _quiz_policy_key(user, course_id, quiz_id):
     return f"{user.id}:{course_id}:{quiz_id}"
 
 
-def _record_completed_quiz_attempt(user, course_id, quiz_id, attempt, now):
+def _record_completed_quiz_attempt(
+    user,
+    course_id,
+    quiz_id,
+    attempt,
+    now,
+    max_attempts=QUIZ_MAX_COMPLETED_ATTEMPTS,
+):
     policy_id = _quiz_policy_key(user, course_id, quiz_id)
     attempt_id = str(attempt["_id"])
     policies = collection("quiz_attempt_policies")
@@ -386,7 +398,7 @@ def _record_completed_quiz_attempt(user, course_id, quiz_id, attempt, now):
         if attempt_id in completed_ids:
             return policy
         completed_count = int(policy.get("completedAttempts", 0) or 0)
-        if completed_count >= QUIZ_MAX_COMPLETED_ATTEMPTS:
+        if completed_count >= max_attempts:
             raise RuntimeError("The quiz attempt limit was reached before this attempt completed.")
 
         updated_fields = {
@@ -394,7 +406,7 @@ def _record_completed_quiz_attempt(user, course_id, quiz_id, attempt, now):
         }
         if policy.get("activeAttemptId") in (None, attempt_id):
             updated_fields["activeAttemptId"] = None
-        if completed_count + 1 == QUIZ_MAX_COMPLETED_ATTEMPTS:
+        if completed_count + 1 == max_attempts:
             updated_fields["lockedUntil"] = now + QUIZ_ATTEMPT_LOCK_DURATION
         updated = policies.find_one_and_update(
             {
@@ -415,7 +427,14 @@ def _record_completed_quiz_attempt(user, course_id, quiz_id, attempt, now):
     raise RuntimeError("The quiz attempt count could not be updated.")
 
 
-def _quiz_attempt_policy(user, course_id, quiz_id, attempts=None, now=None):
+def _quiz_attempt_policy(
+    user,
+    course_id,
+    quiz_id,
+    attempts=None,
+    now=None,
+    max_attempts=QUIZ_MAX_COMPLETED_ATTEMPTS,
+):
     now = now or datetime.now(timezone.utc)
     attempts = _quiz_attempts_for(user, course_id, quiz_id) if attempts is None else attempts
     policy_id = _quiz_policy_key(user, course_id, quiz_id)
@@ -426,7 +445,7 @@ def _quiz_attempt_policy(user, course_id, quiz_id, attempts=None, now=None):
             (item for item in attempts if item.get("status") == "submitted"),
             key=lambda item: _coerce_datetime(item.get("submittedAt") or item.get("createdAt")),
         )
-        completed = completed[:QUIZ_MAX_COMPLETED_ATTEMPTS]
+        completed = completed[:max_attempts]
         completed_ids = [str(item["_id"]) for item in completed if item.get("_id") is not None]
         locked_until = None
         legacy_locks = [
@@ -436,8 +455,8 @@ def _quiz_attempt_policy(user, course_id, quiz_id, attempts=None, now=None):
         ]
         if legacy_locks:
             locked_until = max(legacy_locks)
-            completed_ids = [str(item["_id"]) for item in completed[-QUIZ_MAX_COMPLETED_ATTEMPTS:] if item.get("_id") is not None]
-        elif len(completed) == QUIZ_MAX_COMPLETED_ATTEMPTS:
+            completed_ids = [str(item["_id"]) for item in completed[-max_attempts:] if item.get("_id") is not None]
+        elif len(completed) == max_attempts:
             third_submission = _coerce_datetime(
                 completed[-1].get("submittedAt") or completed[-1].get("createdAt")
             )
@@ -456,7 +475,7 @@ def _quiz_attempt_policy(user, course_id, quiz_id, attempts=None, now=None):
             "quizId": str(quiz_id),
             "cycleId": cycle_id,
             "completedAttempts": (
-                QUIZ_MAX_COMPLETED_ATTEMPTS
+                max_attempts
                 if locked_until and _coerce_datetime(locked_until) > now
                 else len(completed_ids)
             ),
@@ -511,6 +530,7 @@ def _quiz_attempt_policy(user, course_id, quiz_id, attempts=None, now=None):
                 quiz_id,
                 attempt,
                 _coerce_datetime(attempt.get("submittedAt") or now),
+                max_attempts=max_attempts,
             )
             completed_ids = {str(value) for value in policy.get("completedAttemptIds", [])}
 
@@ -2424,35 +2444,89 @@ class StudentAssignmentDownloadView(StudentAPIView):
 
 
 def _find_quiz(course, quiz_id):
-    return next(
+    quiz = next(
         (
             quiz for quiz in _course_quizzes(course)
             if str(quiz.get("_id") or quiz.get("id")) == str(quiz_id)
         ),
         None,
     )
+    if quiz is not None:
+        quiz["timeLimitMinutes"] = normalize_quiz_duration_minutes(
+            quiz.get("timeLimitMinutes")
+        )
+    return quiz
+
+
+def _quiz_max_attempts(quiz):
+    value = quiz.get("maxAttempts")
+    if isinstance(value, bool):
+        return QUIZ_MAX_COMPLETED_ATTEMPTS
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError):
+        return QUIZ_MAX_COMPLETED_ATTEMPTS
+    if not math.isfinite(numeric_value) or not numeric_value.is_integer():
+        return QUIZ_MAX_COMPLETED_ATTEMPTS
+    if not 1 <= numeric_value <= 20:
+        return QUIZ_MAX_COMPLETED_ATTEMPTS
+    return int(numeric_value)
+
+
+def _quiz_duration_seconds(quiz):
+    return normalize_quiz_duration_minutes(
+        quiz.get("timeLimitMinutes")
+    ) * 60
+
+
+def _attempt_duration_seconds(attempt, quiz):
+    duration_seconds = attempt.get("durationSeconds")
+    if (
+        isinstance(duration_seconds, int)
+        and not isinstance(duration_seconds, bool)
+        and 60 <= duration_seconds <= 600 * 60
+    ):
+        return duration_seconds
+    attempt_minutes = attempt.get("timeLimitMinutes")
+    return normalize_quiz_duration_minutes(
+        attempt_minutes if attempt_minutes is not None else quiz.get("timeLimitMinutes")
+    ) * 60
+
+
+def _quiz_attempt_deadline(attempt, quiz):
+    saved_deadline = attempt.get("deadlineAt")
+    if saved_deadline is not None:
+        parsed_deadline = _coerce_datetime(saved_deadline)
+        if parsed_deadline != datetime.min.replace(tzinfo=timezone.utc):
+            return parsed_deadline
+    started_at = _coerce_datetime(attempt.get("startedAt") or attempt.get("createdAt"))
+    if started_at == datetime.min.replace(tzinfo=timezone.utc):
+        return started_at
+    return started_at + timedelta(seconds=_attempt_duration_seconds(attempt, quiz))
 
 
 def _quiz_status(user, course_id, quiz_id, quiz):
     attempts = _quiz_attempts_for(user, course_id, quiz_id)
     now = datetime.now(timezone.utc)
-    policy = _quiz_attempt_policy(user, course_id, quiz_id, attempts, now)
-    completed_ids = {str(value) for value in policy.get("completedAttemptIds", [])}
-    passed = any(
-        item.get("passed") is True
-        and item.get("_id") is not None
-        and str(item["_id"]) in completed_ids
-        for item in attempts
+    max_attempts = _quiz_max_attempts(quiz)
+    policy = _quiz_attempt_policy(
+        user,
+        course_id,
+        quiz_id,
+        attempts,
+        now,
+        max_attempts=max_attempts,
     )
+    passed = any(item.get("status") == "submitted" and item.get("passed") is True for item in attempts)
     locked_until = policy.get("lockedUntil")
     completed_count = min(
-        QUIZ_MAX_COMPLETED_ATTEMPTS,
+        max_attempts,
         max(0, int(policy.get("completedAttempts", 0) or 0)),
     )
     return {
-        "maxAttempts": QUIZ_MAX_COMPLETED_ATTEMPTS,
+        "maxAttempts": max_attempts,
         "attemptsUsed": completed_count,
-        "attemptsRemaining": max(0, QUIZ_MAX_COMPLETED_ATTEMPTS - completed_count),
+        "attemptsRemaining": max(0, max_attempts - completed_count),
         "passed": passed,
         "lockedUntil": locked_until,
         "serverTime": now,
@@ -2460,9 +2534,12 @@ def _quiz_status(user, course_id, quiz_id, quiz):
 
 
 def _quiz_pass_percentage(quiz):
+    value = quiz.get("passingPercentage")
+    if value is None or value == "":
+        return 70.0
     try:
-        passing_percentage = float(quiz["passingPercentage"])
-    except (KeyError, TypeError, ValueError):
+        passing_percentage = float(value)
+    except (TypeError, ValueError):
         return None
     if not 1 <= passing_percentage <= 100:
         return None
@@ -2522,8 +2599,13 @@ class StudentQuizAttemptView(StudentAPIView):
         quiz_status, attempts = _quiz_status(request.user, course_id, quiz_id, quiz)
         active = next((item for item in attempts if item.get("status") == "started"), None)
         if active is not None:
+            if datetime.now(timezone.utc) >= _quiz_attempt_deadline(active, quiz):
+                return self.post(request, course_id, quiz_id, str(active["_id"]))
             quiz_status["activeAttemptId"] = str(active["_id"])
-        return Response({"quizStatus": quiz_status})
+        return Response({
+            "quizStatus": quiz_status,
+            "activeAttempt": _public_quiz_attempt(active) if active else None,
+        })
 
     def patch(self, request, course_id, quiz_id, attempt_id):
         enrollment, _course, quiz = self._context(request, course_id, quiz_id)
@@ -2546,10 +2628,22 @@ class StudentQuizAttemptView(StudentAPIView):
         attempt = attempts.find_one(attempt_query)
         if attempt is None:
             return Response({"message": "Quiz attempt not found."}, status=status.HTTP_404_NOT_FOUND)
+        now = datetime.now(timezone.utc)
+        if now >= _quiz_attempt_deadline(attempt, quiz):
+            return self.post(request, course_id, quiz_id, str(object_id))
+        if attempt.get("deadlineAt") is not None:
+            attempt_query = _combine(attempt_query, {"deadlineAt": {"$gt": now}})
         quiz_status, user_attempts = _quiz_status(request.user, course_id, quiz_id, quiz)
-        policy = _quiz_attempt_policy(request.user, course_id, quiz_id, user_attempts)
+        policy = _quiz_attempt_policy(
+            request.user,
+            course_id,
+            quiz_id,
+            user_attempts,
+            max_attempts=_quiz_max_attempts(quiz),
+        )
         if (
             quiz_status["attemptsRemaining"] <= 0
+            or quiz_status["passed"]
             or str(policy.get("activeAttemptId")) != str(object_id)
         ):
             return Response(
@@ -2586,7 +2680,6 @@ class StudentQuizAttemptView(StudentAPIView):
             isinstance(item, dict) and str(item.get("questionId")) == question_id
             for item in attempt.get("answers", [])
         )
-        now = datetime.now(timezone.utc)
         if existing_answer:
             updated = attempts.find_one_and_update(
                 _combine(attempt_query, {"answers.questionId": question_id}),
@@ -2624,6 +2717,11 @@ class StudentQuizAttemptView(StudentAPIView):
             return Response({"message": "Enrollment or quiz not found."}, status=status.HTTP_404_NOT_FOUND)
         quiz_status, attempts = _quiz_status(request.user, course_id, quiz_id, quiz)
         if attempt_id is None:
+            if quiz_status["passed"]:
+                return Response(
+                    {"message": "This quiz has already been passed.", "quizStatus": quiz_status},
+                    status=status.HTTP_423_LOCKED,
+                )
             if quiz_status["attemptsRemaining"] <= 0:
                 return Response(
                     {"message": "No quiz attempts remain.", "quizStatus": quiz_status},
@@ -2657,12 +2755,19 @@ class StudentQuizAttemptView(StudentAPIView):
                 return Response({"message": "Quiz has no questions."}, status=status.HTTP_404_NOT_FOUND)
             _ensure_question_ids(snapshot)
             now = datetime.now(timezone.utc)
-            policy = _quiz_attempt_policy(request.user, course_id, quiz_id, attempts, now)
+            policy = _quiz_attempt_policy(
+                request.user,
+                course_id,
+                quiz_id,
+                attempts,
+                now,
+                max_attempts=_quiz_max_attempts(quiz),
+            )
             attempt_id = ObjectId()
             policy_update = collection("quiz_attempt_policies").find_one_and_update(
                 {
                     "_id": policy["_id"],
-                    "completedAttempts": {"$lt": QUIZ_MAX_COMPLETED_ATTEMPTS},
+                    "completedAttempts": {"$lt": _quiz_max_attempts(quiz)},
                     "lockedUntil": None,
                     "activeAttemptId": None,
                 },
@@ -2700,6 +2805,8 @@ class StudentQuizAttemptView(StudentAPIView):
                 "startedAt": now,
                 "createdAt": now,
                 "timeLimitMinutes": int(quiz.get("timeLimitMinutes", 0) or 0),
+                "durationSeconds": _quiz_duration_seconds(quiz),
+                "deadlineAt": now + timedelta(seconds=_quiz_duration_seconds(quiz)),
                 "passingPercentage": passing_percentage,
                 "policyCycleId": policy["cycleId"],
                 "questions": snapshot,
@@ -2736,7 +2843,15 @@ class StudentQuizAttemptView(StudentAPIView):
         )
         if attempt is None or attempt.get("status") != "started":
             return Response({"message": "Quiz attempt not found."}, status=status.HTTP_404_NOT_FOUND)
-        policy = _quiz_attempt_policy(request.user, course_id, quiz_id, attempts)
+        now = datetime.now(timezone.utc)
+        time_expired = now >= _quiz_attempt_deadline(attempt, quiz)
+        policy = _quiz_attempt_policy(
+            request.user,
+            course_id,
+            quiz_id,
+            attempts,
+            max_attempts=_quiz_max_attempts(quiz),
+        )
         if (
             quiz_status["attemptsRemaining"] <= 0
             or str(policy.get("activeAttemptId")) != str(object_id)
@@ -2746,8 +2861,10 @@ class StudentQuizAttemptView(StudentAPIView):
                 status=status.HTTP_423_LOCKED,
             )
         submitted_answers = request.data.get("answers")
-        if not isinstance(submitted_answers, list):
+        if not time_expired and not isinstance(submitted_answers, list):
             return Response({"message": "Quiz answers are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if time_expired:
+            submitted_answers = []
         questions = [item for item in attempt.get("questions", []) if isinstance(item, dict)]
         questions_by_id = {}
         for question in questions:
@@ -2760,7 +2877,7 @@ class StudentQuizAttemptView(StudentAPIView):
             questions_by_id[str(question_object_id)] = question
 
         answers_by_id = {}
-        for answer in submitted_answers:
+        for answer in ([] if time_expired else submitted_answers):
             if not isinstance(answer, dict):
                 return Response({"message": "The quiz answers are invalid."}, status=status.HTTP_400_BAD_REQUEST)
             question_object_id = _object_id(answer.get("questionId"))
@@ -2808,7 +2925,9 @@ class StudentQuizAttemptView(StudentAPIView):
                     )
                 persisted_answers[str(persisted_id)] = persisted
 
-        questions_needing_answers = [
+        if time_expired:
+            answers_by_id = dict(persisted_answers)
+        questions_needing_answers = [] if time_expired else [
             str(index + 1)
             for index, question in enumerate(questions)
             if not persisted_answers.get(
@@ -2826,7 +2945,7 @@ class StudentQuizAttemptView(StudentAPIView):
                 },
                 status=status.HTTP_409_CONFLICT,
             )
-        if set(answers_by_id) != set(questions_by_id):
+        if not time_expired and set(answers_by_id) != set(questions_by_id):
             return Response(
                 {"message": "The final submission must include each quiz question exactly once."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -2837,14 +2956,14 @@ class StudentQuizAttemptView(StudentAPIView):
         saved_answers = []
         for question_index, question in enumerate(questions):
             question_id = str(_object_id(question.get("_id") or question.get("id")))
-            selected = answers_by_id[question_id]
+            selected = answers_by_id.get(question_id, []) if time_expired else answers_by_id[question_id]
             persisted = persisted_answers.get(question_id, [])
-            if not selected:
+            if not selected and not time_expired:
                 return Response(
                     {"message": f"Answer Question {question_index + 1} before submitting the quiz."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            if selected != persisted:
+            if not time_expired and selected != persisted:
                 return Response(
                     {"message": f"Save the answer for Question {question_index + 1} before submitting."},
                     status=status.HTTP_409_CONFLICT,
@@ -2897,7 +3016,6 @@ class StudentQuizAttemptView(StudentAPIView):
                 {"message": "The Admin has not configured a valid passing percentage for this quiz."},
                 status=status.HTTP_409_CONFLICT,
             )
-        now = datetime.now(timezone.utc)
         updated = collection("quiz_attempts").find_one_and_update(
             _combine(_user_query(request.user), {"_id": object_id, "status": "started"}),
             {"$set": {
@@ -2910,6 +3028,7 @@ class StudentQuizAttemptView(StudentAPIView):
                 "incorrectAnswers": len(attempt.get("questions", [])) - correct_answer_count,
                 "passed": score >= pass_percentage,
                 "submittedAt": now,
+                "submissionReason": "time_expired" if time_expired else "student",
                 "updatedAt": now,
             }},
             return_document=ReturnDocument.AFTER,
@@ -2923,6 +3042,7 @@ class StudentQuizAttemptView(StudentAPIView):
                 quiz_id,
                 updated,
                 now,
+                max_attempts=_quiz_max_attempts(quiz),
             )
         except (PyMongoError, RuntimeError):
             logger.exception("Could not update the quiz attempt policy after submission.")

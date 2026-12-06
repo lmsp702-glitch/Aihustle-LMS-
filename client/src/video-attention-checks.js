@@ -63,6 +63,63 @@ export function getAttentionQuestionVersion(question, language) {
   }
 }
 
+function hasAttentionQuestionVersionContent(version) {
+  return Boolean(
+    version.prompt.trim()
+    || version.options.some((option) => option.trim())
+    || version.correctOptionIndices.length
+    || version.explanation.trim(),
+  )
+}
+
+function isValidAttentionQuestionVersion(question, version, language) {
+  if (!hasAttentionQuestionVersionContent(version)) return false
+  const expectedBooleanOptions = language === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
+  return Boolean(
+    version.prompt.trim()
+    && version.options.length >= 2
+    && version.options.length <= 10
+    && version.options.every((option) => option.trim())
+    && version.correctOptionIndices.length >= (question.type === 'multiple-select' ? 2 : 1)
+    && (question.type === 'multiple-select' || version.correctOptionIndices.length === 1)
+    && new Set(version.correctOptionIndices).size === version.correctOptionIndices.length
+    && version.correctOptionIndices.every((index) => version.options[index]?.trim())
+    && (question.type !== 'true-false'
+      || (version.options.length === 2 && version.options.every((option, index) => option === expectedBooleanOptions[index])))
+  )
+}
+
+export function isValidAttentionQuestionForLanguages(question, languages) {
+  return typeof question.selectedForPlayback === 'boolean'
+    && languages.length > 0
+    && languages.every((language) => isValidAttentionQuestionVersion(
+      question,
+      getAttentionQuestionVersion(question, language),
+      language,
+    ))
+}
+
+export function createAttentionQuestionTranslations(question, generatedLanguage, enabledLanguages) {
+  const localized = {
+    prompt: question.prompt,
+    options: question.options,
+    correctOptionIndices: question.correctOptionIndices,
+    explanation: question.explanation || '',
+  }
+  const languages = [...new Set([...enabledLanguages, generatedLanguage])]
+  return Object.fromEntries(languages.map((language) => {
+    if (language === generatedLanguage) return [language, localized]
+    return [language, {
+      prompt: '',
+      options: question.type === 'true-false'
+        ? language === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
+        : ['', ''],
+      correctOptionIndices: [],
+      explanation: '',
+    }]
+  }))
+}
+
 export function updateAttentionQuestionVersion(question, language, field, value) {
   const version = getAttentionQuestionVersion(question, language)
   const updatedVersion = { ...version, [field]: value }

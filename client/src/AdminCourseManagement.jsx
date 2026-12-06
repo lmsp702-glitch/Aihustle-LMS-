@@ -8,11 +8,19 @@ import {
 } from './auth-session.js'
 import { API_BASE_URL } from './api-base-url.js'
 import { parseManualTranscript } from './srt-transcript.js'
+import { normalizeQuizDurationMinutes } from './quiz-duration.js'
+import { disableVideoTextTracks } from './video-playback.js'
 import {
+  getCourseVideoLanguages,
   getCourseVideoLanguageVersion,
   updateCourseVideoLanguageVersion,
 } from './course-video-language.js'
-import { getAttentionQuestionVersion, updateAttentionQuestionVersion } from './video-attention-checks.js'
+import {
+  createAttentionQuestionTranslations,
+  getAttentionQuestionVersion,
+  isValidAttentionQuestionForLanguages,
+  updateAttentionQuestionVersion,
+} from './video-attention-checks.js'
 import AdminCertificateManagement from './AdminCertificateManagement.jsx'
 import './AdminCourseManagement.css'
 
@@ -240,7 +248,6 @@ function attentionCheckDraft(attentionCheck) {
       translations: {
         ...(question.translations || {}),
         en: getAttentionQuestionVersion(question, 'en'),
-        fr: getAttentionQuestionVersion(question, 'fr'),
       },
       selectedForPlayback: question.selectedForPlayback === true || legacySelection,
     })),
@@ -312,14 +319,12 @@ function emptyAttentionQuestion() {
     ...english,
     type: 'multiple-choice',
     selectedForPlayback: false,
-    translations: {
-      en: english,
-      fr: { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' },
-    },
+    translations: { en: english },
   }
 }
 
-function serializeAttentionCheck(attentionCheck) {
+function serializeAttentionCheck(attentionCheck, lesson) {
+  const languages = getCourseVideoLanguages(lesson)
   return {
     enabled: attentionCheck.enabled,
     questionsDuringVideo: Number(attentionCheck.questionsDuringVideo),
@@ -333,7 +338,7 @@ function serializeAttentionCheck(attentionCheck) {
       correctOptionIndices: question.correctOptionIndices || [],
       explanation: question.explanation || '',
       selectedForPlayback: question.selectedForPlayback === true,
-      translations: Object.fromEntries(['en', 'fr'].map((language) => {
+      translations: Object.fromEntries(languages.map((language) => {
         const translation = getAttentionQuestionVersion(question, language)
         return [language, {
           prompt: translation.prompt,
@@ -344,32 +349,6 @@ function serializeAttentionCheck(attentionCheck) {
       })),
     })),
   }
-}
-
-function hasAttentionQuestionVersionContent(version) {
-  return Boolean(
-    version.prompt.trim()
-    || version.options.some((option) => option.trim())
-    || version.correctOptionIndices.length
-    || version.explanation.trim(),
-  )
-}
-
-function isValidAttentionQuestionVersion(question, version, language) {
-  if (!hasAttentionQuestionVersionContent(version)) return true
-  const expectedBooleanOptions = language === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
-  return Boolean(
-    version.prompt.trim()
-    && version.options.length >= 2
-    && version.options.length <= 10
-    && version.options.every((option) => option.trim())
-    && version.correctOptionIndices.length >= (question.type === 'multiple-select' ? 2 : 1)
-    && (question.type === 'multiple-select' || version.correctOptionIndices.length === 1)
-    && new Set(version.correctOptionIndices).size === version.correctOptionIndices.length
-    && version.correctOptionIndices.every((index) => version.options[index]?.trim())
-    && (question.type !== 'true-false'
-      || (version.options.length === 2 && version.options.every((option, index) => option === expectedBooleanOptions[index])))
-  )
 }
 
 function buildAttentionLessonContent(lesson, module) {
@@ -400,6 +379,7 @@ function courseFromServer(course) {
     })),
     quizzes: (course.quizzes || []).map((quiz) => ({
       ...quiz,
+      timeLimitMinutes: normalizeQuizDurationMinutes(quiz.timeLimitMinutes),
       requiredForCertificate: quiz.requiredForCertificate !== false,
     })),
     modules: normalizeArray(course.modules).map((module) => {
@@ -420,6 +400,7 @@ function courseFromServer(course) {
         })),
         quiz: module.quiz ? {
           ...module.quiz,
+          timeLimitMinutes: normalizeQuizDurationMinutes(module.quiz.timeLimitMinutes),
           questions: (module.quiz.questions || []).map((question) => ({
             ...question,
             _localId: question._id || localKey(),
@@ -445,6 +426,7 @@ function courseFromServer(course) {
           resources: (item.resources || []).map((resource) => ({ ...resource, _localId: resource._id || localKey() })),
           quiz: item.quiz ? {
             ...item.quiz,
+            timeLimitMinutes: normalizeQuizDurationMinutes(item.quiz.timeLimitMinutes),
             questions: (item.quiz.questions || []).map((question) => ({
               ...question,
               _localId: question._id || localKey(),
@@ -495,7 +477,7 @@ function serializeCourse(course, status = course.status) {
       description: quiz.description || '',
       passingPercentage: Number(quiz.passingPercentage) || 70,
       maxAttempts: Number(quiz.maxAttempts) || 3,
-      timeLimitMinutes: Number(quiz.timeLimitMinutes) || 0,
+      timeLimitMinutes: normalizeQuizDurationMinutes(quiz.timeLimitMinutes),
       requiredForCertificate: quiz.requiredForCertificate !== false,
       questions: (quiz.questions || []).map((question) => ({
         ...(question._id ? { _id: question._id } : {}),
@@ -541,7 +523,7 @@ function serializeCourse(course, status = course.status) {
           text: cue.text,
         })),
         requiredForCertificate: lesson.requiredForCertificate !== false,
-        attentionCheck: serializeAttentionCheck(lesson.attentionCheck || emptyAttentionCheck()),
+        attentionCheck: serializeAttentionCheck(lesson.attentionCheck || emptyAttentionCheck(), lesson),
         resources: lesson.resources.map((resource) => ({
           ...(resource._id ? { _id: resource._id } : {}),
           title: resource.title,
@@ -610,7 +592,7 @@ function serializeCourse(course, status = course.status) {
             endTimeMs: cue.endTimeMs,
             text: cue.text,
           })),
-          attentionCheck: serializeAttentionCheck(item.attentionCheck || emptyAttentionCheck()),
+          attentionCheck: serializeAttentionCheck(item.attentionCheck || emptyAttentionCheck(), item),
         } : {}),
         ...(item.quiz ? { quiz: serializeModuleQuiz(item.quiz, item.requiredForCertificate !== false) } : {}),
         order: index,
@@ -625,7 +607,7 @@ function serializeModuleQuiz(quiz, requiredForCertificate = quiz.requiredForCert
     title: quiz.title,
     passingPercentage: Number(quiz.passingPercentage) || 70,
     maxAttempts: Number(quiz.maxAttempts) || 3,
-    timeLimitMinutes: Number(quiz.timeLimitMinutes) || 0,
+    timeLimitMinutes: normalizeQuizDurationMinutes(quiz.timeLimitMinutes),
     requiredForCertificate,
     questions: (quiz.questions || []).filter((question) => question.prompt.trim()).map((question) => ({
       ...(question._id ? { _id: question._id } : {}),
@@ -1327,7 +1309,7 @@ function LessonPanel({
             <input ref={videoInput} type="file" accept="video/mp4,video/quicktime,video/webm,video/ogg,video/x-msvideo,video/x-matroska,.m4v,.mkv,.avi,.ogv" hidden onChange={onVideoUpload} />
             {isUploadingVideo && <div className="ac-upload-progress"><progress max="100" value={uploadProgress} /><small>{uploadProgress >= 100 ? 'Finishing upload to Cloudinary…' : `Uploading to server · ${uploadProgress}%`}</small></div>}
           </div>
-          {draft.videoPublicId && draft.videoUrl && <div className="ac-video-preview"><video controls preload="metadata" src={draft.videoUrl} /><small>{draft.videoFormat ? `${draft.videoFormat.toUpperCase()} · ` : ''}{draft.durationSeconds ? `${Math.round(draft.durationSeconds / 60)} min` : 'Video ready'}</small></div>}
+          {draft.videoPublicId && draft.videoUrl && <div className="ac-video-preview"><video controls preload="metadata" src={draft.videoUrl} onLoadedMetadata={(event) => disableVideoTextTracks(event.currentTarget)} /><small>{draft.videoFormat ? `${draft.videoFormat.toUpperCase()} · ` : ''}{draft.durationSeconds ? `${Math.round(draft.durationSeconds / 60)} min` : 'Video ready'}</small></div>}
           <label className="ac-field ac-field--nested ac-duration-field"><span>Video Duration (minutes)</span><span className="ac-duration-input"><span aria-hidden="true">◷</span><input type="number" min="0" max="720" value={draft.durationSeconds ? Math.round((Number(draft.durationSeconds) || 0) / 60) : ''} placeholder="Enter duration" onChange={(event) => update('durationSeconds', Number(event.target.value) * 60)} /></span></label>
         </fieldset>
         <div className="ac-editor-fieldset">
@@ -1383,7 +1365,7 @@ function QuizPanel({ quiz, setQuiz, onSave, onCancel, moduleTitle, error }) {
         <div className="ac-quiz-settings">
           <label className="ac-field"><span>Passing score (%)</span><input type="number" min="1" max="100" value={quiz.passingPercentage} onChange={(event) => setQuiz((current) => ({ ...current, passingPercentage: event.target.value }))} /></label>
           <label className="ac-field"><span>Max attempts</span><input type="number" min="1" max="20" value={quiz.maxAttempts} onChange={(event) => setQuiz((current) => ({ ...current, maxAttempts: event.target.value }))} /></label>
-          <label className="ac-field"><span>Time limit (min)</span><input type="number" min="0" max="600" value={quiz.timeLimitMinutes} onChange={(event) => setQuiz((current) => ({ ...current, timeLimitMinutes: event.target.value }))} /></label>
+          <label className="ac-field"><span>Time limit (min)</span><input type="number" min="1" max="600" value={quiz.timeLimitMinutes} onChange={(event) => setQuiz((current) => ({ ...current, timeLimitMinutes: event.target.value }))} /></label>
         </div>
         <div className="ac-quiz-question-list">
           {quiz.questions.map((question, questionIndex) => (
@@ -1500,6 +1482,9 @@ export default function AdminCourseManagement({ onLogout }) {
   const [quizDraft, setQuizDraft] = useState(null)
   const [activeContentEditor, setActiveContentEditor] = useState(null)
   const [contentDraft, setContentDraft] = useState(null)
+  const [isSavingContentItem, setIsSavingContentItem] = useState(false)
+  const [contentItemSaveStatus, setContentItemSaveStatus] = useState('')
+  const [contentItemSaveError, setContentItemSaveError] = useState('')
   const [videoVersionLanguage, setVideoVersionLanguage] = useState('en')
   const [attentionQuestionLanguage, setAttentionQuestionLanguage] = useState('en')
   const [contentDrag, setContentDrag] = useState(null)
@@ -1678,6 +1663,8 @@ export default function AdminCourseManagement({ onLogout }) {
     setQuizTarget(null)
     setActiveContentEditor(null)
     setContentDraft(null)
+    setContentItemSaveStatus('')
+    setContentItemSaveError('')
     setError('')
     setNotice('')
   }
@@ -1695,6 +1682,8 @@ export default function AdminCourseManagement({ onLogout }) {
     setQuizTarget(null)
     setActiveContentEditor(null)
     setContentDraft(null)
+    setContentItemSaveStatus('')
+    setContentItemSaveError('')
     setError('')
     setNotice('')
   }
@@ -1727,6 +1716,8 @@ export default function AdminCourseManagement({ onLogout }) {
     setQuizTarget(null)
     setActiveContentEditor(null)
     setContentDraft(null)
+    setContentItemSaveStatus('')
+    setContentItemSaveError('')
     setNotice(message)
     setError('')
   }
@@ -2032,6 +2023,8 @@ export default function AdminCourseManagement({ onLogout }) {
     setAiLessonContent('')
     setQuizGenerationStatus('')
     setPanelError('')
+    setContentItemSaveStatus('')
+    setContentItemSaveError('')
     setError('')
   }
 
@@ -2072,10 +2065,44 @@ export default function AdminCourseManagement({ onLogout }) {
     setQuizGenerationStatus('')
     setTranscriptUploadError('')
     setPanelError('')
+    setContentItemSaveStatus('')
+    setContentItemSaveError('')
   }
 
-  function saveContentItem(event) {
+  async function persistCourseContent(nextCourse) {
+    if (!editingId) {
+      throw new Error('Save the course details before saving course content.')
+    }
+    const payload = serializeCourse(nextCourse, nextCourse.status)
+    const result = await adminCourseRequest(`/admin/courses/${encodeURIComponent(editingId)}`, onLogout, {
+      method: 'PUT',
+      body: payload,
+    })
+    if (!result?.course || String(result.course._id) !== String(editingId)) {
+      throw new Error('The server did not confirm that the course content was saved.')
+    }
+
+    const savedCourse = courseFromServer(result.course)
+    const savedAssets = collectCourseAssets(savedCourse)
+    const savedAssetIds = new Set(savedAssets.map((asset) => asset.publicId))
+    const assetsToClean = [...originalAssets.current, ...pendingAssets.current]
+      .filter((asset, index, assets) => (
+        !savedAssetIds.has(asset.publicId)
+        && assets.findIndex((entry) => entry.publicId === asset.publicId) === index
+      ))
+    const cleanupResults = await deleteMediaAssets(assetsToClean)
+    const cleanupWarning = cleanupResults.some((resultItem) => (
+      resultItem.status === 'rejected' || resultItem.value?.shared
+    ))
+
+    originalAssets.current = savedAssets
+    pendingAssets.current = pendingAssets.current.filter((asset) => !savedAssetIds.has(asset.publicId))
+    return { course: savedCourse, cleanupWarning }
+  }
+
+  async function saveContentItem(event) {
     event.preventDefault()
+    if (isSavingContentItem) return
     if (!activeContentEditor || !contentDraft?.title.trim()) {
       setPanelError('Enter a title for this course item.')
       return
@@ -2129,16 +2156,9 @@ export default function AdminCourseManagement({ onLogout }) {
       const validQuestionCount = Number.isInteger(Number(questionsDuringVideo))
         && Number(questionsDuringVideo) >= 1
         && Number(questionsDuringVideo) <= 100
+      const requiredQuestionLanguages = getCourseVideoLanguages(contentDraft)
       const validQuestions = questions.every((question) => {
-        const versions = ['en', 'fr'].map((language) => getAttentionQuestionVersion(question, language))
-        const populatedVersions = versions.filter(hasAttentionQuestionVersionContent)
-        return typeof question.selectedForPlayback === 'boolean'
-          && populatedVersions.length > 0
-          && ['en', 'fr'].every((language) => isValidAttentionQuestionVersion(
-            question,
-            getAttentionQuestionVersion(question, language),
-            language,
-          ))
+        return isValidAttentionQuestionForLanguages(question, requiredQuestionLanguages)
       })
       const selectedQuestionCount = questions.filter((question) => question.selectedForPlayback).length
       if (!validIntervals || !validQuestionCount || (enabled && selectedQuestionCount !== Number(questionsDuringVideo)) || !validQuestions) {
@@ -2162,30 +2182,62 @@ export default function AdminCourseManagement({ onLogout }) {
         },
       } : {}),
     }
-    setCourse((current) => ({
-      ...current,
-      modules: current.modules.map((module, index) => {
+    const nextCourse = {
+      ...course,
+      modules: course.modules.map((module, index) => {
         if (index !== moduleIndex) return module
         const contentItems = [...module.contentItems]
         if (itemIndex < 0) contentItems.push(saved)
         else contentItems[itemIndex] = saved
         return { ...module, contentItems }
       }),
-    }))
-    setActiveContentEditor(null)
-    setContentDraft(null)
+    }
+    setIsSavingContentItem(true)
+    setContentItemSaveStatus('Saving item…')
+    setContentItemSaveError('')
     setPanelError('')
+    try {
+      const { course: savedCourse, cleanupWarning } = await persistCourseContent(nextCourse)
+      setCourse(savedCourse)
+      setActiveContentEditor(null)
+      setContentDraft(null)
+      setPanelError('')
+      setContentItemSaveStatus(cleanupWarning
+        ? 'Item saved. Some media is still in use or could not be removed.'
+        : 'Item saved.')
+    } catch (saveError) {
+      setContentItemSaveStatus('')
+      setPanelError(saveError instanceof Error ? saveError.message : 'The course item could not be saved.')
+    } finally {
+      setIsSavingContentItem(false)
+    }
   }
 
-  function deleteContentItem(moduleIndex, itemIndex) {
-    setCourse((current) => ({
-      ...current,
-      modules: current.modules.map((module, index) => index === moduleIndex
+  async function deleteContentItem(moduleIndex, itemIndex) {
+    if (isSavingContentItem) return
+    const nextCourse = {
+      ...course,
+      modules: course.modules.map((module, index) => index === moduleIndex
         ? { ...module, contentItems: module.contentItems.filter((_, itemPosition) => itemPosition !== itemIndex) }
         : module),
-    }))
-    setActiveContentEditor(null)
-    setContentDraft(null)
+    }
+    setIsSavingContentItem(true)
+    setContentItemSaveStatus('Deleting item…')
+    setContentItemSaveError('')
+    try {
+      const { course: savedCourse, cleanupWarning } = await persistCourseContent(nextCourse)
+      setCourse(savedCourse)
+      setActiveContentEditor(null)
+      setContentDraft(null)
+      setContentItemSaveStatus(cleanupWarning
+        ? 'Item deleted. Some media is still in use or could not be removed.'
+        : 'Item deleted.')
+    } catch (deleteError) {
+      setContentItemSaveStatus('')
+      setContentItemSaveError(deleteError instanceof Error ? deleteError.message : 'The course item could not be deleted.')
+    } finally {
+      setIsSavingContentItem(false)
+    }
   }
 
   function moveContentItem(moduleIndex, fromIndex, toIndex) {
@@ -2350,27 +2402,22 @@ export default function AdminCourseManagement({ onLogout }) {
           questions: [
             ...current.attentionCheck.questions,
             ...questions.map((question) => {
-              const localized = {
-                prompt: question.prompt,
-                options: question.options,
-                correctOptionIndices: question.correctOptionIndices,
-                explanation: question.explanation || '',
+              const translations = createAttentionQuestionTranslations(
+                question,
+                attentionQuestionLanguage,
+                getCourseVideoLanguages(contentDraft),
+              )
+              const english = translations.en || {
+                prompt: '',
+                options: question.type === 'true-false' ? ['True', 'False'] : ['', ''],
+                correctOptionIndices: [],
+                explanation: '',
               }
-              const english = attentionQuestionLanguage === 'en'
-                ? localized
-                : question.type === 'true-false'
-                  ? { prompt: '', options: ['True', 'False'], correctOptionIndices: [], explanation: '' }
-                  : { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' }
-              const french = attentionQuestionLanguage === 'fr'
-                ? localized
-                : question.type === 'true-false'
-                  ? { prompt: '', options: ['Vrai', 'Faux'], correctOptionIndices: [], explanation: '' }
-                  : { prompt: '', options: ['', ''], correctOptionIndices: [], explanation: '' }
               return {
                 ...question,
                 _id: newMongoId(),
-                ...(attentionQuestionLanguage === 'en' ? localized : english),
-                translations: { en: english, fr: french },
+                ...(attentionQuestionLanguage === 'en' ? translations.en : english),
+                translations,
                 selectedForPlayback: false,
               }
             }),
@@ -2815,7 +2862,7 @@ export default function AdminCourseManagement({ onLogout }) {
       questions: [],
     }
     setQuizTarget({ moduleIndex })
-    setQuizDraft({ ...existing, questions: existing.questions.map((question) => ({ ...question, _localId: question._localId || question._id || localKey(), options: [...question.options], correctOptionIndices: [...question.correctOptionIndices] })) })
+    setQuizDraft({ ...existing, timeLimitMinutes: normalizeQuizDurationMinutes(existing.timeLimitMinutes), questions: existing.questions.map((question) => ({ ...question, _localId: question._localId || question._id || localKey(), options: [...question.options], correctOptionIndices: [...question.correctOptionIndices] })) })
     setLessonTarget(null)
     setPanelError('')
   }
@@ -3150,10 +3197,12 @@ export default function AdminCourseManagement({ onLogout }) {
         <div className="ac-content-intro">
           <div><p className="ac-eyebrow">COURSE BUILDER</p><h2>Course content</h2><p>Add modules, then arrange lessons and learning activities in the order students should see them.</p></div>
         </div>
+        {contentItemSaveStatus && <p className="ac-success" role="status">{contentItemSaveStatus}</p>}
+        {contentItemSaveError && <p className="ac-inline-error" role="alert">{contentItemSaveError}</p>}
         <section className="ac-modules-container" aria-label="Course modules">
           <div className="ac-modules-container__heading">
             <div><h3>Course modules</h3><p>Organize course material into expandable sections.</p></div>
-            <button type="button" className="ac-button ac-button--gold" onClick={addModule}><span aria-hidden="true">＋</span> Add Module</button>
+            <button type="button" className="ac-button ac-button--gold" onClick={addModule} disabled={isSavingContentItem}><span aria-hidden="true">＋</span> Add Module</button>
           </div>
           {course.modules.length === 0 ? (
             <div className="ac-content-empty"><span aria-hidden="true">▤</span><h3>No modules yet</h3><p>Add a module to start building your course content.</p></div>
@@ -3204,14 +3253,14 @@ export default function AdminCourseManagement({ onLogout }) {
                         <span className={`ac-content-type ac-content-type--${item.type}`} aria-hidden="true">{item.type === 'video-lesson' ? '▶' : item.type === 'quiz' ? '?' : item.type === 'assignment' ? '✓' : '▤'}</span>
                         <div className="ac-content-item__text"><strong>{item.title || typeLabels[item.type]}</strong><small>{typeLabels[item.type]}{item.type === 'video-lesson' && item.previewEnabled ? ' · Preview video' : ''}{item.type === 'quiz' ? ` · ${item.quiz?.questions?.length || 0} questions` : ''}</small></div>
                         <div className="ac-content-item__actions">
-                          <button type="button" className="ac-icon-button ac-icon-button--small" aria-label={`Edit ${item.title}`} onClick={() => openContentEditor(moduleIndex, item.type, itemIndex)}>✎</button>
-                          <button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete ${item.title}`} onClick={() => deleteContentItem(moduleIndex, itemIndex)}>×</button>
+                          <button type="button" className="ac-icon-button ac-icon-button--small" aria-label={`Edit ${item.title}`} onClick={() => openContentEditor(moduleIndex, item.type, itemIndex)} disabled={isSavingContentItem}>✎</button>
+                          <button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete ${item.title}`} onClick={() => deleteContentItem(moduleIndex, itemIndex)} disabled={isSavingContentItem}>×</button>
                         </div>
                       </div>
                     ))}
                   </div>
                   <div className="ac-add-content-actions" aria-label={`Add content to ${module.title}`}>
-                    {Object.entries(typeLabels).map(([type, label]) => <button type="button" className="ac-button ac-button--outline" key={type} onClick={() => openContentEditor(moduleIndex, type)}>＋ {type === 'video-lesson' ? 'Add Video' : `Add ${label}`}</button>)}
+                    {Object.entries(typeLabels).map(([type, label]) => <button type="button" className="ac-button ac-button--outline" key={type} onClick={() => openContentEditor(moduleIndex, type)} disabled={isSavingContentItem}>＋ {type === 'video-lesson' ? 'Add Video' : `Add ${label}`}</button>)}
                   </div>
                   {activeContentEditor?.moduleIndex === moduleIndex && contentDraft && (
                     <form className="ac-content-editor" onSubmit={saveContentItem}>
@@ -3489,7 +3538,7 @@ export default function AdminCourseManagement({ onLogout }) {
                         {contentDraft.resources.length > 0 && <ul className="ac-resource-list">{contentDraft.resources.map((resource, index) => <li key={resource._localId || resource._id || index}><a href={resource.url} target="_blank" rel="noreferrer">{resource.title}</a><button type="button" className="ac-text-button ac-text-button--danger" onClick={() => updateDraft('resources', contentDraft.resources.filter((_, resourceIndex) => resourceIndex !== index))}>Remove</button></li>)}</ul>}
                       </>}
                       {contentDraft.type === 'quiz' && <>
-                        <div className="ac-quiz-settings"><label className="ac-field"><span>Passing %</span><input type="number" min="1" max="100" value={contentDraft.quiz.passingPercentage} onChange={(event) => updateQuiz('passingPercentage', event.target.value)} /></label><label className="ac-field"><span>Attempts</span><input type="number" min="1" max="20" value={contentDraft.quiz.maxAttempts} onChange={(event) => updateQuiz('maxAttempts', event.target.value)} /></label><label className="ac-field"><span>Time (min)</span><input type="number" min="0" max="600" value={contentDraft.quiz.timeLimitMinutes} onChange={(event) => updateQuiz('timeLimitMinutes', event.target.value)} /></label></div>
+                        <div className="ac-quiz-settings"><label className="ac-field"><span>Passing %</span><input type="number" min="1" max="100" value={contentDraft.quiz.passingPercentage} onChange={(event) => updateQuiz('passingPercentage', event.target.value)} /></label><label className="ac-field"><span>Attempts</span><input type="number" min="1" max="20" value={contentDraft.quiz.maxAttempts} onChange={(event) => updateQuiz('maxAttempts', event.target.value)} /></label><label className="ac-field"><span>Time (min)</span><input type="number" min="1" max="600" value={contentDraft.quiz.timeLimitMinutes} onChange={(event) => updateQuiz('timeLimitMinutes', event.target.value)} /></label></div>
                         <section className="ac-ai-quiz">
                           <h5>AI Generate Quiz</h5>
                           <label className="ac-field"><span>Lesson content for question generation</span><textarea rows="3" maxLength="20000" value={aiLessonContent} onChange={(event) => setAiLessonContent(event.target.value)} placeholder="Paste or edit lesson content for the AI to use." /></label>
@@ -3529,7 +3578,7 @@ export default function AdminCourseManagement({ onLogout }) {
                         <button type="button" className="ac-button ac-button--outline" onClick={addQuestion}>+ Add question manually</button>
                       </>}
                       {panelError && <p className="ac-inline-error" role="alert">{panelError}</p>}
-                      <div className="ac-panel-actions"><button type="button" className="ac-button ac-button--outline" onClick={() => { setActiveContentEditor(null); setContentDraft(null); setPanelError('') }}>Cancel</button><button type="submit" className="ac-button ac-button--gold" disabled={Boolean(isUploading) || isGeneratingQuiz}>Save item</button></div>
+                      <div className="ac-panel-actions"><button type="button" className="ac-button ac-button--outline" disabled={isSavingContentItem} onClick={() => { setActiveContentEditor(null); setContentDraft(null); setPanelError('') }}>Cancel</button><button type="submit" className="ac-button ac-button--gold" disabled={Boolean(isUploading) || isGeneratingQuiz || isSavingContentItem}>{isSavingContentItem ? 'Saving…' : 'Save item'}</button></div>
                     </form>
                   )}
                 </div>

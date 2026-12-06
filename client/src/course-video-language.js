@@ -38,6 +38,13 @@ export function getCourseVideoLanguageVersion(lesson, language) {
   return version && typeof version === 'object' ? version : {}
 }
 
+export function getCourseVideoLanguages(lesson) {
+  return ['en', 'fr'].filter((language) => {
+    const version = getCourseVideoLanguageVersion(lesson, language)
+    return Boolean(version.videoUrl?.trim() && version.videoPublicId)
+  })
+}
+
 export function updateCourseVideoLanguageVersion(lesson, language, fields) {
   const versions = lesson?.languageVersions && typeof lesson.languageVersions === 'object'
     ? lesson.languageVersions

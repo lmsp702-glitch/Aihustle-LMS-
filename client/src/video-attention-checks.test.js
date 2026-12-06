@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  createAttentionQuestionTranslations,
   createAttentionCheckSchedule,
   getAttentionQuestionVersion,
+  isValidAttentionQuestionForLanguages,
   updateAttentionQuestionVersion,
 } from './video-attention-checks.js'
+import { getCourseVideoLanguages } from './course-video-language.js'
 
 test('attention check intervals between questions stay within configured bounds', () => {
   const duration = 180
@@ -58,4 +61,81 @@ test('updating one attention question language preserves the other translation',
 
   assert.equal(updated.prompt, 'Define evaporation.')
   assert.equal(getAttentionQuestionVersion(updated, 'fr').prompt, question.translations.fr.prompt)
+})
+
+test('English-only lessons require English and omit generated French placeholders', () => {
+  const lesson = {
+    videoUrl: 'english.mp4',
+    videoPublicId: 'english-video',
+    languageVersions: {},
+  }
+  const question = {
+    type: 'true-false',
+    selectedForPlayback: true,
+    prompt: 'The Earth orbits the Sun.',
+    options: ['True', 'False'],
+    correctOptionIndices: [0],
+    translations: {
+      en: {
+        prompt: 'The Earth orbits the Sun.',
+        options: ['True', 'False'],
+        correctOptionIndices: [0],
+        explanation: '',
+      },
+      fr: {
+        prompt: '',
+        options: ['Vrai', 'Faux'],
+        correctOptionIndices: [],
+        explanation: '',
+      },
+    },
+  }
+
+  assert.deepEqual(getCourseVideoLanguages(lesson), ['en'])
+  assert.equal(isValidAttentionQuestionForLanguages(question, getCourseVideoLanguages(lesson)), true)
+  assert.deepEqual(
+    createAttentionQuestionTranslations(question, 'en', ['en']),
+    { en: question.translations.en },
+  )
+})
+
+test('bilingual lessons require complete English and French question versions', () => {
+  const lesson = {
+    videoUrl: 'english.mp4',
+    videoPublicId: 'english-video',
+    languageVersions: {
+      fr: { videoUrl: 'french.mp4', videoPublicId: 'french-video' },
+    },
+  }
+  const question = {
+    type: 'true-false',
+    selectedForPlayback: true,
+    prompt: 'The Earth orbits the Sun.',
+    options: ['True', 'False'],
+    correctOptionIndices: [0],
+    translations: {
+      en: {
+        prompt: 'The Earth orbits the Sun.',
+        options: ['True', 'False'],
+        correctOptionIndices: [0],
+        explanation: '',
+      },
+      fr: {
+        prompt: '',
+        options: ['Vrai', 'Faux'],
+        correctOptionIndices: [],
+        explanation: '',
+      },
+    },
+  }
+
+  assert.deepEqual(getCourseVideoLanguages(lesson), ['en', 'fr'])
+  assert.equal(isValidAttentionQuestionForLanguages(question, getCourseVideoLanguages(lesson)), false)
+  question.translations.fr = {
+    prompt: 'La Terre tourne autour du Soleil.',
+    options: ['Vrai', 'Faux'],
+    correctOptionIndices: [0],
+    explanation: '',
+  }
+  assert.equal(isValidAttentionQuestionForLanguages(question, getCourseVideoLanguages(lesson)), true)
 })

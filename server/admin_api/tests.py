@@ -1316,6 +1316,147 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertEqual(inserted_course["status"], "draft")
 
     @patch("admin_api.directory_views.collection")
+    def test_course_create_defaults_missing_or_invalid_quiz_durations_and_preserves_custom_values(
+        self,
+        collection,
+    ):
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        payload = {
+            **self.payload,
+            "quizzes": [
+                {"_id": "missing-duration", "title": "Course quiz", "questions": []},
+                {"_id": "custom-duration", "title": "Custom quiz", "timeLimitMinutes": 45, "questions": []},
+            ],
+            "modules": [{
+                "title": "Module",
+                "quiz": {"_id": "module-quiz", "timeLimitMinutes": "15", "questions": []},
+                "contentItems": [{
+                    "type": "quiz",
+                    "quiz": {"_id": "nested-quiz", "timeLimitMinutes": 0, "questions": []},
+                }],
+            }],
+        }
+
+        response = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        saved = collection.return_value.insert_one.call_args.args[0]
+        self.assertEqual(saved["quizzes"][0]["timeLimitMinutes"], 30)
+        self.assertEqual(saved["quizzes"][1]["timeLimitMinutes"], 45)
+        self.assertEqual(saved["modules"][0]["quiz"]["timeLimitMinutes"], 15)
+        self.assertEqual(
+            saved["modules"][0]["contentItems"][0]["quiz"]["timeLimitMinutes"],
+            30,
+        )
+
+    @patch("admin_api.directory_views.collection")
+    def test_course_save_accepts_english_attention_questions_without_french_translation(
+        self,
+        collection,
+    ):
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        english_question = {
+            "type": "true-false",
+            "prompt": "The Earth orbits the Sun.",
+            "options": ["True", "False"],
+            "correctOptionIndices": [0],
+            "selectedForPlayback": True,
+            "translations": {
+                "en": {
+                    "prompt": "The Earth orbits the Sun.",
+                    "options": ["True", "False"],
+                    "correctOptionIndices": [0],
+                },
+            },
+        }
+        payload = {
+            **self.payload,
+            "modules": [{
+                "title": "Module 1",
+                "contentItems": [{
+                    "type": "video-lesson",
+                    "videoUrl": "english.mp4",
+                    "videoPublicId": "english-video",
+                    "attentionCheck": {
+                        "enabled": True,
+                        "questionsDuringVideo": 1,
+                        "minIntervalSeconds": 10,
+                        "maxIntervalSeconds": 30,
+                        "questions": [english_question],
+                    },
+                }],
+            }],
+        }
+
+        response = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        saved_question = collection.return_value.insert_one.call_args.args[0][
+            "modules"
+        ][0]["contentItems"][0]["attentionCheck"]["questions"][0]
+        self.assertEqual(saved_question["translations"].keys(), {"en"})
+
+    @patch("admin_api.directory_views.collection")
+    def test_course_save_requires_french_attention_questions_for_french_video(
+        self,
+        collection,
+    ):
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        question = {
+            "type": "true-false",
+            "prompt": "The Earth orbits the Sun.",
+            "options": ["True", "False"],
+            "correctOptionIndices": [0],
+            "selectedForPlayback": True,
+            "translations": {
+                "en": {
+                    "prompt": "The Earth orbits the Sun.",
+                    "options": ["True", "False"],
+                    "correctOptionIndices": [0],
+                },
+            },
+        }
+        lesson = {
+            "type": "video-lesson",
+            "videoUrl": "english.mp4",
+            "videoPublicId": "english-video",
+            "languageVersions": {
+                "fr": {
+                    "videoUrl": "french.mp4",
+                    "videoPublicId": "french-video",
+                },
+            },
+            "attentionCheck": {
+                "enabled": True,
+                "questionsDuringVideo": 1,
+                "minIntervalSeconds": 10,
+                "maxIntervalSeconds": 30,
+                "questions": [question],
+            },
+        }
+        payload = {
+            **self.payload,
+            "modules": [{"title": "Module 1", "contentItems": [lesson]}],
+        }
+
+        rejected = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("attentionQuestions", rejected.json())
+        self.assertIn("complete a valid FR", rejected.json()["attentionQuestions"][0])
+        collection.return_value.insert_one.assert_not_called()
+
+        question["translations"]["fr"] = {
+            "prompt": "La Terre tourne autour du Soleil.",
+            "options": ["Vrai", "Faux"],
+            "correctOptionIndices": [0],
+        }
+        accepted = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(accepted.status_code, 201)
+        collection.return_value.insert_one.assert_called_once()
+
+    @patch("admin_api.directory_views.collection")
     def test_course_creation_defaults_to_published_when_status_is_omitted(self, collection):
         course_id = ObjectId()
         collection.return_value.insert_one.return_value.inserted_id = course_id
@@ -1448,6 +1589,169 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         self.assertEqual(response.json()["course"]["_id"], str(course_id))
         query = collection.return_value.find_one_and_update.call_args.args[0]
         self.assertEqual(query, {"_id": course_id})
+
+    @patch("admin_api.directory_views.collection")
+    def test_course_content_survives_repeated_updates_and_course_reload(self, collection):
+        course_id = ObjectId()
+        stored_course = {"_id": course_id, **self.payload}
+        courses_collection = MagicMock()
+        enrollments_collection = MagicMock()
+        enrollments_collection.distinct.return_value = []
+        courses_collection.find.return_value.limit.return_value = [stored_course]
+
+        def update_course(query, update, return_document=None):
+            nonlocal stored_course
+            stored_course = {"_id": course_id, **update["$set"]}
+            courses_collection.find.return_value.limit.return_value = [stored_course]
+            return stored_course
+
+        courses_collection.find_one_and_update.side_effect = update_course
+        collections = {
+            "courses": courses_collection,
+            "enrollments": enrollments_collection,
+        }
+        collection.side_effect = lambda name: collections.setdefault(name, MagicMock())
+
+        content_items = [
+            {
+                "_id": "video-item",
+                "type": "video-lesson",
+                "title": "Bilingual lesson",
+                "videoUrl": "https://cdn.example.com/english.mp4",
+                "videoPublicId": "courses/english",
+                "languageVersions": {
+                    "en": {
+                        "videoUrl": "https://cdn.example.com/english.mp4",
+                        "videoPublicId": "courses/english",
+                    },
+                    "fr": {
+                        "videoUrl": "https://cdn.example.com/french.mp4",
+                        "videoPublicId": "courses/french",
+                    },
+                },
+                "attentionCheck": {
+                    "enabled": True,
+                    "questionsDuringVideo": 1,
+                    "minIntervalSeconds": 10,
+                    "maxIntervalSeconds": 20,
+                    "questions": [{
+                        "type": "true-false",
+                        "selectedForPlayback": True,
+                        "translations": {
+                            "en": {
+                                "prompt": "Is this correct?",
+                                "options": ["True", "False"],
+                                "correctOptionIndices": [0],
+                            },
+                            "fr": {
+                                "prompt": "Est-ce correct ?",
+                                "options": ["Vrai", "Faux"],
+                                "correctOptionIndices": [0],
+                            },
+                        },
+                    }],
+                },
+            },
+            {
+                "_id": "quiz-item",
+                "type": "quiz",
+                "title": "Lesson quiz",
+                "quiz": {
+                    "title": "Lesson quiz",
+                    "passingPercentage": 70,
+                    "maxAttempts": 3,
+                    "questions": [{
+                        "type": "multiple-choice",
+                        "prompt": "Choose the answer.",
+                        "options": ["A", "B"],
+                        "correctOptionIndices": [0],
+                    }],
+                },
+            },
+            {
+                "type": "assignment",
+                "title": "Practice assignment",
+                "description": "Complete the practice.",
+                "points": 20,
+                "passingMarks": 10,
+            },
+            {
+                "_id": "resource-item",
+                "type": "note",
+                "title": "Lesson notes",
+                "content": "Review these notes.",
+            },
+        ]
+        first_payload = {
+            **self.payload,
+            "modules": [{"_id": "module-1", "title": "Module 1", "contentItems": content_items}],
+        }
+
+        first_response = self._request(
+            "put",
+            f"/api/admin/courses/{course_id}",
+            first_payload,
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 200)
+        first_saved_items = first_response.json()["course"]["modules"][0]["contentItems"]
+        self.assertEqual(len(first_saved_items), 4)
+        self.assertEqual(first_saved_items[0]["attentionCheck"]["questions"][0]["translations"]["fr"]["prompt"], "Est-ce correct ?")
+        self.assertEqual(first_saved_items[1]["quiz"]["questions"][0]["options"], ["A", "B"])
+        self.assertEqual(first_saved_items[2]["passingMarks"], 10)
+
+        second_payload = {
+            **first_payload,
+            "modules": [{
+                **first_payload["modules"][0],
+                "contentItems": [*first_saved_items, {
+                    "_id": "second-resource",
+                    "type": "note",
+                    "title": "Additional notes",
+                    "content": "Additional persisted content.",
+                }],
+            }],
+        }
+        second_response = self._request(
+            "put",
+            f"/api/admin/courses/{course_id}",
+            second_payload,
+            format="json",
+        )
+
+        self.assertEqual(second_response.status_code, 200)
+        self.assertEqual(len(second_response.json()["course"]["modules"][0]["contentItems"]), 5)
+        self.assertEqual(len(stored_course["modules"][0]["contentItems"]), 5)
+
+        reload_response = self._request("get", "/api/admin/courses")
+
+        self.assertEqual(reload_response.status_code, 200)
+        reloaded_items = reload_response.json()["courses"][0]["modules"][0]["contentItems"]
+        self.assertEqual(len(reloaded_items), 5)
+        self.assertEqual(reloaded_items[0]["languageVersions"]["fr"]["videoPublicId"], "courses/french")
+        self.assertEqual(reloaded_items[2]["title"], "Practice assignment")
+        self.assertEqual(reloaded_items[4]["content"], "Additional persisted content.")
+
+        deletion_payload = {
+            **second_payload,
+            "modules": [{
+                **second_payload["modules"][0],
+                "contentItems": [item for item in reloaded_items if item["_id"] != "second-resource"],
+            }],
+        }
+        deletion_response = self._request(
+            "put",
+            f"/api/admin/courses/{course_id}",
+            deletion_payload,
+            format="json",
+        )
+        self.assertEqual(deletion_response.status_code, 200)
+        self.assertEqual(len(deletion_response.json()["course"]["modules"][0]["contentItems"]), 4)
+
+        after_deletion_response = self._request("get", "/api/admin/courses")
+        self.assertEqual(after_deletion_response.status_code, 200)
+        self.assertEqual(len(after_deletion_response.json()["courses"][0]["modules"][0]["contentItems"]), 4)
 
     @patch("admin_api.directory_views.delete_media")
     @patch("admin_api.directory_views.collection")
