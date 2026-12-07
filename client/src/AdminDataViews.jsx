@@ -388,19 +388,42 @@ export function CollegesManagement({ onLogout }) {
         </section>
       ) : (
         <>
-      <div className="admin-college-actions" aria-label="College actions">
-        <button
-          className="admin-button admin-button--primary"
-          type="button"
-          aria-expanded={activeForm === 'college'}
-          onClick={() => setActiveForm((current) => current === 'college' ? '' : 'college')}
-        >+ Add College</button>
-        <button
-          className="admin-button admin-button--secondary"
-          type="button"
-          aria-expanded={activeForm === 'sub-admin'}
-          onClick={() => setActiveForm((current) => current === 'sub-admin' ? '' : 'sub-admin')}
-        >+ Add Sub-Admin</button>
+      <div className="admin-college-list admin-college-list--management">
+        <div className="admin-college-list__header">
+          <h2>Colleges</h2>
+          <div className="admin-college-actions" aria-label="College actions">
+            <button
+              className="admin-button admin-button--primary"
+              type="button"
+              aria-expanded={activeForm === 'college'}
+              onClick={() => setActiveForm((current) => current === 'college' ? '' : 'college')}
+            >+ Add College</button>
+            <button
+              className="admin-button admin-button--secondary"
+              type="button"
+              aria-expanded={activeForm === 'sub-admin'}
+              onClick={() => setActiveForm((current) => current === 'sub-admin' ? '' : 'sub-admin')}
+            >+ Add Sub-Admin</button>
+          </div>
+        </div>
+        {isLoading ? <p className="admin-loading">Loading colleges…</p> : colleges.length === 0
+          ? <p>No colleges have been added.</p>
+          : (
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead><tr><th>College Name</th><th>College ID</th><th>Total Students</th><th>Enrolled Students</th><th>View Details</th></tr></thead>
+                <tbody>{colleges.map((college) => (
+                  <tr key={college.id}>
+                    <td>{college.name}</td>
+                    <td><code>{college.id}</code></td>
+                    <td>{college.totalStudents ?? 0}</td>
+                    <td>{college.enrolledStudents ?? 0}</td>
+                    <td><button className="admin-text-button" type="button" onClick={() => viewCollege(college.id)}>View Details</button></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
       </div>
       <div className="admin-data-grid">
         {activeForm === 'college' && (
@@ -469,27 +492,6 @@ export function CollegesManagement({ onLogout }) {
         </div>
       )}
       {message && <p className="admin-import-result" role="status">{message}</p>}
-      <div className="admin-college-list">
-        <h2>Colleges</h2>
-        {isLoading ? <p className="admin-loading">Loading colleges…</p> : colleges.length === 0
-          ? <p>No colleges have been added.</p>
-          : (
-            <div className="admin-table-wrap">
-              <table className="admin-table">
-                <thead><tr><th>College Name</th><th>College ID</th><th>Total Students</th><th>Enrolled Students</th><th>View Details</th></tr></thead>
-                <tbody>{colleges.map((college) => (
-                  <tr key={college.id}>
-                    <td>{college.name}</td>
-                    <td><code>{college.id}</code></td>
-                    <td>{college.totalStudents ?? 0}</td>
-                    <td>{college.enrolledStudents ?? 0}</td>
-                    <td><button className="admin-text-button" type="button" onClick={() => viewCollege(college.id)}>View Details</button></td>
-                  </tr>
-                ))}</tbody>
-              </table>
-            </div>
-          )}
-      </div>
         </>
       )}
       {isStudentLimitDialogOpen && selectedCollege?.subAdmins.length > 0 && (
@@ -976,7 +978,9 @@ export function EnrollmentManagement({ onLogout }) {
                         <th>Email</th>
                         <th>Student Type</th>
                         <th>College Name</th>
+                        <th>Course Name</th>
                         <th>Enrollment Date</th>
+                        <th>Enrollment Status</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -984,9 +988,11 @@ export function EnrollmentManagement({ onLogout }) {
                         const student = entry.userId
                         const isCollegeStudent = Boolean(entry.collegeId || student?.studentType === 'college')
                         const enrollmentId = String(entry._id || `${selectedCourse._id}-${student?._id}`)
+                        const enrollmentDate = entry.enrollmentDate || entry.createdAt || entry.created_at || entry.enrolledAt
+                        const parsedEnrollmentDate = new Date(enrollmentDate)
                         return (
                           <tr key={enrollmentId}>
-                            <td>{student?.fullName || 'Name not available'}</td>
+                            <td>{student?.fullName || student?.name || 'Name not available'}</td>
                             <td>{student?.studentId || student?._id || 'Not available'}</td>
                             <td>{student?.email || 'Not available'}</td>
                             <td>{isCollegeStudent ? 'College' : 'Hustler'}</td>
@@ -995,11 +1001,13 @@ export function EnrollmentManagement({ onLogout }) {
                                 ? entry.collegeId?.name || entry.collegeId?.collegeName || entry.collegeId?.title || 'Not available'
                                 : '—'}
                             </td>
+                            <td>{selectedCourse.title || 'Untitled course'}</td>
                             <td>
-                              {entry.createdAt && !Number.isNaN(new Date(entry.createdAt).getTime())
-                                ? new Date(entry.createdAt).toLocaleString()
+                              {enrollmentDate && !Number.isNaN(parsedEnrollmentDate.getTime())
+                                ? parsedEnrollmentDate.toLocaleString()
                                 : 'Not available'}
                             </td>
+                            <td>{entry.status || 'enrolled'}</td>
                           </tr>
                         )
                       })}

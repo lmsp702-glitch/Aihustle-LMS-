@@ -90,6 +90,15 @@ def _course_completion_counts():
                         "onNull": 0,
                     }
                 },
+                "_completedActivityCount": {
+                    "$size": {
+                        "$cond": [
+                            {"$isArray": "$completedLessonIds"},
+                            "$completedLessonIds",
+                            [],
+                        ]
+                    }
+                },
             }
         },
         {
@@ -109,13 +118,8 @@ def _course_completion_counts():
                             {
                                 "case": {
                                     "$or": [
-                                        {
-                                            "$in": [
-                                                "$_status",
-                                                ["active", "in-progress", "in_progress", "started"],
-                                            ]
-                                        },
                                         {"$gt": ["$_progress", 0]},
+                                        {"$gt": ["$_completedActivityCount", 0]},
                                     ]
                                 },
                                 "then": "in_progress",

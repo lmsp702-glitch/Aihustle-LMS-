@@ -37,6 +37,21 @@ Configure `server/.env` with the Django secret key, MongoDB Atlas URI, database 
 
 The API health endpoint is `/api/health/`, the OpenAPI schema is `/api/schema/`, and Swagger UI is `/api/docs/`.
 
+### Initial main administrator
+
+The admin portal is available at `/admin/login`; successful sign-in opens `/admin/dashboard`. Admin accounts are stored in the existing `users` collection with the `main_admin` role. Public registration cannot create administrator accounts.
+
+To provision the first main administrator, set a unique `MAIN_ADMIN_SETUP_TOKEN` in `server/.env` and run these commands from `server/`:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+python manage.py create_main_admin --name "Platform Admin" --email admin@example.com --username platform.admin
+```
+
+Use the generated value for `MAIN_ADMIN_SETUP_TOKEN`, then enter that setup token when prompted. The command also prompts for the new password twice (minimum 12 characters); credentials are not passed as command-line arguments. Passwords are stored as Django password hashes. The command refuses to create another main administrator once one exists. Remove `MAIN_ADMIN_SETUP_TOKEN` from the environment after provisioning.
+
+Only an authenticated main administrator can use the existing protected endpoint to create college administrators.
+
 Run backend validation from `server/`:
 
 ```powershell

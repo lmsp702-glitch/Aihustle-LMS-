@@ -21,7 +21,6 @@ import {
   isValidAttentionQuestionForLanguages,
   updateAttentionQuestionVersion,
 } from './video-attention-checks.js'
-import AdminCertificateManagement from './AdminCertificateManagement.jsx'
 import './AdminCourseManagement.css'
 
 const defaultCourseCategories = [
@@ -2993,7 +2992,6 @@ export default function AdminCourseManagement({ onLogout }) {
               {cloudinaryHealth === 'unavailable' && <button type="button" onClick={checkCloudinaryHealth}>Retry</button>}
             </div>
             <button type="button" className="ac-button ac-button--gold ac-add-course" onClick={beginNewCourse}><span aria-hidden="true">＋</span> Add new course</button>
-            <button type="button" className="ac-button ac-button--outline" onClick={() => setView('certificate-management')}>Assignment reviews</button>
           </div>
         </div>
         <CourseStats stats={stats} />
@@ -3680,7 +3678,6 @@ export default function AdminCourseManagement({ onLogout }) {
   }
 
   if (view === 'list') return <div className="admin-course-workspace">{renderCourseList()}</div>
-  if (view === 'certificate-management') return <AdminCertificateManagement onBack={() => setView('list')} onLogout={onLogout} />
   if (view === 'category') return <div className="admin-course-workspace">{renderCategoryPicker()}</div>
   if (view === 'preview') return <div className="admin-course-workspace"><PreviewContent course={course} onBack={() => previewFromList ? backToList() : setView('builder')} onEdit={() => { setView('builder'); setStep(1); setPreviewFromList(false) }} onSave={saveCourse} isSaving={isSaving} error={error} /></div>
 

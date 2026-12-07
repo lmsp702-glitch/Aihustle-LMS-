@@ -360,6 +360,213 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 404)
         self.assertIn("français", response.json()["message"])
 
+    def test_course_recommendations_use_completed_course_skills_and_exclude_enrolled_courses(self):
+        completed_course_id = ObjectId()
+        recommended_course_id = ObjectId()
+        enrolled_course_id = ObjectId()
+        courses = [
+            {
+                "_id": completed_course_id,
+                "title": "Python Foundations",
+                "status": "published",
+                "category": "Programming",
+                "skills": ["Python", "Data Analysis"],
+                "tags": ["analytics"],
+            },
+            {
+                "_id": recommended_course_id,
+                "title": "Machine Learning with Python",
+                "status": "published",
+                "category": "Programming",
+                "skills": ["Python", "Machine Learning"],
+                "tags": ["analytics"],
+            },
+            {
+                "_id": enrolled_course_id,
+                "title": "Enrolled Course",
+                "status": "published",
+                "skills": ["Python"],
+            },
+            {
+                "_id": ObjectId(),
+                "title": "Unrelated Design Course",
+                "status": "published",
+                "category": "Design",
+                "skills": ["User Experience"],
+                "learningObjectives": ["Design user interfaces"],
+            },
+        ]
+        enrollments = [
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(completed_course_id),
+                "status": "completed",
+            },
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(enrolled_course_id),
+                "status": "in_progress",
+            },
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(ObjectId()),
+                "status": "completed",
+            },
+        ]
+        courses_collection = self._collection("courses")
+        courses_collection.find.return_value.limit.return_value = courses
+        enrollment_collection = self._collection("enrollments")
+        enrollment_collection.find.return_value.limit.return_value = enrollments
+
+        response = self._request("get", "/api/courses/recommendations")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["completedCourseCount"], 1)
+        self.assertEqual(
+            [course["id"] for course in body["recommendations"]],
+            [str(recommended_course_id)],
+        )
+        recommendation = body["recommendations"][0]
+        self.assertEqual(recommendation["relatedSkills"], ["Python"])
+        self.assertEqual(recommendation["newSkills"], ["Machine Learning"])
+        self.assertEqual(
+            recommendation["basedOnCourses"],
+            [{
+                "id": str(completed_course_id),
+                "title": "Python Foundations",
+                "complements": "Shares course-listed skills: Python.",
+            }],
+        )
+        enrollment_query = enrollment_collection.find.call_args.args[0]
+        self.assertIn({"studentId": str(self.user_id)}, enrollment_query["$or"])
+
+    def test_recommendations_personalize_by_history_and_use_beginner_courses_without_history(self):
+        marketing_course_id = ObjectId()
+        seo_course_id = ObjectId()
+        campaign_analytics_id = ObjectId()
+        python_beginner_id = ObjectId()
+        python_advanced_id = ObjectId()
+        content_strategy_id = ObjectId()
+        courses = [
+            {
+                "_id": marketing_course_id,
+                "title": "Digital Marketing Foundations",
+                "status": "draft",
+                "category": "Marketing",
+                "skills": ["SEO", "Content Strategy"],
+                "learningObjectives": ["Plan digital marketing campaigns"],
+                "tags": ["marketing strategy"],
+            },
+            {
+                "_id": seo_course_id,
+                "title": "SEO and Google Analytics",
+                "status": "published",
+                "difficulty": "Advanced",
+                "category": "Marketing",
+                "skills": ["SEO", "Google Analytics"],
+                "learningObjectives": ["Measure digital marketing campaigns"],
+                "tags": ["marketing strategy"],
+            },
+            {
+                "_id": campaign_analytics_id,
+                "title": "Campaign Analytics",
+                "status": "published",
+                "difficulty": "Intermediate",
+                "category": "Analytics",
+                "skills": ["Reporting"],
+                "learningObjectives": ["Measure digital marketing campaigns"],
+            },
+            {
+                "_id": python_beginner_id,
+                "title": "Python Basics",
+                "status": "published",
+                "difficulty": "Beginner",
+                "category": "Programming",
+                "skills": ["Python"],
+            },
+            {
+                "_id": python_advanced_id,
+                "title": "Advanced Python",
+                "status": "published",
+                "difficulty": "Advanced",
+                "category": "Programming",
+                "skills": ["Python", "Data Science"],
+            },
+            {
+                "_id": content_strategy_id,
+                "title": "Content Strategy",
+                "status": "published",
+                "difficulty": "Intermediate",
+                "category": "Marketing",
+                "skills": ["Content Strategy"],
+            },
+        ]
+        courses_collection = self._collection("courses")
+        courses_collection.find.return_value.limit.return_value = courses
+        enrollment_collection = self._collection("enrollments")
+
+        enrollment_collection.find.return_value.limit.return_value = []
+        beginner_response = self._request("get", "/api/courses/recommendations")
+        self.assertEqual(beginner_response.status_code, 200)
+        beginner_recommendations = beginner_response.json()["recommendations"]
+        self.assertEqual([item["id"] for item in beginner_recommendations], [str(python_beginner_id)])
+        self.assertIn("introductory", beginner_recommendations[0]["why"])
+
+        enrollment_collection.find.return_value.limit.return_value = [
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(marketing_course_id),
+                "status": "completed",
+            },
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(content_strategy_id),
+                "status": "in_progress",
+            },
+        ]
+        marketing_response = self._request("get", "/api/courses/recommendations")
+        self.assertEqual(marketing_response.status_code, 200)
+        marketing_recommendations = marketing_response.json()["recommendations"]
+        self.assertEqual(
+            [item["id"] for item in marketing_recommendations],
+            [str(seo_course_id), str(campaign_analytics_id)],
+        )
+        self.assertIn("SEO", marketing_recommendations[0]["why"])
+        self.assertIn("learning outcomes", marketing_recommendations[1]["why"])
+
+        python_user_id = ObjectId()
+        python_token = jwt.encode(
+            {"sub": str(python_user_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {python_token}")
+        self.auth_users.find_one.return_value = {
+            **self.user_document,
+            "_id": python_user_id,
+            "email": "python-learner@example.com",
+        }
+        enrollment_collection.find.return_value.limit.return_value = [{
+            "_id": ObjectId(),
+            "studentId": str(python_user_id),
+            "courseId": str(python_beginner_id),
+            "status": "completed",
+        }]
+        python_response = self._request("get", "/api/courses/recommendations")
+        self.assertEqual(python_response.status_code, 200)
+        python_recommendations = python_response.json()["recommendations"]
+        self.assertEqual([item["id"] for item in python_recommendations], [str(python_advanced_id)])
+        self.assertIn("Python", python_recommendations[0]["why"])
+        python_enrollment_query = enrollment_collection.find.call_args.args[0]
+        self.assertIn({"studentId": str(python_user_id)}, python_enrollment_query["$or"])
+
     def test_dashboard_endpoints_return_expected_empty_json_shapes(self):
         cases = [
             ("/api/enrollments/me", "enrollments"),
@@ -559,6 +766,99 @@ class StudentApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"notifications": [], "unreadCount": 0})
+
+    def test_main_admin_notification_history_includes_old_records_and_marks_read(self):
+        self.user_document["role"] = "main_admin"
+        token = jwt.encode(
+            {"sub": str(self.user_id), "role": "main_admin", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        notification_id = ObjectId()
+        records = [
+            {
+                "_id": ObjectId(),
+                "recipientRole": "main_admin",
+                "recipientId": self.user_id,
+                "type": "independent_student_registered",
+                "title": "Earlier registration",
+                "message": "A student registered earlier.",
+                "isRead": True,
+                "readAt": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                "createdAt": datetime(2026, 12, 1, tzinfo=timezone.utc),
+                "deletedAt": None,
+            },
+            {
+                "_id": notification_id,
+                "recipientId": str(self.user_id),
+                "type": "independent_student_registered",
+                "title": "New registration",
+                "message": "A student registered.",
+                "isRead": False,
+                "readAt": None,
+                "createdAt": datetime(2026, 12, 2, tzinfo=timezone.utc),
+                "deletedAt": None,
+            },
+        ]
+        notifications = self._collection("notifications")
+        cursors = []
+
+        def find_notifications(_query):
+            cursor = MagicMock()
+            cursor.sort.return_value = cursor
+            cursor.__iter__.return_value = iter(records)
+            cursors.append(cursor)
+            return cursor
+
+        notifications.find.side_effect = find_notifications
+
+        response = self._request("get", "/api/notifications/me")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(
+            [notification["title"] for notification in body["notifications"]],
+            ["Earlier registration", "New registration"],
+        )
+        self.assertEqual(body["unreadCount"], 1)
+        self.assertTrue(body["notifications"][0]["isRead"])
+        self.assertFalse(body["notifications"][1]["isRead"])
+        notifications.find.assert_called_once()
+        cursors[0].limit.assert_not_called()
+
+        def mark_notification(_query, update, **_kwargs):
+            records[1].update(update["$set"])
+            return records[1]
+
+        notifications.find_one_and_update.side_effect = mark_notification
+        marked = self._request(
+            "patch",
+            f"/api/notifications/{notification_id}/read",
+            {},
+            format="json",
+        )
+        self.assertEqual(marked.status_code, 200)
+        update_query, update = notifications.find_one_and_update.call_args.args[:2]
+        self.assertEqual(update["$set"]["isRead"], True)
+        self.assertEqual(update["$set"]["readAt"].tzinfo, timezone.utc)
+
+        def contains_recipient(query):
+            if isinstance(query, dict):
+                if query.get("recipientId") in {self.user_id, str(self.user_id)}:
+                    return True
+                return any(contains_recipient(value) for value in query.values())
+            if isinstance(query, list):
+                return any(contains_recipient(value) for value in query)
+            return False
+
+        self.assertTrue(contains_recipient(update_query))
+
+        refreshed = self._request("get", "/api/notifications/me")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertEqual(refreshed.json()["unreadCount"], 0)
+        self.assertTrue(refreshed.json()["notifications"][1]["isRead"])
+        cursors[1].limit.assert_not_called()
 
     def test_student_notifications_include_legacy_records_and_count_unread(self):
         notifications = self._collection("notifications")

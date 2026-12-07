@@ -1457,6 +1457,24 @@
   outline-offset: 3px;
 }
 
+.auth-mode-prompt a {
+  color: #347466;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.auth-mode-prompt a:hover {
+  color: #245c51;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-mode-prompt a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid #55998a;
+  outline-offset: 3px;
+}
+
 .terms-note {
   margin: 21px 0 0;
   color: #9a9a91;

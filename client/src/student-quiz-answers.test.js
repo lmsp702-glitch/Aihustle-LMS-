@@ -111,19 +111,24 @@ test('tracks saved, opened, and unopened question states from confirmed answers'
     type: 'multiple-select',
     options: ['A', 'B', 'C'],
   }
+  const unopenedQuestion = {
+    ...question,
+    _id: 'abcdef0123456789abcdef02',
+  }
   const selectedAnswers = { [getQuestionKey(question)]: [0, 2] }
 
-  assert.equal(getQuizQuestionStatus(question, 0, new Set([0]), selectedAnswers, {}), 'opened')
+  assert.equal(getQuizQuestionStatus(question, 0, new Set([0]), selectedAnswers, {}), 'selected')
+  assert.equal(getQuizQuestionStatus(question, 0, new Set([0]), {}, {}), 'opened')
   assert.equal(
     getQuizQuestionStatus(question, 0, new Set(), selectedAnswers, { [getQuestionKey(question)]: [0, 2] }),
     'saved',
   )
-  assert.equal(getQuizQuestionStatus(question, 1, new Set(), selectedAnswers, {}), 'unopened')
+  assert.equal(getQuizQuestionStatus(unopenedQuestion, 1, new Set(), selectedAnswers, {}), 'unopened')
 
   const changedAnswers = updateQuizAnswerMap(selectedAnswers, question, 1)
   assert.equal(
     getQuizQuestionStatus(question, 0, new Set([0]), changedAnswers, { [getQuestionKey(question)]: [0, 2] }),
-    'opened',
+    'selected',
   )
   assert.equal(
     isQuizAnswerSaved(question, changedAnswers, { [getQuestionKey(question)]: changedAnswers[getQuestionKey(question)] }),

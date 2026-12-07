@@ -301,6 +301,31 @@ def _id_string(value):
     return str(value) if value is not None else ""
 
 
+_UNAVAILABLE_STUDENT_FIELDS = {
+    "email not available",
+    "n/a",
+    "name not available",
+    "not available",
+    "not provided",
+    "not set",
+    "null",
+    "none",
+    "unknown",
+    "unavailable",
+    "undefined",
+}
+
+
+def _available_student_field(*values):
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value and value.casefold() not in _UNAVAILABLE_STUDENT_FIELDS:
+            return value
+    return ""
+
+
 def _json_value(value):
     if isinstance(value, ObjectId):
         return str(value)
@@ -429,6 +454,72 @@ class AdminStudentDirectoryView(GenericAPIView):
             "page": page,
             "pageSize": page_size,
         })
+
+
+class AdminStudentReferralCodesView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsMainAdmin]
+
+    def get(self, request, student_id):
+        student_type = request.query_params.get("studentType", "").strip()
+        if student_type not in {"college", "independent"}:
+            return Response(
+                {"message": "A valid student type is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        student_ids = [student_id]
+        try:
+            student_ids.append(ObjectId(student_id))
+        except (InvalidId, TypeError):
+            pass
+
+        try:
+            student = collection("users").find_one({
+                "_id": {"$in": student_ids},
+                "role": "student",
+            })
+            if student is None or _student_type(student) != student_type:
+                return Response(
+                    {"message": "Student not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            owner_query = {
+                "$or": [
+                    {field: value}
+                    for field in ("studentId", "student_id", "userId", "user_id")
+                    for value in student_ids
+                ]
+            }
+            records = collection("referral_codes").find(owner_query).sort(
+                [("createdAt", -1), ("created_at", -1)]
+            ).limit(100)
+            codes = []
+            for record in records:
+                item = _json_value(dict(record))
+                item.setdefault("createdAt", item.get("created_at"))
+                item.setdefault("expiresAt", item.get("expires_at"))
+                item.setdefault("status", "active")
+                used_by = item.get("usedBy") or item.get("used_by")
+                item["usedBy"] = used_by if isinstance(used_by, list) else []
+                use_count = item.get("uses", 0)
+                item["hasUsedBy"] = bool(
+                    item["usedBy"]
+                    or (isinstance(use_count, (int, float)) and use_count > 0)
+                    or str(item["status"]).lower() in {"used", "redeemed"}
+                )
+                codes.append(item)
+        except (PyMongoError, RuntimeError):
+            logger.exception(
+                "Could not load referral codes for an admin student view.",
+                extra={"student_id": student_id},
+            )
+            return Response(
+                {"message": "Student referral codes could not be loaded. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response({"codes": codes})
 
 
 class AdminCollegeDirectoryView(GenericAPIView):
@@ -701,6 +792,94 @@ def _assign_saved_quiz_ids(course):
             _ensure_saved_quiz_id(quiz)
 
 
+def _course_content_items(course):
+    items = []
+    seen = set()
+
+    def add(content_type, item, location):
+        if not isinstance(item, dict):
+            return
+        item_id = item.get("_id") or item.get("id")
+        title = item.get("title") or item.get("name") or ""
+        key = (
+            (content_type, str(item_id))
+            if item_id is not None
+            else (content_type, str(title).strip().casefold() or location)
+        )
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({
+            "id": str(item_id) if item_id is not None else "",
+            "type": content_type,
+            "title": str(title).strip() or content_type.title(),
+        })
+
+    for index, lesson in enumerate(course.get("lessons", []) or []):
+        add("lesson", lesson, f"course-lesson-{index}")
+    for index, video in enumerate(course.get("videoLessons", []) or []):
+        add("video", video, f"course-video-{index}")
+    for index, quiz in enumerate(course.get("quizzes", []) or []):
+        add("quiz", quiz, f"course-quiz-{index}")
+    for index, assignment in enumerate(course.get("assignments", []) or []):
+        add("assignment", assignment, f"course-assignment-{index}")
+
+    for module_index, module in enumerate(course.get("modules", []) or []):
+        if not isinstance(module, dict):
+            continue
+        for index, lesson in enumerate(module.get("lessons", []) or []):
+            add("lesson", lesson, f"module-{module_index}-lesson-{index}")
+        for index, video in enumerate(module.get("videoLessons", []) or []):
+            add("video", video, f"module-{module_index}-video-{index}")
+        for index, assignment in enumerate(module.get("assignments", []) or []):
+            add("assignment", assignment, f"module-{module_index}-assignment-{index}")
+        if isinstance(module.get("quiz"), dict):
+            add("quiz", module["quiz"], f"module-{module_index}-quiz")
+        for index, content in enumerate(module.get("contentItems", []) or []):
+            if not isinstance(content, dict):
+                continue
+            content_type = str(content.get("type") or "").strip().lower().replace("_", "-")
+            type_map = {
+                "video": "video",
+                "video-lesson": "video",
+                "lesson": "lesson",
+                "quiz": "quiz",
+                "assignment": "assignment",
+            }
+            normalized_type = type_map.get(content_type)
+            if not normalized_type:
+                continue
+            nested_key = {
+                "lesson": "lesson",
+                "quiz": "quiz",
+                "assignment": "assignment",
+            }.get(normalized_type)
+            nested = content.get(nested_key) if nested_key else None
+            item = {**nested, **content} if isinstance(nested, dict) else content
+            add(normalized_type, item, f"module-{module_index}-content-{index}")
+    return items
+
+
+def _content_update_history(existing_course, course_data, now, action="updated"):
+    previous_items = _course_content_items(existing_course or {})
+    previous_keys = {
+        (item["type"], item["id"] or item["title"].casefold())
+        for item in previous_items
+    }
+    added = [
+        item for item in _course_content_items(course_data)
+        if (item["type"], item["id"] or item["title"].casefold()) not in previous_keys
+    ]
+    history = existing_course.get("contentUpdateHistory", []) if existing_course else []
+    if not isinstance(history, list):
+        history = []
+    return [{
+        "updatedAt": now,
+        "action": action,
+        "added": added,
+    }, *[entry for entry in history if isinstance(entry, dict)][:19]]
+
+
 class AdminCourseDirectoryView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsMainAdmin]
     serializer_class = AdminDirectoryResponseSerializer
@@ -735,13 +914,19 @@ class AdminCourseDirectoryView(GenericAPIView):
     def post(self, request):
         serializer = AdminCourseWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        now = datetime.now(timezone.utc)
         course = {
             **serializer.validated_data,
-            "created_at": datetime.now(timezone.utc),
+            "created_at": now,
             "created_by": str(request.user.id),
         }
         _assign_saved_assignment_ids(course)
         _assign_saved_quiz_ids(course)
+        course["contentUpdateHistory"] = [{
+            "updatedAt": now,
+            "action": "created",
+            "added": _course_content_items(course),
+        }]
         try:
             result = collection("courses").insert_one(course)
         except (PyMongoError, RuntimeError):
@@ -775,6 +960,22 @@ class AdminCourseDetailView(GenericAPIView):
         course_queries.append({"_id": course_id})
         try:
             courses = collection("courses")
+            existing_course = None
+            for course_query in course_queries:
+                existing_course = courses.find_one(course_query)
+                if existing_course is not None:
+                    break
+            if existing_course is None:
+                return Response(
+                    {"detail": "Course not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            now = datetime.now(timezone.utc)
+            course_data["contentUpdateHistory"] = _content_update_history(
+                existing_course,
+                course_data,
+                now,
+            )
             course = None
             for course_query in course_queries:
                 course = courses.find_one_and_update(
@@ -782,7 +983,7 @@ class AdminCourseDetailView(GenericAPIView):
                     {
                         "$set": {
                             **course_data,
-                            "updated_at": datetime.now(timezone.utc),
+                            "updated_at": now,
                         }
                     },
                     return_document=ReturnDocument.AFTER,
@@ -925,14 +1126,31 @@ class AdminEnrollmentDirectoryView(GenericAPIView):
     def get(self, request):
         users = {}
         for user in collection("users").find(
-            {},
+            {"role": "student"},
             {"password": 0, "password_hash": 0, "passwordHash": 0},
         ).limit(20000):
             user_id = _id_string(user.get("_id"))
+            if not user_id:
+                continue
+            full_name = _available_student_field(
+                user.get("fullName"),
+                user.get("full_name"),
+                user.get("name"),
+            )
+            name = _available_student_field(
+                user.get("name"),
+                user.get("fullName"),
+                user.get("full_name"),
+            )
+            email = _available_student_field(user.get("email"))
+            if not full_name or not name or not email:
+                continue
             users[user_id] = {
                 "_id": user_id,
-                "name": user.get("name") or user.get("fullName") or "",
-                "email": user.get("email", ""),
+                "name": name,
+                "fullName": full_name,
+                "email": email,
+                "studentId": user.get("studentId") or user.get("student_id") or "",
                 "studentType": _student_type(user),
             }
 
@@ -962,9 +1180,18 @@ class AdminEnrollmentDirectoryView(GenericAPIView):
                 raw_course_id = raw_course_id.get("_id") or raw_course_id.get("id")
             user_id = _id_string(raw_user_id)
             course_id = _id_string(raw_course_id)
+            student = users.get(user_id)
+            if student is None:
+                continue
             enrollment["_id"] = _id_string(enrollment.get("_id"))
-            enrollment["userId"] = users.get(user_id, {"_id": user_id})
+            enrollment["userId"] = student
             enrollment["courseId"] = courses.get(course_id, {"_id": course_id})
+            enrollment["enrollmentDate"] = (
+                enrollment.get("enrollmentDate")
+                or enrollment.get("enrolledAt")
+                or enrollment.get("createdAt")
+                or enrollment.get("created_at")
+            )
             enrollment.setdefault("status", "enrolled")
             enrollments.append(enrollment)
         return Response({"enrollments": enrollments})

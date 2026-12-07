@@ -80,11 +80,20 @@ class AdminSettingsWriteSerializer(serializers.Serializer):
 
 
 class AdminSettingsProfileSerializer(serializers.Serializer):
-    displayName = serializers.CharField(min_length=2, max_length=120, trim_whitespace=True)
+    displayName = serializers.CharField(min_length=2, max_length=120, trim_whitespace=True, required=False)
+    fullName = serializers.CharField(min_length=2, max_length=120, trim_whitespace=True, required=False)
     username = serializers.RegexField(r"^[A-Za-z0-9._-]{3,30}$", trim_whitespace=True)
+    phone = serializers.CharField(max_length=40, allow_blank=True, required=False, trim_whitespace=True)
 
     def validate_username(self, value):
         return value.lower()
+
+    def validate(self, attrs):
+        display_name = attrs.get("displayName", attrs.get("fullName"))
+        if display_name is None:
+            raise serializers.ValidationError({"displayName": "This field is required."})
+        attrs["displayName"] = display_name
+        return attrs
 
 
 class AdminPasswordChangeSerializer(serializers.Serializer):
@@ -116,14 +125,18 @@ def _settings_snapshot(document):
 def _admin_account(document):
     if not document:
         return None
+    name = document.get("fullName") or document.get("name") or ""
     return {
-        "name": document.get("fullName") or document.get("name") or "",
+        "name": name,
+        "fullName": name,
         "username": document.get("username") or "",
         "email": document.get("email") or "",
+        "phone": document.get("phone") or "",
         "accountType": "Platform Admin" if document.get("role") == "main_admin" else document.get("accountType") or "",
         "role": document.get("role") or "",
         "avatarUrl": document.get("avatarUrl") or "",
         "hasPassword": bool(document.get("password_hash")),
+        "isActive": document.get("is_active", document.get("isActive", True)) is not False,
     }
 
 
@@ -179,6 +192,12 @@ class AdminSettingsProfileView(APIView):
     permission_classes = [IsAuthenticated, IsMainAdmin]
     parser_classes = [JSONParser]
 
+    def get(self, request):
+        user = collection("users").find_one({"_id": ObjectId(request.user.id)})
+        if user is None:
+            return Response({"message": "Administrator account could not be found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"account": _admin_account(user)})
+
     def patch(self, request):
         serializer = AdminSettingsProfileSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -201,6 +220,11 @@ class AdminSettingsProfileView(APIView):
                     "name": serializer.validated_data["displayName"],
                     "fullName": serializer.validated_data["displayName"],
                     "username": username,
+                    **(
+                        {"phone": serializer.validated_data["phone"]}
+                        if "phone" in serializer.validated_data
+                        else {}
+                    ),
                 }},
             )
         except DuplicateKeyError:
@@ -215,6 +239,11 @@ class AdminSettingsProfileView(APIView):
             "name": serializer.validated_data["displayName"],
             "fullName": serializer.validated_data["displayName"],
             "username": username,
+            **(
+                {"phone": serializer.validated_data["phone"]}
+                if "phone" in serializer.validated_data
+                else {}
+            ),
         })
         return Response({"account": account, "message": "Account information saved."})
 

@@ -2982,6 +2982,76 @@ class HustlerApprovalApiTests(SimpleTestCase):
         self.assertEqual(response.json()["courseCompletion"]["totalEnrollments"], 0)
 
     @patch("admin_api.dashboard_views.collection")
+    def test_admin_overview_returns_all_course_completion_categories(self, collection):
+        users = MagicMock()
+        colleges = MagicMock()
+        courses = MagicMock()
+        enrollments = MagicMock()
+        user_cursor = MagicMock()
+        user_cursor.sort.return_value = user_cursor
+        user_cursor.limit.return_value = []
+        course_cursor = MagicMock()
+        course_cursor.sort.return_value = course_cursor
+        course_cursor.limit.return_value = []
+        users.find.return_value = user_cursor
+        courses.find.return_value = course_cursor
+        users.count_documents.return_value = 0
+        colleges.count_documents.return_value = 0
+        courses.count_documents.return_value = 0
+        enrollment_records = [
+            {"status": "completed", "courseProgress": 100, "completedLessonIds": ["lesson-1"]},
+            {"status": "in-progress", "courseProgress": 25, "completedLessonIds": []},
+            {"status": "in-progress", "courseProgress": 0, "completedLessonIds": ["lesson-2"]},
+            {"status": "in-progress", "courseProgress": 0, "completedLessonIds": []},
+        ]
+
+        def aggregate_course_progress(_pipeline):
+            counts = {
+                "completedEnrollments": 0,
+                "inProgressEnrollments": 0,
+                "notStartedEnrollments": 0,
+                "totalEnrollments": len(enrollment_records),
+            }
+            for enrollment in enrollment_records:
+                status_value = enrollment.get("status")
+                progress = enrollment.get("courseProgress", 0)
+                if status_value in {"complete", "completed"} or progress >= 100:
+                    counts["completedEnrollments"] += 1
+                elif progress > 0 or enrollment.get("completedLessonIds"):
+                    counts["inProgressEnrollments"] += 1
+                else:
+                    counts["notStartedEnrollments"] += 1
+            return [{"_id": None, **counts}]
+
+        enrollments.aggregate.side_effect = aggregate_course_progress
+        collections = {
+            "users": users,
+            "colleges": colleges,
+            "courses": courses,
+            "enrollments": enrollments,
+        }
+        collection.side_effect = collections.__getitem__
+
+        response = self._request("get", "/api/admin/overview")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["courseCompletion"], {
+            "completedEnrollments": 1,
+            "inProgressEnrollments": 2,
+            "notStartedEnrollments": 1,
+            "totalEnrollments": 4,
+        })
+        pipeline = enrollments.aggregate.call_args.args[0]
+        in_progress_condition = pipeline[1]["$project"]["state"]["$switch"]["branches"][1]["case"]["$or"]
+        self.assertIn({"$gt": ["$_progress", 0]}, in_progress_condition)
+        self.assertIn({"$gt": ["$_completedActivityCount", 0]}, in_progress_condition)
+        self.assertNotIn(
+            {"$in": ["$_status", ["active", "in-progress", "in_progress", "started"]]},
+            in_progress_condition,
+        )
+        self.assertEqual(pipeline[1]["$project"]["state"]["$switch"]["default"], "not_started")
+
+    @patch("admin_api.dashboard_views.collection")
     def test_admin_engagement_returns_requested_period_buckets(self, collection):
         collection.return_value.count_documents.return_value = 0
 
@@ -3022,6 +3092,167 @@ class HustlerApprovalApiTests(SimpleTestCase):
         self.assertEqual(response.json()["students"][0]["studentType"], "independent")
         self.assertEqual(response.json()["students"][0]["approvalStatus"], "pending")
         self.assertNotIn("password_hash", response.content.decode())
+
+    @patch("admin_api.directory_views.collection")
+    def test_student_referral_codes_route_returns_codes_for_the_selected_student(self, collection):
+        student_id = ObjectId()
+        student = {
+            "_id": student_id,
+            "role": "student",
+            "studentType": "independent",
+        }
+        code = {
+            "_id": ObjectId(),
+            "studentId": str(student_id),
+            "code": "A7K2P9",
+            "status": "active",
+            "createdAt": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "expiresAt": datetime(2026, 12, 16, tzinfo=timezone.utc),
+            "uses": 1,
+            "usedBy": [{
+                "id": ObjectId(),
+                "fullName": "Referred Learner",
+                "email": "referred@example.com",
+                "registeredAt": datetime(2026, 12, 2, tzinfo=timezone.utc),
+                "registrationStatus": "approved",
+            }],
+        }
+        users = MagicMock()
+        users.find_one.return_value = student
+        codes = MagicMock()
+        cursor = MagicMock()
+        cursor.sort.return_value = cursor
+        cursor.limit.return_value = cursor
+        cursor.__iter__.return_value = iter([code])
+        codes.find.return_value = cursor
+        collection.side_effect = lambda name: {
+            "users": users,
+            "referral_codes": codes,
+        }[name]
+
+        response = self._request(
+            "get",
+            f"/api/admin/students/{student_id}/referral-codes?studentType=independent",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        referral = response.json()["codes"][0]
+        self.assertEqual(referral["code"], "A7K2P9")
+        self.assertEqual(referral["createdAt"], "2026-12-01T00:00:00Z")
+        self.assertTrue(referral["hasUsedBy"])
+        self.assertEqual(referral["usedBy"][0]["email"], "referred@example.com")
+        student_query = users.find_one.call_args.args[0]
+        self.assertIn(student_id, student_query["_id"]["$in"])
+        self.assertIn(str(student_id), student_query["_id"]["$in"])
+        owner_query = codes.find.call_args.args[0]
+        self.assertIn({"studentId": str(student_id)}, owner_query["$or"])
+
+    @patch("admin_api.directory_views.collection")
+    def test_student_referral_codes_route_requires_a_matching_student_type(self, collection):
+        student_id = ObjectId()
+        collection.return_value.find_one.return_value = {
+            "_id": student_id,
+            "role": "student",
+            "studentType": "independent",
+        }
+
+        response = self._request(
+            "get",
+            f"/api/admin/students/{student_id}/referral-codes?studentType=college",
+        )
+
+        self.assertEqual(response.status_code, 404)
+        collection.return_value.find.assert_not_called()
+
+    @patch("admin_api.report_views._student_list_summary")
+    @patch("admin_api.report_views._find_student")
+    @patch("admin_api.report_views.collection")
+    def test_student_details_route_returns_student_course_and_referral_summary(
+        self,
+        collection,
+        find_student,
+        student_list_summary,
+    ):
+        student_id = ObjectId()
+        owner_id = ObjectId()
+        student = {
+            "_id": student_id,
+            "role": "student",
+            "studentType": "independent",
+            "name": "Learner",
+            "email": "learner@example.com",
+            "studentId": "STU-100",
+            "referralCodeUsed": "A7K2P9",
+        }
+        owner = {
+            "_id": owner_id,
+            "role": "student",
+            "fullName": "Referrer",
+            "email": "referrer@example.com",
+            "studentId": "STU-200",
+        }
+        referrals = MagicMock()
+        referrals.find.return_value.limit.return_value = [
+            {"status": "completed"},
+            {"status": "pending"},
+        ]
+        referral_codes = MagicMock()
+        referral_codes.find_one.return_value = {"studentId": str(owner_id)}
+        collection.side_effect = lambda name: {
+            "referrals": referrals,
+            "referral_codes": referral_codes,
+        }[name]
+        find_student.side_effect = [student, owner]
+        student_list_summary.return_value = {
+            "enrolledCourses": 3,
+            "completedCourses": 1,
+            "courseRecords": [{
+                "courseId": "course-1",
+                "courseName": "Python",
+                "progress": {
+                    "completedCount": 2,
+                    "totalCount": 4,
+                    "percentage": 50,
+                    "status": "in-progress",
+                },
+            }],
+        }
+
+        response = self._request(
+            "get",
+            f"/api/admin/students/{student_id}/details?studentType=independent",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["student"]["fullName"], "Learner")
+        self.assertEqual(payload["student"]["referralCodeOwner"]["fullName"], "Referrer")
+        self.assertEqual(payload["summary"], {
+            "coursesAssigned": 3,
+            "coursesEnrolled": 3,
+            "coursesCompleted": 1,
+            "studentsReferred": 2,
+            "successfulReferrals": 1,
+            "pendingReferrals": 1,
+        })
+        self.assertEqual(payload["courseProgress"][0]["courseName"], "Python")
+        self.assertEqual(payload["courseProgress"][0]["progress"]["percentage"], 50)
+        referrals.find.assert_called_once()
+
+    @patch("admin_api.report_views._find_student")
+    def test_student_details_route_requires_matching_student_type(self, find_student):
+        find_student.return_value = {
+            "_id": ObjectId(),
+            "role": "student",
+            "studentType": "independent",
+        }
+
+        response = self._request(
+            "get",
+            f"/api/admin/students/{find_student.return_value['_id']}/details?studentType=college",
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     @patch("admin_api.directory_views.collection")
     def test_course_directory_returns_courses_and_expected_statistics(self, collection):
@@ -3079,6 +3310,7 @@ class HustlerApprovalApiTests(SimpleTestCase):
         user_cursor.limit.return_value = [{
             "_id": student_id,
             "name": "Learner",
+            "email": "learner@example.com",
             "role": "student",
         }]
         course_cursor = MagicMock()
@@ -3093,6 +3325,7 @@ class HustlerApprovalApiTests(SimpleTestCase):
             "userId": student_id,
             "courseId": str(course_id),
             "status": "in-progress",
+            "createdAt": datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc),
         }]
         users = MagicMock(find=MagicMock(return_value=user_cursor))
         courses = MagicMock(find=MagicMock(return_value=course_cursor))
@@ -3108,8 +3341,115 @@ class HustlerApprovalApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         item = response.json()["enrollments"][0]
         self.assertEqual(item["userId"]["name"], "Learner")
+        self.assertEqual(item["userId"]["fullName"], "Learner")
+        self.assertEqual(item["userId"]["email"], "learner@example.com")
         self.assertEqual(item["courseId"]["title"], "Course")
         self.assertEqual(item["status"], "in-progress")
+        self.assertEqual(item["enrollmentDate"], "2026-12-01T10:30:00Z")
+
+    @patch("admin_api.directory_views.collection")
+    def test_enrollment_directory_excludes_students_with_unavailable_details(self, collection):
+        course_id = ObjectId()
+        valid_student_id = ObjectId()
+        null_name_id = ObjectId()
+        missing_name_id = ObjectId()
+        unavailable_name_id = ObjectId()
+        empty_email_id = ObjectId()
+        null_email_id = ObjectId()
+        unavailable_email_id = ObjectId()
+        missing_student_id = ObjectId()
+        students = [
+            {
+                "_id": valid_student_id,
+                "role": "student",
+                "name": "Learner",
+                "email": "learner@example.com",
+            },
+            {
+                "_id": null_name_id,
+                "role": "student",
+                "name": None,
+                "email": "null-name@example.com",
+            },
+            {
+                "_id": missing_name_id,
+                "role": "student",
+                "name": " ",
+                "email": "missing-name@example.com",
+            },
+            {
+                "_id": unavailable_name_id,
+                "role": "student",
+                "fullName": "Name not available",
+                "name": "Not available",
+                "email": "unavailable-name@example.com",
+            },
+            {
+                "_id": empty_email_id,
+                "role": "student",
+                "name": "Empty Email",
+                "email": " ",
+            },
+            {
+                "_id": null_email_id,
+                "role": "student",
+                "name": "Null Email",
+                "email": None,
+            },
+            {
+                "_id": unavailable_email_id,
+                "role": "student",
+                "name": "Unavailable Email",
+                "email": "Email not available",
+            },
+        ]
+        user_cursor = MagicMock()
+        user_cursor.limit.return_value = students
+        course_cursor = MagicMock()
+        course_cursor.limit.return_value = [{"_id": course_id, "title": "Course"}]
+        enrollment_cursor = MagicMock()
+        enrollment_cursor.sort.return_value = enrollment_cursor
+        enrollment_cursor.limit.return_value = [
+            {
+                "_id": ObjectId(),
+                "userId": student_id,
+                "courseId": course_id,
+                "status": "in-progress",
+            }
+            for student_id in [
+                valid_student_id,
+                null_name_id,
+                missing_name_id,
+                unavailable_name_id,
+                empty_email_id,
+                null_email_id,
+                unavailable_email_id,
+                missing_student_id,
+            ]
+        ]
+        users = MagicMock(find=MagicMock(return_value=user_cursor))
+        courses = MagicMock(find=MagicMock(return_value=course_cursor))
+        enrollments = MagicMock(find=MagicMock(return_value=enrollment_cursor))
+        collection.side_effect = lambda name: {
+            "users": users,
+            "courses": courses,
+            "enrollments": enrollments,
+        }[name]
+
+        response = self._request("get", "/api/admin/enrollments")
+
+        self.assertEqual(response.status_code, 200)
+        returned_enrollments = response.json()["enrollments"]
+        self.assertEqual(len(returned_enrollments), 1)
+        self.assertEqual(returned_enrollments[0]["userId"]["_id"], str(valid_student_id))
+        self.assertEqual(returned_enrollments[0]["userId"]["fullName"], "Learner")
+        self.assertEqual(returned_enrollments[0]["userId"]["email"], "learner@example.com")
+        users.find.assert_called_once_with(
+            {"role": "student"},
+            {"password": 0, "password_hash": 0, "passwordHash": 0},
+        )
+        users.delete_many.assert_not_called()
+        enrollments.delete_many.assert_not_called()
 
 
 class AdminAssignmentReviewApiTests(SimpleTestCase):
@@ -3288,7 +3628,24 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
             "_id": ObjectId(),
             "studentId": str(self.college_student_id),
         }
-        cursor.sort.return_value = [self.submission, college_submission]
+        approved_submission = {
+            **self.submission,
+            "_id": ObjectId(),
+            "reviewStatus": "approved",
+            "finalMarks": 82,
+        }
+        rejected_submission = {
+            **self.submission,
+            "_id": ObjectId(),
+            "reviewStatus": "rejected",
+            "finalMarks": 42,
+        }
+        cursor.sort.return_value = [
+            self.submission,
+            approved_submission,
+            rejected_submission,
+            college_submission,
+        ]
         submissions = MagicMock(find=MagicMock(return_value=cursor))
         collection.side_effect = lambda name: (
             submissions if name == "submissions" else self._collection_side_effect(name)
@@ -3297,7 +3654,7 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         response = self._request("get", "/api/admin/assignment-reviews")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.json()["reviews"]), 1)
+        self.assertEqual(len(response.json()["reviews"]), 3)
         review = response.json()["reviews"][0]
         self.assertEqual(review["studentName"], "Python Learner")
         self.assertEqual(review["courseName"], "Python Fundamentals")
@@ -3306,6 +3663,13 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(review["status"], "submitted")
         self.assertEqual(review["maximumMarks"], 100)
         self.assertEqual(review["passingMarks"], 70)
+        self.assertEqual(review["studentType"], "hustler")
+        self.assertEqual(response.json()["summary"], {
+            "totalSubmissions": 3,
+            "pendingReviews": 1,
+            "approved": 1,
+            "rejected": 1,
+        })
 
     @patch("admin_api.assignment_review_views.collection")
     def test_admin_review_reads_legacy_snake_case_mark_fields(self, collection):
@@ -3423,9 +3787,21 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertFalse(policy["hasPassed"])
         self.assertIsNone(policy["lockoutUntil"])
 
+    @patch("admin_api.assignment_review_views.urllib.request.urlopen")
+    @patch(
+        "admin_api.assignment_review_views.create_signed_raw_download_url",
+        return_value="https://res.cloudinary.com/test-cloud/raw/upload/signed.pdf",
+    )
     @patch("admin_api.assignment_review_views.is_cloudinary_delivery_url", return_value=True)
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_can_download_hustler_submission_file(self, collection, is_cloudinary_url):
+    def test_admin_can_download_hustler_submission_file(
+        self,
+        collection,
+        is_cloudinary_url,
+        create_signed_download_url,
+        open_file,
+    ):
+        open_file.return_value = BytesIO(b"submission contents")
         collection.side_effect = lambda name: (
             MagicMock(find_one=MagicMock(return_value=self.submission))
             if name == "submissions"
@@ -3437,9 +3813,21 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
             f"/api/admin/assignment-reviews/{self.submission_id}/file",
         )
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response["Location"], self.submission["fileUrl"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn("python_assignment.pdf", response["Content-Disposition"])
+        self.assertEqual(b"".join(response.streaming_content), b"submission contents")
         is_cloudinary_url.assert_called_once_with(self.submission["fileUrl"])
+        create_signed_download_url.assert_called_once_with(
+            self.submission["fileUrl"],
+            None,
+            "pdf",
+            "raw",
+        )
+        open_file.assert_called_once_with(
+            "https://res.cloudinary.com/test-cloud/raw/upload/signed.pdf",
+            timeout=30,
+        )
 
     @patch("admin_api.assignment_review_views.collection")
     def test_admin_review_rejects_marks_above_assignment_points(self, collection):
@@ -3785,6 +4173,7 @@ class AdminSettingsApiTests(SimpleTestCase):
         self.assertEqual(response.json()["account"]["name"], "Updated Platform Admin")
         self.assertEqual(response.json()["account"]["username"], "new.admin")
         self.assertEqual(response.json()["account"]["email"], "admin@example.com")
+        self.assertEqual(response.json()["account"]["fullName"], "Updated Platform Admin")
         self.assertEqual(
             users.update_one.call_args.args[1]["$set"],
             {
@@ -3793,6 +4182,60 @@ class AdminSettingsApiTests(SimpleTestCase):
                 "username": "new.admin",
             },
         )
+
+    def test_admin_profile_update_accepts_full_name_and_saves_phone(self):
+        updated_admin = {
+            **self.admin_document,
+            "name": "Updated Platform Admin",
+            "fullName": "Updated Platform Admin",
+            "username": "new.admin",
+            "phone": "+1 555 234 5678",
+        }
+        users = MagicMock(
+            find_one=MagicMock(side_effect=[self.admin_document, None, updated_admin]),
+            update_one=MagicMock(return_value=MagicMock(matched_count=1)),
+        )
+
+        response = self._settings_request(
+            "patch",
+            "/api/admin/settings/profile",
+            {"users": users},
+            {
+                "fullName": "Updated Platform Admin",
+                "username": "New.Admin",
+                "phone": "+1 555 234 5678",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["account"]["fullName"], "Updated Platform Admin")
+        self.assertEqual(response.json()["account"]["phone"], "+1 555 234 5678")
+        self.assertEqual(
+            users.update_one.call_args.args[1]["$set"]["phone"],
+            "+1 555 234 5678",
+        )
+
+    def test_admin_profile_get_returns_the_authenticated_admin_account(self):
+        admin = {
+            **self.admin_document,
+            "phone": "+1 555 234 5678",
+            "avatarUrl": "https://example.test/admin.png",
+        }
+        users = MagicMock(find_one=MagicMock(return_value=admin))
+
+        response = self._settings_request(
+            "get",
+            "/api/admin/settings/profile",
+            {"users": users},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["account"]["fullName"], "Platform Admin")
+        self.assertEqual(response.json()["account"]["email"], "admin@example.com")
+        self.assertEqual(response.json()["account"]["phone"], "+1 555 234 5678")
+        self.assertEqual(response.json()["account"]["avatarUrl"], "https://example.test/admin.png")
+        self.assertNotIn("password_hash", response.json()["account"])
 
     def test_admin_profile_update_rejects_an_existing_username(self):
         duplicate_user = {"_id": ObjectId(), "username": "already.used"}

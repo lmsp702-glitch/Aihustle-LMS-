@@ -27,14 +27,6 @@ function formatCooldown(seconds) {
   return `${hours}h ${minutes}m ${remainder}s`
 }
 
-function isMissingQuizAnswerMessage(message) {
-  return typeof message === 'string'
-    && (
-      message.startsWith('Save answers for Question')
-      || message === 'Save an answer for every question before submitting the quiz.'
-    )
-}
-
 export default function StudentQuizPanel({
   courseId,
   enrollmentId,
@@ -81,6 +73,7 @@ export default function StudentQuizPanel({
   const [secondsRemaining, setSecondsRemaining] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [savingQuestionId, setSavingQuestionId] = useState('')
+  const [saveFeedback, setSaveFeedback] = useState('')
   const [error, setError] = useState('')
   const [quizStatus, setQuizStatus] = useState(() => ({
     maxAttempts: initialMaxAttempts,
@@ -109,10 +102,18 @@ export default function StudentQuizPanel({
   const currentAnswerIsSaved = isQuizAnswerSaved(currentQuestion, answers, savedAnswers)
   const isFinalQuestion = questionIndex === questionCount - 1
   const hasSavedCurrentSelection = currentAnswerIsSaved && currentSelection.length > 0
+  const hasUnsavedCurrentSelection = currentSelection.length > 0 && !currentAnswerIsSaved
   const questionValidation = validateQuizQuestions(questions)
-  const answeredCount = questions.filter((question, index) => (
-    getQuizQuestionStatus(question, index, openedQuestionIndices, answers, savedAnswers) === 'saved'
-  )).length
+  const answeredCount = questions.filter((question, index) => {
+    const questionStatus = getQuizQuestionStatus(
+      question,
+      index,
+      openedQuestionIndices,
+      answers,
+      savedAnswers,
+    )
+    return questionStatus === 'saved' || questionStatus === 'selected'
+  }).length
   const isLocked = Boolean(quizStatus.lockedUntil && lockSecondsRemaining > 0)
   const maxAttempts = quizStatus.maxAttempts ?? initialMaxAttempts
   const hasAttemptsLeft = quizStatus.attemptsRemaining > 0 && !isLocked && !quizStatus.passed
@@ -271,6 +272,7 @@ export default function StudentQuizPanel({
     answerSaveLock.current = true
     setSavingQuestionId(questionId)
     setError('')
+    setSaveFeedback('')
     try {
       const savedAuth = sessionStorage.getItem('lms.auth')
       const auth = savedAuth ? JSON.parse(savedAuth) : null
@@ -302,7 +304,7 @@ export default function StudentQuizPanel({
         setView('results')
         onAttemptAdded(result.attempt, result.courseProgress)
         onLearningDataChanged()
-        return true
+        return false
       }
       const confirmedAnswer = result.attempt?.answers?.find((answer) => (
         getQuestionKey({ _id: answer.questionId }) === questionId
@@ -322,6 +324,7 @@ export default function StudentQuizPanel({
       savedAnswersRef.current = saved
       setSavedAnswers(saved)
       setActiveAttempt(result.attempt)
+      setSaveFeedback('Answer saved successfully.')
       onAttemptAdded(result.attempt)
       return true
     } catch (saveError) {
@@ -344,6 +347,8 @@ export default function StudentQuizPanel({
     }
     answersRef.current = next
     setAnswers(next)
+    setError('')
+    setSaveFeedback('')
   }
 
   async function startQuiz() {
@@ -356,8 +361,13 @@ export default function StudentQuizPanel({
       return
     }
     quizStartVersion.current += 1
+    timerSubmissionRequested.current = false
+    serverClockAnchor.current = null
+    setSecondsRemaining(null)
+    setServerClockOffset(null)
     setSubmitting(true)
     setError('')
+    setSaveFeedback('')
     try {
       const savedAuth = sessionStorage.getItem('lms.auth')
       const auth = savedAuth ? JSON.parse(savedAuth) : null
@@ -407,7 +417,6 @@ export default function StudentQuizPanel({
       answersRef.current = savedAnswers
       setSavedAnswers(savedAnswers)
       savedAnswersRef.current = savedAnswers
-      timerSubmissionRequested.current = false
       setQuestionIndex(0)
       setOpenedQuestionIndices(new Set([0]))
       setView('quiz')
@@ -423,19 +432,23 @@ export default function StudentQuizPanel({
 
   async function submitQuiz({ automatic = false } = {}) {
     if (!activeAttempt?._id || submitLock.current) return
-    submitLock.current = true
-    quizStartVersion.current += 1
-    setSubmitting(true)
-    setError('')
     const submission = automatic
       ? { answers: [] }
       : buildQuizSubmissionAnswers(questions, savedAnswersRef.current, answersRef.current)
     if (submission.error) {
-      if (!isMissingQuizAnswerMessage(submission.error)) setError(submission.error)
-      submitLock.current = false
-      setSubmitting(false)
+      setError(submission.error)
       return
     }
+    if (
+      !automatic
+      && !window.confirm('Submit this quiz now? You will not be able to change your answers afterward.')
+    ) {
+      return
+    }
+    submitLock.current = true
+    quizStartVersion.current += 1
+    setSubmitting(true)
+    setError('')
     const quizAnswers = submission.answers
     try {
       const savedAuth = sessionStorage.getItem('lms.auth')
@@ -468,7 +481,7 @@ export default function StudentQuizPanel({
       onLearningDataChanged()
     } catch (submitError) {
       const message = submitError instanceof Error ? submitError.message : 'Your quiz answers could not be submitted.'
-      if (!isMissingQuizAnswerMessage(message)) setError(message)
+      setError(message)
       if (automatic) timerSubmissionRequested.current = false
     } finally {
       submitLock.current = false
@@ -482,6 +495,16 @@ export default function StudentQuizPanel({
     setOpenedQuestionIndices((opened) => new Set([...opened, index]))
     setQuestionIndex(index)
   }
+
+  async function saveAndAdvance() {
+    const saved = await saveAnswer(currentQuestion, currentSelection)
+    if (saved && !timerSubmissionRequested.current) openQuestion(questionIndex + 1)
+  }
+
+  useEffect(() => {
+    timerSubmissionRequested.current = false
+    setSecondsRemaining(null)
+  }, [activeAttempt?._id])
 
   useEffect(() => {
     if (view !== 'quiz' || !activeAttempt || timeLimitMinutes <= 0) {
@@ -592,8 +615,10 @@ export default function StudentQuizPanel({
                 savedAnswers,
               )
               const statusLabel = questionStatus === 'saved'
-                ? 'answered'
-                : questionStatus === 'opened' ? 'opened, unanswered' : 'not opened'
+                ? 'answered and saved'
+                : questionStatus === 'selected'
+                  ? 'answered, not saved'
+                  : questionStatus === 'opened' ? 'opened, unanswered' : 'not opened'
               return (
                 <button
                   key={question._id || index}
@@ -638,23 +663,25 @@ export default function StudentQuizPanel({
               Previous
             </button>
             <div className="student-quiz-running__actions-group">
-              <button
-                type="button"
-                className="student-button student-button--secondary"
-                onClick={() => void saveAnswer(currentQuestion, currentSelection)}
-                disabled={
-                  submitting
-                  || quizTimeExpired
-                  || Boolean(savingQuestionId)
-                  || Boolean(questionValidation.error)
-                  || !currentSelection.length
-                  || hasSavedCurrentSelection
-                }
-              >
-                {savingQuestionId === currentQuestionKey
-                  ? 'Saving…'
-                  : hasSavedCurrentSelection ? 'Saved' : 'Save Answer'}
-              </button>
+              {isFinalQuestion && (
+                <button
+                  type="button"
+                  className="student-button student-button--secondary"
+                  onClick={() => void saveAnswer(currentQuestion, currentSelection)}
+                  disabled={
+                    submitting
+                    || quizTimeExpired
+                    || Boolean(savingQuestionId)
+                    || Boolean(questionValidation.error)
+                    || !currentSelection.length
+                    || hasSavedCurrentSelection
+                  }
+                >
+                  {savingQuestionId === currentQuestionKey
+                    ? 'Saving…'
+                    : hasSavedCurrentSelection ? 'Saved' : 'Save Answer'}
+                </button>
+              )}
               {isFinalQuestion ? (
                 <button
                   type="button"
@@ -664,12 +691,31 @@ export default function StudentQuizPanel({
                 >
                   {submitting ? 'Submitting…' : 'Submit Quiz'}
                 </button>
+              ) : hasUnsavedCurrentSelection ? (
+                <button
+                  type="button"
+                  className="student-button"
+                  onClick={() => void saveAndAdvance()}
+                  disabled={
+                    submitting
+                    || quizTimeExpired
+                    || Boolean(savingQuestionId)
+                    || Boolean(questionValidation.error)
+                  }
+                >
+                  {savingQuestionId === currentQuestionKey ? 'Saving…' : 'Save & Next'}
+                </button>
               ) : (
                 <button
                   type="button"
                   className="student-button"
                   onClick={() => openQuestion(questionIndex + 1)}
-                  disabled={submitting || quizTimeExpired || Boolean(questionValidation.error)}
+                  disabled={
+                    submitting
+                    || quizTimeExpired
+                    || Boolean(savingQuestionId)
+                    || Boolean(questionValidation.error)
+                  }
                 >
                   Next
                 </button>
@@ -677,6 +723,9 @@ export default function StudentQuizPanel({
             </div>
           </div>
           <p className="student-quiz-running__hint">You can revisit any question and change your answers before submitting.</p>
+          {saveFeedback && (
+            <p className="student-quiz-running__feedback" role="status">{saveFeedback}</p>
+          )}
         </div>
       )}
 

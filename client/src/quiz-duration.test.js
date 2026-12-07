@@ -39,6 +39,18 @@ test('timer resumes from the saved server deadline and formats as MM:SS', () => 
   assert.equal(formatQuizTimer(65), '01:05')
 })
 
+test('timer starts from the saved deadline and counts down to zero', () => {
+  const startedAt = Date.parse('2026-12-06T09:00:00.000Z')
+  const deadline = getQuizDeadlineMs({
+    startedAt: '2026-12-06T09:00:00.000Z',
+    durationSeconds: 120,
+  }, { timeLimitMinutes: 30 })
+
+  assert.equal(remainingQuizSeconds(deadline, startedAt), 120)
+  assert.equal(remainingQuizSeconds(deadline, startedAt + 1000), 119)
+  assert.equal(remainingQuizSeconds(deadline, deadline), 0)
+})
+
 test('legacy active attempts derive a fixed deadline from their start time', () => {
   const deadline = getQuizDeadlineMs(
     { startedAt: '2026-12-06T09:00:00.000Z', timeLimitMinutes: 12 },
@@ -46,4 +58,29 @@ test('legacy active attempts derive a fixed deadline from their start time', () 
   )
 
   assert.equal(deadline, Date.parse('2026-12-06T09:12:00.000Z'))
+})
+
+test('legacy attempts use createdAt and reject duration values the server ignores', () => {
+  const deadline = getQuizDeadlineMs(
+    {
+      createdAt: '2026-12-06T09:00:00.000Z',
+      durationSeconds: 1,
+      timeLimitMinutes: 12,
+    },
+    { timeLimitMinutes: 30 },
+  )
+
+  assert.equal(deadline, Date.parse('2026-12-06T09:12:00.000Z'))
+})
+
+test('invalid parseable-looking and impossible deadlines fall back to the saved start time', () => {
+  for (const deadlineAt of ['0', '2026-02-31T09:00:00.000Z']) {
+    const deadline = getQuizDeadlineMs({
+      deadlineAt,
+      startedAt: '2026-12-06T09:00:00.000Z',
+      durationSeconds: 60,
+    }, { timeLimitMinutes: 30 })
+
+    assert.equal(deadline, Date.parse('2026-12-06T09:01:00.000Z'))
+  }
 })

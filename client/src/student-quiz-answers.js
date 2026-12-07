@@ -60,6 +60,7 @@ export function getQuizQuestionStatus(question, index, openedQuestionIndices, se
   ) {
     return 'saved'
   }
+  if ((selectedAnswers[questionId] || []).length > 0) return 'selected'
   return openedQuestionIndices.has(index) ? 'opened' : 'unopened'
 }
 

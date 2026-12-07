@@ -25,14 +25,18 @@ async function profileRequest(path, options = {}) {
     headers.set('Content-Type', 'application/json')
   }
   const response = await fetchWithAuth(
-    `${API_BASE_URL}/settings${path}`,
+    `${API_BASE_URL}/admin${path}`,
     { ...options, headers },
     API_BASE_URL,
     headers.get('Authorization')?.replace(/^Bearer\s+/i, ''),
   )
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
-    const error = new Error(result.message || 'The request could not be completed.')
+    const details = result.detail || result.message || result
+    const message = typeof details === 'string'
+      ? details
+      : Object.values(details || {}).flat().filter((value) => typeof value === 'string').join(' ')
+    const error = new Error(message || 'The request could not be completed.')
     error.status = response.status
     throw error
   }
@@ -48,7 +52,7 @@ export default function AdminProfilePage({
   onBack,
 }) {
   const [account, setAccount] = useState(() => user || null)
-  const [isLoading, setIsLoading] = useState(!user?.email)
+  const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [isEditing, setIsEditing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -68,20 +72,24 @@ export default function AdminProfilePage({
 
   useEffect(() => {
     let active = true
-    profileRequest('/')
+    profileRequest('/settings/profile')
       .then((res) => res.json())
       .then((data) => {
         if (active && data?.account) {
-          setAccount(data.account)
+          const nextAccount = {
+            ...data.account,
+            fullName: data.account.fullName || data.account.name || '',
+          }
+          setAccount(nextAccount)
           setFormData({
-            fullName: data.account.fullName || '',
-            username: data.account.username || '',
-            phone: data.account.phone || '',
+            fullName: nextAccount.fullName,
+            username: nextAccount.username || '',
+            phone: nextAccount.phone || '',
           })
           if (typeof onAccountUpdated === 'function') {
             onAccountUpdated({
               ...user,
-              ...data.account,
+              ...nextAccount,
             })
           }
         }
@@ -89,6 +97,7 @@ export default function AdminProfilePage({
       .catch((err) => {
         if (active) {
           setLoadError(err instanceof Error ? err.message : 'Could not load profile details.')
+          if (err.status === 401) onLogout?.()
         }
       })
       .finally(() => {
@@ -144,13 +153,9 @@ export default function AdminProfilePage({
 
     setIsSaving(true)
     try {
-      const response = await profileRequest('/profile', {
+      const response = await profileRequest('/settings/profile', {
         method: 'PATCH',
-        body: JSON.stringify({
-          fullName: trimmedName,
-          username: trimmedUsername,
-          phone: trimmedPhone,
-        }),
+        body: JSON.stringify({ fullName: trimmedName, username: trimmedUsername, phone: trimmedPhone }),
       })
       const data = await response.json()
       const updatedAccount = data?.account || {
@@ -171,6 +176,7 @@ export default function AdminProfilePage({
       setTimeout(() => setFormNotice(''), 4000)
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to save profile changes. Please try again.')
+      if (err.status === 401) onLogout?.()
     } finally {
       setIsSaving(false)
     }
@@ -199,7 +205,7 @@ export default function AdminProfilePage({
 
     setIsUploadingAvatar(true)
     try {
-      const response = await profileRequest('/avatar', {
+      const response = await profileRequest('/settings/avatar', {
         method: 'POST',
         body: uploadData,
       })
@@ -216,6 +222,7 @@ export default function AdminProfilePage({
       setTimeout(() => setAvatarNotice(''), 4000)
     } catch (err) {
       setAvatarError(err instanceof Error ? err.message : 'Failed to upload profile picture. Please try again.')
+      if (err.status === 401) onLogout?.()
     } finally {
       setIsUploadingAvatar(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -230,7 +237,7 @@ export default function AdminProfilePage({
     setIsUploadingAvatar(true)
 
     try {
-      await profileRequest('/avatar', { method: 'DELETE' })
+      await profileRequest('/settings/avatar', { method: 'DELETE' })
       setAccount((prev) => ({ ...prev, avatarUrl: '' }))
       if (typeof onAccountUpdated === 'function') {
         onAccountUpdated({
@@ -242,6 +249,7 @@ export default function AdminProfilePage({
       setTimeout(() => setAvatarNotice(''), 4000)
     } catch (err) {
       setAvatarError(err instanceof Error ? err.message : 'Failed to remove profile picture.')
+      if (err.status === 401) onLogout?.()
     } finally {
       setIsUploadingAvatar(false)
     }
@@ -354,20 +362,20 @@ export default function AdminProfilePage({
 
           <div className="admin-profile-hero__info">
             <div className="admin-profile-hero__title-row">
-              <h2>{account?.fullName || 'Platform Administrator'}</h2>
+              <h2>{account?.fullName || 'Name not recorded'}</h2>
               <span className="admin-profile-badge">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                 </svg>
-                Platform Administrator
+                {account?.accountType || account?.role || 'Administrator'}
               </span>
             </div>
-            <p className="admin-profile-hero__email">{account?.email || 'admin@aihustle.internal'}</p>
+            <p className="admin-profile-hero__email">{account?.email || 'Email unavailable'}</p>
 
             <div className="admin-profile-hero__tags">
-              <span className="admin-profile-tag is-active">
+              <span className={`admin-profile-tag${account?.isActive === false ? '' : ' is-active'}`}>
                 <span className="admin-profile-tag__dot" />
-                Active Account
+              {account?.isActive === false ? 'Inactive Account' : 'Active Account'}
               </span>
               <span className="admin-profile-tag">Superadmin Privileges</span>
               {account?.username && (
@@ -497,14 +505,14 @@ export default function AdminProfilePage({
 
                 <div className="admin-profile-detail-card">
                   <span className="admin-profile-detail__label">Username</span>
-                  <strong className="admin-profile-detail__value">@{account?.username || 'admin'}</strong>
+                  <strong className="admin-profile-detail__value">{account?.username ? `@${account.username}` : 'Not recorded'}</strong>
                 </div>
 
                 <div className="admin-profile-detail-card">
                   <span className="admin-profile-detail__label">Admin Role</span>
                   <div className="admin-profile-detail__role-row">
-                    <strong className="admin-profile-detail__value">Platform Administrator</strong>
-                    <span className="admin-profile-role-pill">Superadmin</span>
+                    <strong className="admin-profile-detail__value">{account?.accountType || account?.role || 'Not recorded'}</strong>
+                    {account?.role === 'main_admin' && <span className="admin-profile-role-pill">Superadmin</span>}
                   </div>
                   <p className="admin-profile-detail__subtext">Full system access, course management, student approvals, and security control.</p>
                 </div>

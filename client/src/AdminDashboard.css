@@ -1171,7 +1171,9 @@
 }
 
 .admin-completion {
-  --admin-completion-not-started: #a97965;
+  --admin-completion-completed: #a97965;
+  --admin-completion-in-progress: var(--admin-gold);
+  --admin-completion-not-started: #34796e;
   display: grid;
   grid-template-columns: minmax(144px, 176px) minmax(0, 220px);
   min-height: 196px;
@@ -1189,9 +1191,9 @@
   place-items: center;
   border-radius: 50%;
   background: conic-gradient(
-    var(--admin-completion-not-started) 0deg var(--completion-completed-angle),
-    var(--admin-gold) var(--completion-completed-angle) var(--completion-progress-angle),
-    var(--admin-olive) var(--completion-progress-angle) 360deg
+    var(--admin-completion-completed) 0deg var(--completion-completed-angle),
+    var(--admin-completion-in-progress) var(--completion-completed-angle) var(--completion-progress-angle),
+    var(--admin-completion-not-started) var(--completion-progress-angle) 360deg
   );
   color: var(--admin-ink);
 }
@@ -1264,15 +1266,15 @@
 }
 
 .admin-completion__legend-item.is-completed .admin-completion__swatch {
-  background: var(--admin-completion-not-started);
+  background: var(--admin-completion-completed);
 }
 
 .admin-completion__legend-item.is-in-progress .admin-completion__swatch {
-  background: var(--admin-gold);
+  background: var(--admin-completion-in-progress);
 }
 
 .admin-completion__legend-item.is-not-started .admin-completion__swatch {
-  background: var(--admin-olive);
+  background: var(--admin-completion-not-started);
 }
 
 @media (max-width: 480px) {
@@ -2514,6 +2516,24 @@
   margin-top: 20px;
 }
 
+.admin-college-list--management {
+  min-width: 0;
+  gap: 12px;
+  margin-top: 0;
+}
+
+.admin-college-list__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.admin-college-list--management > p {
+  margin: 0;
+}
+
 .admin-college-list__item {
   display: flex;
   flex-wrap: wrap;
@@ -2538,6 +2558,21 @@
   justify-content: flex-end;
   gap: 10px;
   margin-bottom: 18px;
+}
+
+.admin-college-list__header .admin-college-actions {
+  margin-bottom: 0;
+}
+
+@media (max-width: 600px) {
+  .admin-college-list__header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .admin-college-list__header .admin-college-actions {
+    justify-content: flex-start;
+  }
 }
 
 .admin-college-list .admin-table code {
@@ -3230,7 +3265,7 @@
 }
 
 .admin-app[data-theme="dark"] .admin-completion {
-  --admin-completion-not-started: #d0a08a;
+  --admin-completion-completed: #d0a08a;
 }
 
 .admin-app[data-theme="dark"] .admin-sidebar__bottom {
@@ -5454,4 +5489,94 @@
     height: 20px;
     max-width: 75px;
   }
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-sidebar__label,
+.admin-app.is-main-admin:not(.admin-support) .admin-nav__group,
+.admin-app.is-main-admin:not(.admin-support) .admin-nav__item > span:not(.admin-nav__icon):not(.admin-nav__count),
+.admin-app.is-main-admin:not(.admin-support) .admin-brand__tagline {
+  white-space: nowrap;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-nav__item > span:not(.admin-nav__icon):not(.admin-nav__count) {
+  flex: 0 0 auto;
+  font-size: 14px;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-sidebar__label,
+.admin-app.is-main-admin:not(.admin-support) .admin-nav__group,
+.admin-app.is-main-admin:not(.admin-support) .admin-nav__item > span:not(.admin-nav__icon):not(.admin-nav__count),
+.admin-app.is-main-admin:not(.admin-support) .admin-brand__tagline {
+  transition: opacity 100ms ease;
+}
+
+.admin-app.is-main-admin:not(.admin-support).admin-app--sidebar-collapsed .admin-sidebar__label,
+.admin-app.is-main-admin:not(.admin-support).admin-app--sidebar-collapsed .admin-nav__group,
+.admin-app.is-main-admin:not(.admin-support).admin-app--sidebar-collapsed .admin-nav__item > span:not(.admin-nav__icon):not(.admin-nav__count),
+.admin-app.is-main-admin:not(.admin-support).admin-app--sidebar-collapsed .admin-brand__tagline {
+  opacity: 0;
+}
+
+.admin-app.is-main-admin:not(.admin-support):not(.admin-app--sidebar-collapsed) .admin-sidebar__label,
+.admin-app.is-main-admin:not(.admin-support):not(.admin-app--sidebar-collapsed) .admin-nav__group,
+.admin-app.is-main-admin:not(.admin-support):not(.admin-app--sidebar-collapsed) .admin-nav__item > span:not(.admin-nav__icon):not(.admin-nav__count),
+.admin-app.is-main-admin:not(.admin-support):not(.admin-app--sidebar-collapsed) .admin-brand__tagline {
+  opacity: 1;
+  transition-delay: 220ms;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table {
+  min-width: 720px;
+  table-layout: fixed;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th,
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td {
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th:nth-child(1),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(1) {
+  width: 24%;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th:nth-child(2),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(2) {
+  width: 28%;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th:nth-child(3),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(3),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th:nth-child(4),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(4) {
+  width: 16%;
+  text-align: center;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table th:nth-child(5),
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(5) {
+  width: 16%;
+  text-align: center;
+}
+
+.admin-app.is-main-admin:not(.admin-support) .admin-college-list .admin-table td:nth-child(5) .admin-text-button {
+  white-space: nowrap;
+}
+
+.admin-app .admin-enrollments__dialog .admin-table {
+  min-width: 1160px;
+}
+
+.admin-app,
+.admin-app * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.admin-app::-webkit-scrollbar,
+.admin-app *::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }

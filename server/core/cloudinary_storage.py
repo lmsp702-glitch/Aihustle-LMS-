@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import cloudinary
 from cloudinary import api, uploader
 from cloudinary.exceptions import Error as CloudinaryError, GeneralError
-from cloudinary.utils import api_sign_request
+from cloudinary.utils import api_sign_request, private_download_url
 from django.conf import settings
 from urllib3.util import Timeout
 
@@ -580,4 +580,42 @@ def is_cloudinary_delivery_url(url):
         and parsed.password is None
         and parsed.path.startswith(f"/{settings.CLOUDINARY_CLOUD_NAME}/")
         and ".." not in parsed.path.split("/")
+    )
+
+
+def create_signed_raw_download_url(media_url, public_id, file_format, resource_type):
+    if not is_cloudinary_delivery_url(media_url):
+        raise MediaValidationError("This Cloudinary file URL is invalid.")
+    path_segments = urlparse(media_url).path.strip("/").split("/")
+    if (
+        len(path_segments) < 4
+        or path_segments[1] != "raw"
+        or resource_type != "raw"
+        or path_segments[2] not in {"upload", "private", "authenticated"}
+        or not isinstance(file_format, str)
+        or not re.fullmatch(r"[a-z0-9]{1,10}", file_format.lower())
+    ):
+        raise MediaValidationError("This Cloudinary file metadata is invalid.")
+
+    if not public_id:
+        public_id_start = 4 if re.fullmatch(r"v\d+", path_segments[3]) else 3
+        public_id = "/".join(path_segments[public_id_start:])
+        extension = f".{file_format.lower()}"
+        if public_id.lower().endswith(extension):
+            public_id = public_id[:-len(extension)]
+    if (
+        not isinstance(public_id, str)
+        or not public_id.startswith(f"{CLOUDINARY_FOLDER}/")
+        or ".." in public_id.split("/")
+    ):
+        raise MediaValidationError("This Cloudinary file metadata is invalid.")
+
+    configure_cloudinary()
+    return private_download_url(
+        public_id,
+        file_format.lower(),
+        resource_type="raw",
+        type=path_segments[2],
+        attachment=False,
+        expires_at=int(time.time()) + 300,
     )

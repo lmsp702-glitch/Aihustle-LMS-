@@ -21,6 +21,7 @@ from core.cloudinary_storage import (
     get_media_metadata,
     upload_media,
 )
+from core.admin_notifications import create_main_admin_notification
 from core.assignment_attempts import assignment_policy_status, get_assignment_policy
 from core.course_progress import calculate_course_progress
 from core.quiz_duration import (
@@ -67,6 +68,49 @@ class QuizDurationNormalizationTests(SimpleTestCase):
             0,
         )
         self.assertFalse(normalize_course_quiz_durations(course))
+
+
+class AdminNotificationTests(SimpleTestCase):
+    @patch("core.admin_notifications.collection")
+    def test_main_admin_notification_is_persisted_idempotently(self, collection):
+        admin_id = ObjectId()
+        administrator = {"_id": admin_id}
+        users = MagicMock(find_one=MagicMock(return_value=administrator))
+        notifications = MagicMock()
+        collection.side_effect = lambda name: {
+            "users": users,
+            "notifications": notifications,
+        }[name]
+        notifications.find_one.return_value = None
+
+        notification = create_main_admin_notification(
+            event_key="hustler-registration:student-1",
+            notification_type="independent_student_registered",
+            title="New Hustler registration",
+            message="A real registration is awaiting review.",
+            metadata={"studentId": "student-1"},
+        )
+
+        self.assertEqual(notification["recipientRole"], "main_admin")
+        self.assertEqual(notification["recipientId"], admin_id)
+        self.assertFalse(notification["isRead"])
+        self.assertEqual(notification["metadata"]["studentId"], "student-1")
+        notifications.update_one.assert_called_once_with(
+            {"_id": notification["_id"]},
+            {"$setOnInsert": notification},
+            upsert=True,
+        )
+
+        notifications.find_one.return_value = notification
+        existing = create_main_admin_notification(
+            event_key="hustler-registration:student-1",
+            notification_type="independent_student_registered",
+            title="New Hustler registration",
+            message="A real registration is awaiting review.",
+            metadata={"studentId": "student-1"},
+        )
+        self.assertIs(existing, notification)
+        notifications.update_one.assert_called_once()
 
     def test_duration_normalizer_rejects_non_integer_and_out_of_range_values(self):
         for value in (None, 0, -1, 1.5, 601, True, "not-a-number"):

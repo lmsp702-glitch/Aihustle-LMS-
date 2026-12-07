@@ -182,6 +182,7 @@ const navigation = [
   { label: 'My Courses', icon: 'book', path: '/student/courses' },
   { label: 'Assignments', icon: 'check', path: '/student/assignments' },
   { label: 'Grades & Results', icon: 'chart', path: '/student/results' },
+  { label: 'Learning Resources', icon: 'folder', path: '/student/resources' },
   { label: 'Certificates', icon: 'award', path: '/student/certificates' },
   { label: 'My Referrals', icon: 'users', path: '/student/referrals' },
   { label: 'Settings', icon: 'settings', path: '/student/settings' },
@@ -790,17 +791,13 @@ async function fetchStudentRecommendations(onLogout, signal) {
   if (!response.ok) throw new Error(result.message || 'Course recommendations could not be loaded.')
   if (
     !Array.isArray(result.recommendations)
-    || !Number.isInteger(result.completedCourseCount)
     || !Number.isInteger(result.availableCourseCount)
-    || typeof result.allAvailableCoursesCompleted !== 'boolean'
   ) {
     throw new Error('The server returned invalid course recommendations.')
   }
   return {
     recommendations: result.recommendations,
-    completedCourseCount: result.completedCourseCount,
     availableCourseCount: result.availableCourseCount,
-    allAvailableCoursesCompleted: result.allAvailableCoursesCompleted,
   }
 }
 
@@ -1381,81 +1378,22 @@ function getLatestEnrollmentsByCourse(enrollments) {
   return latestEnrollmentByCourse
 }
 
-function getStudentResourceRecords(enrollments) {
-  const list = []
-  for (const enrollment of getLatestEnrollmentsByCourse(enrollments).values()) {
-    const course = enrollment.courseId
-    if (!course || typeof course !== 'object') continue
-    const courseId = String(course._id || '')
-    if (!courseId) continue
-
-    function addCandidate(resource, topic, date) {
-      const url = typeof resource?.url === 'string' ? resource.url.trim() : ''
-      if (!url) return
-      const fileName = url.split(/[?#]/, 1)[0].split('/').pop()
-      const format = resource.format
-        || (fileName?.includes('.') ? fileName.split('.').pop() : '')
-        || 'FILE'
-
-      const candidate = {
-        ...resource,
-        key: `${courseId}:${resource._id || resource.publicId || url}`,
-        title: resource.title?.trim() || fileName || 'Learning resource',
-        url,
-        format: String(format).toUpperCase(),
-        bytes: resource.bytes,
-        topic: course.category || topic || course.title || 'Course',
-        courseId,
-        courseName: course.title || 'Course',
-        date,
-      }
-
-      const existingIndex = list.findIndex((item) => item.courseId === courseId && isSameResource(item, candidate))
-      if (existingIndex >= 0) {
-        list[existingIndex] = mergeResources(list[existingIndex], candidate)
-      } else {
-        list.push(candidate)
-      }
+function getCourseFieldValues(course, fields) {
+  const values = fields.flatMap((field) => {
+    const value = course?.[field]
+    return Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+  })
+  const seen = new Set()
+  return values.reduce((result, value) => {
+    if (typeof value !== 'string') return result
+    const cleaned = value.trim()
+    const key = cleaned.toLowerCase()
+    if (cleaned && !seen.has(key)) {
+      seen.add(key)
+      result.push(cleaned)
     }
-
-    for (const resource of normalizeArray(course.resources)) {
-      addCandidate(resource, 'Course Materials', course.updatedAt || enrollment.createdAt)
-    }
-
-    for (const module of normalizeArray(course.modules)) {
-      for (const resource of normalizeArray(module.resources)) {
-        addCandidate(resource, module.title, module.updatedAt || course.updatedAt)
-      }
-      const contentItems = [
-        ...normalizeLessons(module.lessons),
-        ...normalizeArray(module.contentItems),
-      ]
-      for (const item of contentItems) {
-        for (const resource of normalizeArray(item.resources)) {
-          addCandidate(resource, module.title || item.title, item.updatedAt || course.updatedAt || enrollment.createdAt)
-        }
-      }
-    }
-  }
-  return list
-}
-
-function formatStudentResourceSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-function formatStudentResourceDate(value) {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(date)
+    return result
+  }, [])
 }
 
 function createStudentAssignmentRows(courseResults) {
@@ -1666,11 +1604,7 @@ function StudentResourcesPage({ onLogout }) {
       .then((result) => {
         if (active) {
           setRecommendations(result.recommendations)
-          setRecommendationSummary({
-            completedCourseCount: result.completedCourseCount,
-            availableCourseCount: result.availableCourseCount,
-            allAvailableCoursesCompleted: result.allAvailableCoursesCompleted,
-          })
+          setRecommendationSummary({ availableCourseCount: result.availableCourseCount })
         }
       })
       .catch((error) => {
@@ -1688,113 +1622,120 @@ function StudentResourcesPage({ onLogout }) {
   }, [onLogout, recommendationsRetryCount])
 
   useEffect(() => {
-    const refreshRecommendations = () => setRecommendationsRetryCount((count) => count + 1)
-    window.addEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshRecommendations)
-    return () => window.removeEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshRecommendations)
+    const refreshLearningData = () => {
+      invalidateStudentLearningPageCaches()
+      setRecommendationsRetryCount((count) => count + 1)
+    }
+    window.addEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshLearningData)
+    return () => window.removeEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshLearningData)
   }, [])
 
   const noRecommendationsMessage = !recommendationSummary
     ? 'Recommendations are not available right now.'
     : recommendationSummary.availableCourseCount === 0
       ? 'There are no courses currently available. Check back when new courses are published.'
-      : recommendationSummary.allAvailableCoursesCompleted
-        ? 'You have completed all currently available courses. Check back when new courses are published.'
-        : recommendationSummary.completedCourseCount === 0
-          ? 'No new beginner-friendly recommendations are available right now. Check back as courses become available.'
-          : 'No new courses currently match your completed learning. Check back as new courses are published.'
+      : 'No additional published courses are currently available to recommend.'
 
   return (
     <div className="student-resource-library">
       <header className="student-resource-library__intro">
-        <p className="student-resource-library__eyebrow">YOUR NEXT STEP</p>
-        <h1>Upgrade Yourself</h1>
-        <p>Course suggestions based on all of your completed learning.</p>
+        <p className="student-resource-library__eyebrow">YOUR LEARNING LIBRARY</p>
+        <h1>Learning Resources</h1>
+        <p>Explore courses selected to help you take your next learning step.</p>
       </header>
 
-      <section className="student-recommendations" aria-label="Recommended for You">
-        {recommendationsError ? (
-          <div className="student-resource-library__error" role="alert">
-            <span>{recommendationsError}</span>
-            <button type="button" onClick={() => setRecommendationsRetryCount((count) => count + 1)}>Try again</button>
+      <section className="student-resource-library__section" aria-labelledby="student-recommended-courses-title">
+        <header className="student-resource-library__section-heading">
+          <div>
+            <h2 id="student-recommended-courses-title">Recommended Courses</h2>
+            <p>Discover courses selected from the learning catalog for your next step.</p>
           </div>
-        ) : recommendationsLoading ? (
-          <p className="student-recommendations__state" role="status" aria-busy="true">Finding your next courses...</p>
-        ) : recommendations.length ? (
-          <div className="student-recommendations__grid">
-            {recommendations.map((course) => (
-              <article className="student-resource-recommendation-card" key={course.id}>
-                {course.thumbnailUrl && (
-                  <img
-                    className="student-resource-recommendation-card__thumbnail"
-                    src={course.thumbnailUrl}
-                    alt={`${course.title} course thumbnail`}
-                  />
-                )}
-                <div className="student-resource-recommendation-card__topline">
-                  <span>Recommended course</span>
-                  <span>{[course.category, course.difficulty].filter(Boolean).join(' · ')}</span>
-                </div>
-                <h3>{course.title}</h3>
-                {course.description && <p className="student-resource-recommendation-card__description">{course.description}</p>}
-                {course.estimatedDurationMinutes > 0 && (
-                  <p className="student-resource-recommendation-card__duration">
-                    Estimated duration: {course.estimatedDurationMinutes >= 60
-                      ? `${Math.floor(course.estimatedDurationMinutes / 60)} hr${course.estimatedDurationMinutes >= 120 ? 's' : ''}${course.estimatedDurationMinutes % 60 ? ` ${course.estimatedDurationMinutes % 60} min` : ''}`
-                      : `${course.estimatedDurationMinutes} min`}
-                  </p>
-                )}
-                <div className="student-resource-recommendation-card__connection">
-                  <strong>
-                    {course.basedOnCourses?.length
-                      ? course.basedOnCourses.length > 1
-                        ? 'Based on your completed courses'
-                        : 'Based on your completed course'
-                      : 'A beginner-friendly starting point'}
-                  </strong>
-                  {course.basedOnCourses?.length
-                    ? <ul>{course.basedOnCourses.map((entry) => <li key={entry.id}>{entry.title}</li>)}</ul>
-                    : <span>{course.category}</span>}
-                </div>
-                <section>
-                  <h4>Why recommended?</h4>
-                  <p>{course.why}</p>
-                </section>
-                {course.basedOnCourses?.length > 0 && (
-                  <section>
-                    <h4>How it complements your learning</h4>
-                    <ul>{course.basedOnCourses.map((entry) => <li key={entry.id}>{entry.complements}</li>)}</ul>
-                  </section>
-                )}
-                {course.combinationBenefits?.length > 0 && (
-                  <section>
-                    <h4>How combining these courses improves your skills</h4>
-                    <ul>{course.combinationBenefits.map((benefit) => <li key={benefit}>{benefit}</li>)}</ul>
-                  </section>
-                )}
-                <section>
-                  <h4>Skills you will gain</h4>
-                  {course.skills.length ? (
-                    <ul>{course.skills.map((skill) => <li key={skill}>{skill}</li>)}</ul>
-                  ) : <p>Course skills have not been listed yet.</p>}
-                </section>
-                <section>
-                  <h4>Practical applications and benefits</h4>
-                  <ul>{course.benefits.map((benefit) => <li key={benefit}>{benefit}</li>)}</ul>
-                </section>
-                <button
-                  type="button"
-                  className="student-resource-recommendation-card__explore"
-                  onClick={() => navigate(`/student/course/${encodeURIComponent(course.id)}`)}
-                >
-                  Explore Course
-                </button>
-              </article>
-            ))}
-          </div>
-        ) : (
-          <p className="student-recommendations__state">{noRecommendationsMessage}</p>
-        )}
+        </header>
+        <div className="student-recommendations" aria-label="Recommended Courses">
+          {recommendationsError ? (
+            <div className="student-resource-library__error" role="alert">
+              <span>{recommendationsError}</span>
+              <button type="button" onClick={() => setRecommendationsRetryCount((count) => count + 1)}>Try again</button>
+            </div>
+          ) : recommendationsLoading ? (
+            <p className="student-recommendations__state" role="status" aria-busy="true">Finding your next courses...</p>
+          ) : recommendations.length ? (
+            <div className="student-recommendations__grid">
+              {recommendations.map((course) => {
+                const skills = getCourseFieldValues(course, ['skills'])
+                const benefits = getCourseFieldValues(course, ['practicalBenefits', 'benefits'])
+                const learningObjectives = getCourseFieldValues(course, ['learningObjectives', 'learningOutcomes'])
+                const thumbnailUrl = course.thumbnailUrl || course.thumbnail_url
+                const title = course.title || course.name || 'Course'
+                return (
+                  <article className="student-resource-recommendation-card" key={course.id}>
+                    {thumbnailUrl ? (
+                      <img
+                        className="student-resource-recommendation-card__thumbnail"
+                        src={thumbnailUrl}
+                        alt={`${title} course thumbnail`}
+                      />
+                    ) : (
+                      <div className="student-resource-recommendation-card__thumbnail student-resource-recommendation-card__thumbnail--fallback" aria-hidden="true">
+                        <Icon name="bookOpen" size={28} />
+                      </div>
+                    )}
+                    <div className="student-resource-recommendation-card__topline">
+                      <span>Recommended</span>
+                      <span>{[course.category, course.difficulty].filter(Boolean).join(' · ')}</span>
+                    </div>
+                    <h3>{title}</h3>
+                    {course.description && <p className="student-resource-recommendation-card__description">{course.description}</p>}
+                    <p className="student-resource-recommendation-card__duration">
+                      Estimated duration: {course.estimatedDurationMinutes > 0
+                        ? course.estimatedDurationMinutes >= 60
+                          ? `${Math.floor(course.estimatedDurationMinutes / 60)} hr${course.estimatedDurationMinutes >= 120 ? 's' : ''}${course.estimatedDurationMinutes % 60 ? ` ${course.estimatedDurationMinutes % 60} min` : ''}`
+                          : `${course.estimatedDurationMinutes} min`
+                        : 'Not listed by the course'}
+                    </p>
+                    <div className="student-resource-recommendation-card__connection">
+                      <strong>Why this course is recommended</strong>
+                      <p>{course.why || 'Recommendation details are not available for this course.'}</p>
+                    </div>
+                    {learningObjectives.length > 0 && (
+                      <section>
+                        <h4>What you can learn</h4>
+                        <ul>{learningObjectives.map((objective) => <li key={objective}>{objective}</li>)}</ul>
+                      </section>
+                    )}
+                    <section>
+                      <h4>Skills you can gain</h4>
+                      {skills.length ? (
+                        <div className="student-resource-recommendation-card__skills">
+                          {skills.map((skill) => <span className="student-resource-recommendation-card__skill" key={skill}>{skill}</span>)}
+                        </div>
+                      ) : <p>Course skills have not been listed yet.</p>}
+                    </section>
+                    <section>
+                      <h4>Benefits and practical applications</h4>
+                      {benefits.length > 0 ? (
+                        <ul>{benefits.map((benefit) => <li key={benefit}>{benefit}</li>)}</ul>
+                      ) : (
+                        <p>Benefits and practical applications have not been listed by the course.</p>
+                      )}
+                    </section>
+                    <button
+                      type="button"
+                      className="student-resource-recommendation-card__explore"
+                      onClick={() => navigate(`/student/course/${encodeURIComponent(course.id)}`)}
+                    >
+                      Explore Course
+                    </button>
+                  </article>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="student-recommendations__state">{noRecommendationsMessage}</p>
+          )}
+        </div>
       </section>
+
     </div>
   )
 }
@@ -3974,6 +3915,26 @@ function getStudentResourceFileUrl(courseId, resource, download = false) {
   return `${API_BASE_URL}/courses/${encodeURIComponent(courseId)}/resources/${encodeURIComponent(targetId)}/file?${params.toString()}`
 }
 
+async function fetchStudentResourceFile(courseId, resource, download, signal) {
+  const fileUrl = getStudentResourceFileUrl(courseId, resource, download)
+  let token = ''
+  try {
+    const auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
+    if (typeof auth?.token === 'string') token = auth.token
+  } catch {}
+
+  const headers = token ? { Authorization: `Bearer ${token}` } : {}
+  const response = await fetchWithAuth(fileUrl, { headers, signal }, API_BASE_URL, token)
+  if (!response.ok) {
+    const errorJson = await response.json().catch(() => ({}))
+    const failureMessage = getFormatKey(resource?.format, resource?.url) === 'pdf'
+      ? `PDF ${download ? 'download' : 'view'} failed with status ${response.status}.`
+      : `Download failed with status ${response.status}.`
+    throw new Error(errorJson.message || failureMessage)
+  }
+  return response.blob()
+}
+
 function formatResourceDate(dateValue) {
   if (!dateValue) return null
   try {
@@ -4576,22 +4537,7 @@ function StudentCourseLearning({
 
   async function fetchCourseResource(resource, download) {
     const courseId = course?._id || enrollment?.courseId?._id || enrollment?.courseId
-    const fileUrl = getStudentResourceFileUrl(courseId, resource, download)
-    let token = ''
-    try {
-      const auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
-      if (typeof auth?.token === 'string') token = auth.token
-    } catch {}
-    const headers = token ? { Authorization: `Bearer ${token}` } : {}
-    const response = await fetchWithAuth(fileUrl, { headers }, API_BASE_URL, token)
-    if (!response.ok) {
-      const errorJson = await response.json().catch(() => ({}))
-      const failureMessage = getFormatKey(resource.format, resource.url) === 'pdf'
-        ? `PDF ${download ? 'download' : 'view'} failed with status ${response.status}.`
-        : `Download failed with status ${response.status}.`
-      throw new Error(errorJson.message || failureMessage)
-    }
-    return response.blob()
+    return fetchStudentResourceFile(courseId, resource, download)
   }
 
   async function handleViewResource(event, resource) {

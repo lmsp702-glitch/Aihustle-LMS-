@@ -136,6 +136,31 @@ def _user_query(user):
     }
 
 
+def _admin_notification_query(user):
+    user_id = getattr(user, "id", user)
+    values = [str(user_id)]
+    object_id = _object_id(user_id)
+    if object_id is not None:
+        values.append(object_id)
+    recipient_fields = ("recipientId", "adminId", "admin_id", "userId", "user_id")
+    return _combine(
+        {
+            "$or": [
+                {"recipientRole": "main_admin"},
+                {"recipientRole": {"$exists": False}},
+            ]
+        },
+        {
+            "$or": [
+                {field: value}
+                for field in recipient_fields
+                for value in values
+            ]
+        },
+        {"deletedAt": None},
+    )
+
+
 def _combine(*queries):
     return {"$and": list(queries)}
 
@@ -177,6 +202,7 @@ def _public_course(course):
         return None
     normalize_course_quiz_durations(result)
     remove_legacy_course_audio_fields(result)
+    result.pop("contentUpdateHistory", None)
     course_quizzes = result.get("quizzes")
     if isinstance(course_quizzes, list):
         result["quizzes"] = [
@@ -1056,24 +1082,244 @@ class EnrollmentLearningActivityView(StudentAPIView):
         return Response({"recorded": True, "seconds": seconds})
 
 
+def _recommendation_values(course, field):
+    value = course.get(field)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+
+    values = []
+    seen = set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        key = re.sub(r"\s+", " ", cleaned.casefold())
+        if cleaned and key not in seen:
+            seen.add(key)
+            values.append(cleaned)
+    return values
+
+
+def _recommendation_key(value):
+    return re.sub(r"\s+", " ", value.strip().casefold())
+
+
+def _recommendation_topic_keys(course):
+    values = [
+        value
+        for field in ("skills", "learningObjectives", "learningOutcomes", "topics", "tags")
+        for value in _recommendation_values(course, field)
+    ]
+    for field in ("category", "title", "name", "description"):
+        value = course.get(field)
+        if isinstance(value, str) and value.strip():
+            values.append(value.strip())
+
+    ignored_words = {
+        "about", "after", "also", "and", "are", "because", "been", "being", "build",
+        "can", "course", "courses", "develop", "for", "from", "have", "how", "into",
+        "its", "learn", "learning", "more", "our", "practice", "the", "their", "these",
+        "this", "those", "through", "using", "what", "when", "where", "which", "will",
+        "with", "you", "your",
+    }
+    terms = set()
+    for value in values:
+        normalized = _recommendation_key(value)
+        if normalized:
+            terms.add(normalized)
+        terms.update(
+            word
+            for word in re.findall(r"[a-z0-9+#]+", normalized)
+            if len(word) > 2 and word not in ignored_words
+        )
+    return terms
+
+
+def _is_beginner_course(course):
+    difficulty = course.get("difficulty") or course.get("level")
+    if not isinstance(difficulty, str):
+        return False
+    labels = set(re.findall(r"[a-z]+", difficulty.casefold()))
+    return bool(labels & {
+        "beginner", "introductory", "foundation", "foundational", "basic", "easy", "entry",
+    })
+
+
 class CourseRecommendationsView(StudentAPIView):
     def get(self, request):
-        courses = [
-            item for item in collection("courses").find().limit(500)
-            if _is_published(item, request.user)
-        ]
+        all_courses = list(collection("courses").find().limit(500))
+        courses = [item for item in all_courses if _is_published(item, request.user)]
+        course_by_id = {
+            str(item["_id"]): item
+            for item in all_courses
+            if item.get("_id") is not None
+        }
         enrollments = list(collection("enrollments").find(_user_query(request.user)).limit(500))
-        enrolled_ids = {str(_enrollment_course_id(item)) for item in enrollments}
-        completed_ids = {
-            str(_enrollment_course_id(item))
-            for item in enrollments
-            if item.get("status") == "completed" or float(item.get("courseProgress", 0) or 0) >= 100
+        enrolled_ids = set()
+        completed_ids = set()
+        completed_courses = []
+        seen_completed_courses = set()
+        for enrollment in enrollments:
+            course_id = _enrollment_course_id(enrollment)
+            if not course_id:
+                continue
+            course_key = str(course_id)
+            enrolled_ids.add(course_key)
+            try:
+                progress = float(enrollment.get("courseProgress", 0) or 0)
+            except (TypeError, ValueError):
+                progress = 0
+            is_completed = (
+                str(enrollment.get("status", "")).strip().lower() == "completed"
+                or progress >= 100
+            )
+            if is_completed:
+                completed_ids.add(course_key)
+                course = course_by_id.get(course_key)
+                if course is not None and course_key not in seen_completed_courses:
+                    seen_completed_courses.add(course_key)
+                    completed_courses.append(course)
+
+        completed_course_contexts = []
+        for completed_course in completed_courses:
+            category = completed_course.get("category")
+            completed_course_contexts.append({
+                "course": completed_course,
+                "skills": {
+                    _recommendation_key(skill)
+                    for skill in _recommendation_values(completed_course, "skills")
+                },
+                "category": category,
+                "categoryKey": (
+                    _recommendation_key(category)
+                    if isinstance(category, str) and category.strip()
+                    else ""
+                ),
+                "tags": {
+                    _recommendation_key(tag)
+                    for tag in _recommendation_values(completed_course, "tags")
+                },
+                "topics": _recommendation_topic_keys(completed_course),
+            })
+        acquired_skill_keys = {
+            skill
+            for context in completed_course_contexts
+            for skill in context["skills"]
+        }
+        acquired_topic_keys = {
+            topic
+            for context in completed_course_contexts
+            for topic in context["topics"]
         }
         available = [item for item in courses if str(item["_id"]) not in enrolled_ids]
-        recommendations = []
-        for course in available[:20]:
+        if not completed_courses:
+            beginner_courses = [item for item in available if _is_beginner_course(item)]
+            if beginner_courses:
+                available = beginner_courses
+
+        ranked_recommendations = []
+        for index, course in enumerate(available):
+            course_skills = _recommendation_values(course, "skills")
+            course_topic_keys = _recommendation_topic_keys(course)
+            related_skills = [
+                skill for skill in course_skills
+                if _recommendation_key(skill) in acquired_skill_keys
+            ]
+            new_skills = [
+                skill for skill in course_skills
+                if _recommendation_key(skill) not in acquired_skill_keys
+            ]
+            course_category = course.get("category")
+            category_key = (
+                _recommendation_key(course_category)
+                if isinstance(course_category, str) and course_category.strip()
+                else ""
+            )
+            course_tags = {
+                _recommendation_key(tag)
+                for tag in _recommendation_values(course, "tags")
+            }
+            related_courses = []
+            continues_category = False
+            score = min(len(new_skills), 5) * 0.5
+            beginner_course = _is_beginner_course(course)
+            if not completed_courses and beginner_course:
+                score += 10
+
+            for completed_context in completed_course_contexts:
+                completed_course = completed_context["course"]
+                completed_skills = completed_context["skills"]
+                shared_skills = [
+                    skill for skill in course_skills
+                    if _recommendation_key(skill) in completed_skills
+                ]
+                same_category = bool(
+                    category_key
+                    and completed_context["categoryKey"] == category_key
+                )
+                shared_tags = course_tags & completed_context["tags"]
+                shared_topics = course_topic_keys & completed_context["topics"]
+                relevance = (
+                    len(shared_skills) * 4
+                    + int(same_category) * 2
+                    + len(shared_tags)
+                    + min(len(shared_topics), 4)
+                )
+                if not relevance:
+                    continue
+                continues_category = continues_category or same_category
+                score += relevance
+                completed_course_id = completed_course.get("_id")
+                title = completed_course.get("title") or completed_course.get("name") or "Course"
+                if shared_skills:
+                    complements = f"Shares course-listed skills: {', '.join(shared_skills)}."
+                elif same_category:
+                    complements = f"Continues learning in {course_category}."
+                elif shared_topics:
+                    complements = "Builds on related course topics and learning outcomes."
+                else:
+                    complements = "Connects through topics listed in both courses."
+                related_courses.append({
+                    "id": str(completed_course_id),
+                    "title": title,
+                    "complements": complements,
+                    "relevance": relevance,
+                })
+
+            if completed_courses and not related_courses:
+                continue
+
+            related_courses.sort(key=lambda item: (-item["relevance"], item["title"].casefold()))
+            related_courses = [
+                {key: value for key, value in item.items() if key != "relevance"}
+                for item in related_courses[:3]
+            ]
+            reason_parts = []
+            if related_skills:
+                reason_parts.append(
+                    f"Builds on skills from your previous learning: {', '.join(related_skills)}."
+                )
+            elif continues_category:
+                reason_parts.append(f"Continues your previous learning in {course_category}.")
+            elif related_courses:
+                reason_parts.append("Builds on topics and learning outcomes from your previous learning.")
+            if not completed_courses:
+                if beginner_course:
+                    reason_parts.append("Recommended as an introductory course based on its listed difficulty.")
+                else:
+                    reason_parts.append("Recommended from the available course catalog.")
+            if new_skills:
+                if completed_courses:
+                    reason_parts.append(
+                        f"Also covers skills not listed in your previous learning: {', '.join(new_skills)}."
+                    )
+                else:
+                    reason_parts.append(f"Course-listed skills include: {', '.join(new_skills)}.")
+
             public = _public_course(course)
-            recommendations.append({
+            recommendation = {
                 **public,
                 "id": public["_id"],
                 "title": public.get("title", "Course"),
@@ -1081,13 +1327,21 @@ class CourseRecommendationsView(StudentAPIView):
                 "difficulty": public.get("difficulty") or "",
                 "thumbnailUrl": public.get("thumbnailUrl") or public.get("thumbnail_url"),
                 "estimatedDurationMinutes": public.get("estimatedDurationMinutes", 0),
-                "basedOnCourses": [],
-            })
+                "basedOnCourses": related_courses,
+                "relatedSkills": related_skills,
+                "newSkills": new_skills,
+                "why": " ".join(reason_parts),
+            }
+            ranked_recommendations.append((score, index, recommendation))
+
+        ranked_recommendations.sort(key=lambda item: (-item[0], item[1]))
+        recommendations = [item[2] for item in ranked_recommendations[:20]]
+        published_course_ids = {str(item["_id"]) for item in courses}
         return Response({
             "recommendations": recommendations,
-            "completedCourseCount": len(completed_ids),
+            "completedCourseCount": len(completed_courses),
             "availableCourseCount": len(courses),
-            "allAvailableCoursesCompleted": bool(courses) and len(completed_ids) >= len(courses),
+            "allAvailableCoursesCompleted": bool(courses) and published_course_ids.issubset(completed_ids),
         })
 
 
@@ -1885,9 +2139,9 @@ class StudentNotificationsView(NotificationsAPIView):
                     )
             else:
                 records = list(
-                    notifications_collection.find(_user_query(request.user)).sort(
-                        "createdAt", -1
-                    ).limit(100)
+                    notifications_collection.find(_admin_notification_query(request.user)).sort(
+                        [("createdAt", -1), ("created_at", -1)]
+                    )
                 )
                 unread_count = sum(
                     1
@@ -1907,7 +2161,8 @@ class StudentNotificationsView(NotificationsAPIView):
                 item["isRead"] = item.get("isRead") is True or bool(item.get("readAt"))
                 item["readAt"] = item.get("readAt") or None
             else:
-                item.setdefault("isRead", bool(item.get("readAt")))
+                item["isRead"] = item.get("isRead") is True or bool(item.get("readAt"))
+                item["readAt"] = item.get("readAt") or None
             item.setdefault("createdAt", item.get("created_at"))
             notifications.append(item)
         return Response({"notifications": notifications, "unreadCount": unread_count})
@@ -1919,13 +2174,11 @@ class StudentNotificationActionView(NotificationsAPIView):
         query = (
             _student_notification_query(request.user)
             if request.user.role == "student"
-            else _user_query(request.user)
+            else _admin_notification_query(request.user)
         )
         if notification_id == "read-all":
             update_query = (
                 _combine(query, _unread_student_notification_query())
-                if request.user.role == "student"
-                else _combine(query, {"isRead": {"$ne": True}})
             )
             collection("notifications").update_many(
                 update_query,

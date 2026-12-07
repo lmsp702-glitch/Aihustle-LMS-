@@ -303,6 +303,17 @@
   content: "";
 }
 
+.notification-feed--admin .notification-feed__read-status {
+  align-self: center;
+  color: var(--admin-muted, #5d645c);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.notification-feed--admin .notification-feed__read-status.is-unread {
+  color: var(--admin-olive, #34796e);
+}
+
 .notification-feed__badges {
   display: flex;
   flex-wrap: wrap;
@@ -443,6 +454,7 @@
 }
 
 .admin-app[data-theme="dark"] .notification-feed--admin .notification-feed__unread,
+.admin-app[data-theme="dark"] .notification-feed--admin .notification-feed__read-status,
 .admin-app[data-theme="dark"] .notification-feed--admin .notification-feed__mark-read {
   color: #b7cfb9;
 }

@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { CollegesManagement, EnrollmentManagement } from './AdminDataViews.jsx'
 import AdminCourseManagement from './AdminCourseManagement.jsx'
+import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import IndependentStudentApprovals from './IndependentStudentApprovals.jsx'
-import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
 import AdminProgressReports from './AdminProgressReports.jsx'
 import AdminFeedback from './AdminFeedback.jsx'
 import AdminSupport from './AdminSupport.jsx'
@@ -26,6 +26,7 @@ const navigation = [
   { id: 'independent-approvals', label: 'Student Approval', icon: '✓' },
   { id: 'colleges', label: 'Colleges', icon: '▦' },
   { id: 'courses', label: 'Courses', group: 'COURSE MANAGEMENT', icon: '▤' },
+  { id: 'assignment-reviews', label: 'Assignment Reviews', icon: '✓', to: '/admin/dashboard?section=assignment-reviews' },
   { id: 'enrollments', label: 'Enrollments', icon: '⇄' },
   { id: 'reports', label: 'Reports & Analytics', icon: '⌁' },
   { id: 'feedback', label: 'Feedback', group: 'COMMUNICATION & SUPPORT', icon: '☷' },
@@ -40,6 +41,7 @@ function AdminNavigationIcon({ name }) {
     'independent-approvals': <><path d="M8 3h8l1 3h3v15H4V6h3z" /><path d="m8 13 2.5 2.5L16 10" /></>,
     colleges: <><path d="m3 9 9-5 9 5M5 10v9m4-9v9m6-9v9m4-9v9M3 21h18M2 10h20" /></>,
     courses: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z" /><path d="M4 5.5v16M8 7h8m-8 4h8" /></>,
+    'assignment-reviews': <><path d="M7 3h7l4 4v14H7z" /><path d="M14 3v5h5m-9 4h5m-5 4h5" /><path d="m9 19 2 2 4-4" /></>,
     enrollments: <><path d="M5 8h13m0 0-3-3m3 3-3 3M19 16H6m0 0 3-3m-3 3 3 3" /></>,
     reports: <><path d="M3 20V4m0 16h18" /><path d="m6 15 4-4 3 3 6-7m-4 0h4v4" /></>,
     notifications: <><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0" /></>,
@@ -547,7 +549,9 @@ function AdminDashboard({
   const [engagementRetry, setEngagementRetry] = useState(0)
   const [activeView, setActiveView] = useState(() => {
     const requestedView = new URLSearchParams(location.search).get('section')
-    if (['feedback', 'notifications', 'reports'].includes(requestedView)) return requestedView
+    if (['assignment-reviews', 'courses', 'feedback', 'notifications', 'reports'].includes(requestedView)) {
+      return requestedView
+    }
     if (location.pathname.startsWith('/admin/support')) return 'complaints'
     if (location.pathname.startsWith('/admin/profile')) return 'profile'
     return location.pathname.startsWith('/admin/settings')
@@ -870,10 +874,12 @@ function AdminDashboard({
       setActiveView('settings')
     } else if (location.pathname.startsWith('/admin/dashboard')) {
       const requestedView = new URLSearchParams(location.search).get('section')
-      if (['feedback', 'notifications', 'reports'].includes(requestedView)) {
+      if (['assignment-reviews', 'courses', 'feedback', 'notifications', 'reports'].includes(requestedView)) {
         setActiveView(requestedView)
       } else {
-        setActiveView((current) => current === 'settings' ? 'overview' : current)
+        setActiveView((current) => (
+          current === 'settings' || current === 'assignment-reviews' ? 'overview' : current
+        ))
       }
     }
   }, [location.pathname, location.search])
@@ -1880,6 +1886,16 @@ function AdminDashboard({
       navigate('/admin/profile')
       return
     }
+    if (
+      location.pathname.startsWith('/admin/dashboard')
+      && new URLSearchParams(location.search).get('section') === 'assignment-reviews'
+      && view !== 'assignment-reviews'
+    ) {
+      const queryViews = ['courses', 'feedback', 'notifications', 'reports']
+      navigate(queryViews.includes(view)
+        ? `/admin/dashboard?section=${encodeURIComponent(view)}`
+        : '/admin/dashboard')
+    }
     if (location.pathname.startsWith('/admin/support') || location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/admin/profile')) {
       navigate('/admin/dashboard')
     }
@@ -1922,6 +1938,7 @@ function AdminDashboard({
     'independent-approvals': 'Student Approval',
     colleges: 'Colleges',
     courses: 'Course Management',
+    'assignment-reviews': 'Assignment Reviews',
     enrollments: 'Enrollments',
     reports: 'Reports & Analytics',
     notifications: 'Notifications',
@@ -2149,10 +2166,6 @@ function AdminDashboard({
                         setNotificationOpen(false)
                         selectView('independent-approvals')
                       }}
-                      onOpenAssignmentReviews={() => {
-                        setNotificationOpen(false)
-                        selectView('reports')
-                      }}
                     />
                   </div>
                   <footer className="admin-notification-dropdown__footer">
@@ -2184,12 +2197,12 @@ function AdminDashboard({
                     (email || 'A').slice(0, 1).toUpperCase()
                   )}
                 </span>
-                <span className="admin-profile__label"><strong>Administrator</strong></span>
+                <span className="admin-profile__label"><strong>{user?.fullName || user?.name || 'Admin account'}</strong></span>
                 <span className="admin-profile__chevron">⌄</span>
               </button>
               {profileOpen && (
                 <div className="admin-profile-dropdown" role="menu">
-                  <strong>Administrator</strong>
+                  <strong>{user?.fullName || user?.name || 'Admin account'}</strong>
                   <span className="admin-profile-dropdown__email">{email || 'Email unavailable'}</span>
                   <button
                     type="button"
@@ -2814,7 +2827,15 @@ function AdminDashboard({
           )}
 
           {activeView === 'colleges' && <CollegesManagement onLogout={onLogout} />}
-          {activeView === 'courses' && <AdminCourseManagement onLogout={onLogout} />}
+          {activeView === 'courses' && (
+            <AdminCourseManagement onLogout={onLogout} />
+          )}
+          {activeView === 'assignment-reviews' && (
+            <AdminAssignmentReviews
+              onLogout={onLogout}
+              onBack={() => navigate('/admin/dashboard?section=courses')}
+            />
+          )}
           {activeView === 'enrollments' && <EnrollmentManagement onLogout={onLogout} />}
           {activeView === 'independent-approvals' && (
             <IndependentStudentApprovals
@@ -2869,10 +2890,7 @@ function AdminDashboard({
                 : (
                   <section className="admin-panel admin-view-panel">
                     {activeView === 'reports'
-                      ? <>
-                        <AdminAssignmentReviews onLogout={onLogout} />
-                        <AdminProgressReports onLogout={onLogout} />
-                      </>
+                      ? <AdminProgressReports onLogout={onLogout} />
                       : activeView === 'notifications'
                         ? <NotificationFeed
                           role="main_admin"
@@ -2881,7 +2899,6 @@ function AdminDashboard({
                             setApprovalStudentIdToOpen(typeof studentId === 'string' ? studentId : '')
                             selectView('independent-approvals')
                           }}
-                          onOpenAssignmentReviews={() => selectView('reports')}
                         />
                         : <EmptyState title={`${viewTitles[activeView]} are not connected`}>This section will show live LMS data when its backend API is available.</EmptyState>}
                   </section>
@@ -3214,8 +3231,12 @@ function AdminDashboard({
                     <div><dt>Username</dt><dd>{studentDetails.student.username || 'No data available yet'}</dd></div>
                     <div><dt>Email Address</dt><dd>{studentDetails.student.email || 'No data available yet'}</dd></div>
                     <div><dt>Student ID</dt><dd>{studentDetails.student.studentId || 'No data available yet'}</dd></div>
-                    <div><dt>College Name</dt><dd>{studentDetails.student.studentType === 'college' ? studentDetails.student.collegeName || 'No data available yet' : 'Not Applicable'}</dd></div>
-                    <div><dt>College ID</dt><dd>{studentDetails.student.studentType === 'college' ? studentDetails.student.collegeId || 'No data available yet' : 'Not Applicable'}</dd></div>
+                    {studentDetails.student.studentType === 'college' && (
+                      <>
+                        <div><dt>College Name</dt><dd>{studentDetails.student.collegeName || 'No data available yet'}</dd></div>
+                        <div><dt>College ID</dt><dd>{studentDetails.student.collegeId || 'No data available yet'}</dd></div>
+                      </>
+                    )}
                     <div><dt>Registration Date</dt><dd>{studentDetails.student.createdAt ? formatDate(studentDetails.student.createdAt) : 'No data available yet'}</dd></div>
                     <div><dt>Account Status</dt><dd><StatusBadge status={studentDetails.student.status} /></dd></div>
                   </dl>

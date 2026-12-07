@@ -33,6 +33,7 @@ from authentication.services import (
     consume_registration_email_verification,
     create_user,
     get_google_hustler,
+    create_privileged_user,
     issue_token_pair,
     register_google_hustler,
     refresh_access_token,
@@ -193,8 +194,9 @@ class AuthenticationTests(SimpleTestCase):
             authenticate_user("student@example.com", "wrong-password")
         )
 
+    @patch("authentication.services.create_main_admin_notification")
     @patch("authentication.services.collection")
-    def test_create_user_marks_account_as_hustler(self, collection):
+    def test_create_user_marks_account_as_hustler(self, collection, create_notification):
         users = collection.return_value
         users.insert_one.return_value.inserted_id = ObjectId()
 
@@ -212,6 +214,16 @@ class AuthenticationTests(SimpleTestCase):
         self.assertEqual(stored_user["username"], "external.learner")
         self.assertEqual(stored_user["approvalStatus"], "pending")
         self.assertEqual(stored_user["status"], "pending")
+        create_notification.assert_called_once_with(
+            event_key=f"hustler-registration:{user['_id']}",
+            notification_type="independent_student_registered",
+            title="New Hustler registration",
+            message=(
+                "External Learner (learner@example.com) submitted a Hustler registration "
+                "awaiting administrator approval."
+            ),
+            metadata={"studentId": str(user["_id"])},
+        )
 
     @patch("authentication.services.collection")
     def test_google_login_does_not_create_an_account_for_a_new_email(self, collection):
@@ -239,6 +251,137 @@ class AuthenticationTests(SimpleTestCase):
         result = get_google_hustler({"email": "pending-google@example.com"})
 
         self.assertIs(result, pending_user)
+
+    @patch("authentication.services.collection")
+    def test_create_main_admin_stores_username_and_hashed_password(self, collection):
+        users = collection.return_value
+        users.insert_one.return_value.inserted_id = ObjectId()
+
+        user = create_privileged_user(
+            name="System Admin",
+            email="ADMIN@example.com",
+            username="Platform.Admin",
+            password="long-admin-password",
+            role="main_admin",
+        )
+
+        stored_user = users.insert_one.call_args.args[0]
+        self.assertEqual(user["username"], "platform.admin")
+        self.assertEqual(user["email"], "admin@example.com")
+        self.assertNotEqual(stored_user["password_hash"], "long-admin-password")
+        self.assertTrue(check_password("long-admin-password", stored_user["password_hash"]))
+        users.create_index.assert_any_call(
+            [("role", 1)],
+            unique=True,
+            partialFilterExpression={"role": "main_admin"},
+            name="main_admin_role_unique",
+        )
+
+    @patch("authentication.services.collection")
+    def test_create_main_admin_rejects_an_existing_main_admin(self, collection):
+        users = collection.return_value
+        users.insert_one.side_effect = DuplicateKeyError(
+            "duplicate key",
+            details={
+                "keyPattern": {"role": 1},
+                "keyValue": {"role": "main_admin"},
+            },
+        )
+
+        with self.assertRaisesRegex(ValueError, "A main_admin account already exists"):
+            create_privileged_user(
+                name="Another Admin",
+                email="another-admin@example.com",
+                username="another.admin",
+                password="long-admin-password",
+                role="main_admin",
+            )
+
+    @patch("authentication.views.issue_token_pair")
+    @patch("authentication.services.collection")
+    def test_main_admin_login_verifies_password_and_rejects_invalid_password(
+        self, collection, issue_tokens
+    ):
+        admin = {
+            "_id": ObjectId(),
+            "name": "System Admin",
+            "email": "admin@example.com",
+            "username": "platform.admin",
+            "role": "main_admin",
+            "is_active": True,
+            "password_hash": make_password("long-admin-password"),
+        }
+        collection.return_value.find_one.return_value = admin
+        issue_tokens.return_value = {"access": "admin-access", "refresh": "admin-refresh"}
+
+        valid_response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "PLATFORM.ADMIN",
+                "password": "long-admin-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+        email_response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "ADMIN@example.com",
+                "password": "long-admin-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+        invalid_response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "platform.admin",
+                "password": "wrong-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+        inactive_admin = {**admin, "is_active": False}
+        collection.return_value.find_one.return_value = inactive_admin
+        inactive_response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "platform.admin",
+                "password": "long-admin-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+        collection.return_value.find_one.return_value = None
+        missing_response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "missing.admin",
+                "password": "long-admin-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+
+        self.assertEqual(valid_response.status_code, 200)
+        self.assertEqual(email_response.status_code, 200)
+        self.assertEqual(valid_response.json()["user"]["role"], "main_admin")
+        self.assertEqual(invalid_response.status_code, 401)
+        self.assertEqual(inactive_response.status_code, 401)
+        self.assertEqual(missing_response.status_code, 401)
+        self.assertEqual(
+            invalid_response.json()["message"],
+            "Invalid email or password.",
+        )
+        self.assertEqual(
+            collection.return_value.find_one.call_args_list[0].args[0],
+            {"$or": [{"email": "platform.admin"}, {"username": "platform.admin"}]},
+        )
+        self.assertEqual(
+            collection.return_value.find_one.call_args_list[1].args[0],
+            {"$or": [{"email": "admin@example.com"}, {"username": "admin@example.com"}]},
+        )
+        self.assertEqual(issue_tokens.call_count, 2)
 
     @patch("authentication.services.collection")
     @patch("authentication.services.create_user")
@@ -452,6 +595,107 @@ class AuthenticationTests(SimpleTestCase):
             email="learner",
             password="secure-password",
         )
+
+    @patch("authentication.views.issue_token_pair")
+    @patch("authentication.views.authenticate_user")
+    def test_main_admin_login_accepts_username(
+        self, authenticate, issue_tokens
+    ):
+        admin = {
+            "_id": ObjectId(),
+            "name": "System Admin",
+            "email": "admin@example.com",
+            "username": "platform.admin",
+            "role": "main_admin",
+            "is_active": True,
+        }
+        authenticate.return_value = admin
+        issue_tokens.return_value = {"access": "admin-access", "refresh": "admin-refresh"}
+
+        response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "platform.admin",
+                "password": "long-admin-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["user"]["role"], "main_admin")
+        self.assertEqual(response.json()["user"]["username"], "platform.admin")
+        self.assertEqual(response.json()["token"], "admin-access")
+
+    @patch("authentication.views.authenticate_user", return_value=None)
+    def test_main_admin_login_rejects_unknown_username(self, authenticate):
+        response = self.client.post(
+            "/api/auth/login/",
+            {"identifier": "missing-admin", "password": "incorrect", "role": "main_admin"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    @patch("authentication.views.authenticate_user", return_value=None)
+    def test_main_admin_login_rejects_incorrect_password(self, authenticate):
+        response = self.client.post(
+            "/api/auth/login/",
+            {"identifier": "platform.admin", "password": "incorrect", "role": "main_admin"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        authenticate.assert_called_once_with(
+            email="platform.admin",
+            password="incorrect",
+        )
+
+    @patch("authentication.views.issue_token_pair")
+    @patch("authentication.views.authenticate_user")
+    def test_student_cannot_use_main_admin_login(self, authenticate, issue_tokens):
+        authenticate.return_value = {
+            "_id": ObjectId(),
+            "name": "Learner",
+            "email": "learner@example.com",
+            "username": "learner",
+            "role": "student",
+            "is_active": True,
+        }
+
+        response = self.client.post(
+            "/api/auth/login/",
+            {"identifier": "learner", "password": "secure-password", "role": "main_admin"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        issue_tokens.assert_not_called()
+
+    @patch("authentication.views.issue_token_pair")
+    @patch("authentication.views.authenticate_user")
+    def test_instructor_cannot_use_main_admin_login(self, authenticate, issue_tokens):
+        authenticate.return_value = {
+            "_id": ObjectId(),
+            "name": "Instructor",
+            "email": "instructor@example.com",
+            "username": "instructor",
+            "role": "instructor",
+            "is_active": True,
+        }
+
+        response = self.client.post(
+            "/api/auth/login/",
+            {
+                "identifier": "instructor",
+                "password": "secure-password",
+                "role": "main_admin",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        issue_tokens.assert_not_called()
 
     @patch("authentication.views.refresh_access_token", return_value="new-access")
     @patch("authentication.views.collection")
@@ -738,6 +982,30 @@ class AuthenticationTests(SimpleTestCase):
         )
 
         self.assertEqual(response.status_code, 401)
+
+    def test_main_admin_dashboard_requires_authentication(self):
+        response = self.client.get("/api/auth/dashboard/main_admin")
+
+        self.assertEqual(response.status_code, 401)
+
+    @patch("authentication.jwt.collection")
+    def test_student_cannot_access_main_admin_dashboard(self, collection):
+        student = {
+            "_id": ObjectId(),
+            "email": "learner@example.com",
+            "name": "Learner",
+            "role": "student",
+            "is_active": True,
+        }
+        collection.return_value.find_one.return_value = student
+        pair = issue_token_pair(student)
+
+        response = self.client.get(
+            "/api/auth/dashboard/main_admin",
+            HTTP_AUTHORIZATION=f"Bearer {pair['access']}",
+        )
+
+        self.assertEqual(response.status_code, 403)
 
     @patch("authentication.views.collection")
     def test_username_availability_returns_suggestions_for_taken_name(self, collection):

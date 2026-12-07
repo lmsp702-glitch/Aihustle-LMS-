@@ -16,18 +16,55 @@ export function normalizeQuizDurationMinutes(value) {
   return duration
 }
 
-export function getQuizDeadlineMs(attempt, quiz) {
-  const savedDeadline = Date.parse(attempt?.deadlineAt || '')
-  if (Number.isFinite(savedDeadline)) return savedDeadline
+function parseQuizTimestamp(value) {
+  if (typeof value !== 'string') return null
+  let timestamp = value.trim()
+  const parts = timestamp.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i,
+  )
+  if (!parts) return null
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText] = parts
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const hour = Number(hourText)
+  const minute = Number(minuteText)
+  const second = Number(secondText)
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (
+    year < 1
+    || month < 1
+    || month > 12
+    || day < 1
+    || day > daysInMonth[month - 1]
+    || hour > 23
+    || minute > 59
+    || second > 59
+  ) {
+    return null
+  }
+  timestamp = timestamp.replace(' ', 'T')
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp)) timestamp += 'Z'
+  const parsed = Date.parse(timestamp)
+  return Number.isFinite(parsed) ? parsed : null
+}
 
-  const startedAt = Date.parse(attempt?.startedAt || '')
-  if (!Number.isFinite(startedAt)) return null
-  const durationSeconds = Number(attempt?.durationSeconds)
+export function getQuizDeadlineMs(attempt, quiz) {
+  const savedDeadline = parseQuizTimestamp(attempt?.deadlineAt)
+  if (savedDeadline !== null) return savedDeadline
+
+  const startedAt = parseQuizTimestamp(attempt?.startedAt)
+    ?? parseQuizTimestamp(attempt?.createdAt)
+  if (startedAt === null) return null
+  const durationSeconds = attempt?.durationSeconds
   const fallbackDuration = normalizeQuizDurationMinutes(
     attempt?.timeLimitMinutes ?? quiz?.timeLimitMinutes,
   ) * 60
   return startedAt + (
-    Number.isInteger(durationSeconds) && durationSeconds > 0
+    Number.isInteger(durationSeconds)
+    && durationSeconds >= 60
+    && durationSeconds <= MAX_QUIZ_DURATION_MINUTES * 60
       ? durationSeconds
       : fallbackDuration
   ) * 1000

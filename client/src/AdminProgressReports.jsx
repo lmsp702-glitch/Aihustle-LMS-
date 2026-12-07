@@ -1,6 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useId, useState } from 'react'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import {
+  filterVideoAttentionResponsesForCourse,
+  groupVideoAttentionResponses,
+} from './video-attention-response-groups.js'
 import './AdminProgressReports.css'
 
 const STUDENT_PAGE_SIZE = 100
@@ -90,6 +94,14 @@ function formatDate(value) {
     : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds)) return 'Not tracked'
+  if (seconds < 60) return `${Math.round(seconds)} sec`
+  const minutes = Math.floor(seconds / 60)
+  const remainder = Math.round(seconds % 60)
+  return remainder ? `${minutes} min ${remainder} sec` : `${minutes} min`
+}
+
 function formatMarks(obtained, maximum) {
   if (!Number.isFinite(obtained) || !Number.isFinite(maximum)) return 'Not recorded'
   return `${obtained} / ${maximum}`
@@ -104,6 +116,7 @@ function formatMarkSummary(summary) {
 function formatEvaluationStatus(value) {
   if (value === 'evaluated') return 'Evaluated'
   if (value === 're_evaluation_required') return 'Re-evaluation Required'
+  if (value === 'not_submitted') return 'Not submitted'
   return 'Pending'
 }
 
@@ -114,27 +127,35 @@ function formatLessonStatus(value) {
   return 'Not started'
 }
 
-function getQuizQuestion(attempt, answer, index) {
-  const questions = attempt.questions || attempt.questionSnapshot || []
-  return questions.find((question) => String(question.id || question._id || question.questionId) === String(answer.questionId))
-    || questions[index]
-    || null
+function formatCourseStatus(value) {
+  if (value === 'completed') return 'Completed'
+  if (value === 'in-progress' || value === 'in_progress') return 'In Progress'
+  return 'Not Started'
 }
 
-function answerText(question, answer, answerKey) {
-  const direct = answer[answerKey]
-  if (typeof direct === 'string') return direct
-  if (Array.isArray(direct)) return direct.join(', ')
-  const indices = answerKey === 'selectedAnswers'
-    ? answer.selectedOptionIndices
-    : answer.correctOptionIndices
-  if (Array.isArray(indices) && question?.options) {
-    return indices.map((optionIndex) => {
-      const option = question.options[optionIndex]
-      return typeof option === 'string' ? option : option?.text || option?.label || ''
-    }).filter(Boolean).join(', ')
-  }
-  return Array.isArray(indices) ? indices.map((value) => `Option ${Number(value) + 1}`).join(', ') : 'Not recorded'
+function quizOptionText(option) {
+  if (typeof option === 'string') return option
+  return option?.text || option?.label || 'Option unavailable'
+}
+
+const REPORT_ICON_PATHS = {
+  name: 'M20 21a8 8 0 0 0-16 0M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8z',
+  email: 'M4 6h16v12H4zM4 7l8 6 8-6',
+  userId: 'M4 5h16v14H4zM8 10h3M8 14h8M15 9h1',
+  activity: 'M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+  enrollments: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22zM4 5.5v16.5',
+  completed: 'm5 12 4 4L19 6',
+  inProgress: 'M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
+  completion: 'M3 3v18h18M8 14l4-4 4 4 5-7',
+  marks: 'm12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9z',
+}
+
+function ReportIcon({ name }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" focusable="false">
+      <path d={REPORT_ICON_PATHS[name]} />
+    </svg>
+  )
 }
 
 function getCourseLessons(course) {
@@ -163,16 +184,12 @@ function getUnassignedCertificates(certificates, courses) {
 function CourseCertificateCard({ certificate, onView, onDownload }) {
   return (
     <article className="admin-progress-course-certificate">
-      <div>
-        <span className="admin-progress-certificate-badge">Earned</span>
-        <strong>{certificate.name}</strong>
-        {certificate.courseName && <span>{certificate.courseName}</span>}
-        <span>Issued {formatDate(certificate.issuedAt)}</span>
-        <code>{certificate.certificateId}</code>
+      <div className="admin-progress-course-certificate__message">
+        <strong>Certificate Earned</strong>
       </div>
       <div className="admin-progress-course-certificate__actions">
-        <button type="button" className="admin-progress-link" onClick={() => onView(certificate)}>View</button>
-        <button type="button" className="admin-progress-link" onClick={() => onDownload(certificate)}>Download</button>
+        <button type="button" className="admin-progress-link" onClick={() => onView(certificate)}>View Certificate</button>
+        <button type="button" className="admin-progress-link" onClick={() => onDownload(certificate)}>Download Certificate</button>
       </div>
     </article>
   )
@@ -185,7 +202,7 @@ function AssignmentSubmissionCard({ submission, onOpenFile }) {
       <div className="admin-progress-submission__header">
         <div>
           <h5>{submission.assignmentName || 'Assignment or practical submission'}</h5>
-          <span>Submitted {formatDate(submission.submittedAt)}</span>
+          <span>{submission.noSubmission ? 'No submission yet' : `Submitted ${formatDate(submission.submittedAt)}`}</span>
         </div>
         <span className={`admin-progress-status admin-progress-status--${submission.evaluationStatus || 'pending'}`}>
           {formatEvaluationStatus(submission.evaluationStatus)}
@@ -308,131 +325,88 @@ function AssignmentSubmissionCard({ submission, onOpenFile }) {
   )
 }
 
-function groupVideoAttentionResponses(responses) {
-  const grouped = new Map()
-  responses.forEach((entry) => {
-    const courseId = String(entry.courseId?._id || entry.courseId || '')
-    const group = grouped.get(courseId) || {
-      courseId,
-      courseName: entry.courseId?.title || 'Unknown course',
-      responses: [],
-    }
-    group.responses.push(entry)
-    grouped.set(courseId, group)
-  })
-  return [...grouped.values()]
-}
-
-function VideoAttentionResponseList({ responses }) {
-  const [expandedResponseIds, setExpandedResponseIds] = useState(() => new Set())
-  const allExpanded = responses.length > 0 && responses.every((entry) => expandedResponseIds.has(String(entry._id)))
-
-  const toggleAllResponses = () => {
-    setExpandedResponseIds(
-      allExpanded
-        ? new Set()
-        : new Set(responses.map((entry) => String(entry._id))),
-    )
-  }
-
-  const toggleResponse = (responseId) => {
-    setExpandedResponseIds((current) => {
-      const next = new Set(current)
-      if (next.has(responseId)) next.delete(responseId)
-      else next.add(responseId)
-      return next
-    })
-  }
+function VideoAttentionResponseSection({ responses, loading, error }) {
+  const [isExpanded, setIsExpanded] = useState(false)
+  const [expandedQuizIds, setExpandedQuizIds] = useState(() => new Set())
+  const contentId = useId()
+  const quizzes = groupVideoAttentionResponses(responses)
 
   return (
-    <div className="admin-attention-responses">
-      <div className="admin-attention-responses__toolbar">
-        <button type="button" onClick={toggleAllResponses}>
-          {allExpanded ? 'Hide all' : 'View all'}
-        </button>
+    <section className="admin-progress-course-section admin-attention-course-section">
+      <button
+        type="button"
+        className="admin-attention-course__toggle"
+        aria-expanded={isExpanded}
+        aria-controls={contentId}
+        onClick={() => setIsExpanded((expanded) => !expanded)}
+      >
+        <span>Video Attention Quiz</span>
+        <span className="admin-attention-course__count" aria-label={`${quizzes.length} video attention quizzes`}>
+          {quizzes.length}
+        </span>
+        <span className="admin-attention-course__chevron" aria-hidden="true" />
+      </button>
+      <div className="admin-attention-course__content" id={contentId} hidden={!isExpanded}>
+        {loading && <p className="admin-progress-empty" role="status">Loading video attention responses…</p>}
+        {error && <p className="admin-progress-error" role="alert">{error}</p>}
+        {!loading && !error && quizzes.length === 0 && (
+          <p className="admin-progress-empty">No video attention responses are recorded for this course.</p>
+        )}
+        {!loading && !error && quizzes.length > 0 && (
+          <div className="admin-attention-quiz-list">
+            {quizzes.map((quiz, index) => {
+              const isQuizExpanded = expandedQuizIds.has(quiz.id)
+              const detailsId = `${contentId}-quiz-${index}`
+              const hasResponded = quiz.responses.some((entry) => entry.status === 'answered')
+              return (
+                <article className="admin-attention-quiz" key={quiz.id}>
+                  <button
+                    type="button"
+                    className="admin-attention-quiz__toggle"
+                    aria-expanded={isQuizExpanded}
+                    aria-controls={detailsId}
+                    onClick={() => setExpandedQuizIds((current) => {
+                      const next = new Set(current)
+                      if (next.has(quiz.id)) next.delete(quiz.id)
+                      else next.add(quiz.id)
+                      return next
+                    })}
+                  >
+                    <strong>{quiz.title}</strong>
+                    <span className={`admin-attention-response__result ${hasResponded ? 'is-responded' : 'is-not-responded'}`}>
+                      {hasResponded ? 'Responded' : 'Not Responded'}
+                    </span>
+                    <span className="admin-attention-quiz__chevron" aria-hidden="true" />
+                  </button>
+                  <div className="admin-attention-quiz__details" id={detailsId} hidden={!isQuizExpanded}>
+                    {quiz.responses.map((entry, responseIndex) => {
+                      const selectedAnswers = (entry.selectedOptionIndices || [])
+                        .filter((optionIndex) => Number.isInteger(optionIndex) && optionIndex >= 0)
+                        .map((optionIndex) => quizOptionText(entry.options?.[optionIndex]) || `Option ${optionIndex + 1}`)
+                      const responseDate = entry.respondedAt || entry.presentedAt
+                      return (
+                        <article className="admin-attention-response-record" key={entry._id || `${quiz.id}-${responseIndex}`}>
+                          <span className={`admin-attention-response__result ${entry.status === 'answered' ? 'is-responded' : 'is-not-responded'}`}>
+                            {entry.status === 'answered' ? 'Responded' : 'Not Responded'}
+                          </span>
+                          <p><strong>Submitted answers:</strong> {selectedAnswers.length ? selectedAnswers.join(', ') : 'No answer recorded'}</p>
+                          <p><strong>Response date:</strong> {responseDate ? formatDate(responseDate) : 'Not recorded'}</p>
+                          <p><strong>Question:</strong> {entry.questionPrompt || 'Question details are not stored for this response.'}</p>
+                          <dl>
+                            <div><dt>Response time</dt><dd>{Number.isFinite(entry.responseTimeMs) ? `${(entry.responseTimeMs / 1000).toFixed(1)} s` : 'Not recorded'}</dd></div>
+                            <div><dt>Video position</dt><dd>{Number.isFinite(entry.videoPositionSeconds) ? `${Math.floor(entry.videoPositionSeconds)} s` : 'Not recorded'}</dd></div>
+                            <div><dt>Presented</dt><dd>{entry.presentedAt ? formatDate(entry.presentedAt) : 'Not recorded'}</dd></div>
+                          </dl>
+                        </article>
+                      )
+                    })}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        )}
       </div>
-      {responses.map((entry) => {
-        const responseId = String(entry._id)
-        const isExpanded = expandedResponseIds.has(responseId)
-        const answer = (entry.selectedOptionIndices || [])
-          .map((index) => entry.options?.[index])
-          .filter(Boolean)
-          .join(', ') || (entry.status === 'presented' ? 'Not answered' : 'No response')
-        const hasResponded = entry.status === 'answered'
-        const correctness = entry.isCorrect === true ? 'Correct' : 'Incorrect'
-        const presentedAt = entry.presentedAt ? new Date(entry.presentedAt) : null
-        const presentedLabel = presentedAt && !Number.isNaN(presentedAt.getTime())
-          ? presentedAt.toLocaleString()
-          : '—'
-
-        return (
-          <article className="admin-attention-response" key={responseId}>
-            <button
-              type="button"
-              className="admin-attention-response__toggle"
-              aria-expanded={isExpanded}
-              aria-controls={`attention-response-${responseId}`}
-              onClick={() => toggleResponse(responseId)}
-            >
-              <div className="admin-attention-response__course">
-                <strong>{entry.lessonTitle || 'Lesson not available'}</strong>
-              </div>
-              <div className="admin-attention-response__outcome">
-                <span className={`admin-attention-response__result ${hasResponded ? 'is-responded' : 'is-not-responded'}`}>
-                  {hasResponded ? 'Responded' : 'Not responded'}
-                </span>
-                {hasResponded && (
-                  <span className={`admin-attention-response__correctness is-${correctness.toLowerCase()}`}>
-                    {correctness}
-                  </span>
-                )}
-              </div>
-              <span className="admin-attention-response__chevron" aria-hidden="true" />
-            </button>
-            <div
-              className="admin-attention-response__content"
-              id={`attention-response-${responseId}`}
-              hidden={!isExpanded}
-            >
-              <div className="admin-attention-response__answers">
-                <section>
-                  <h4>Question</h4>
-                  <p>{entry.questionPrompt || 'Not available'}</p>
-                </section>
-                <section>
-                  <h4>Response</h4>
-                  <p>{answer}</p>
-                </section>
-              </div>
-              <dl className="admin-attention-response__details">
-                <div>
-                  <dt>Response time</dt>
-                  <dd>{Number.isFinite(entry.responseTimeMs) ? `${(entry.responseTimeMs / 1000).toFixed(1)} s` : '—'}</dd>
-                </div>
-                <div>
-                  <dt>Video position</dt>
-                  <dd>{Number.isFinite(entry.videoPositionSeconds) ? `${Math.floor(entry.videoPositionSeconds)} s` : '—'}</dd>
-                </div>
-                <div>
-                  <dt>Presented</dt>
-                  <dd>{presentedLabel}</dd>
-                </div>
-              </dl>
-            </div>
-          </article>
-        )
-      })}
-    </div>
-  )
-}
-
-function VideoAttentionResponseSection({ responses }) {
-  return (
-    <section className="admin-progress-course-section">
-      <h5>Video attention responses</h5>
-      {responses.length
-        ? <VideoAttentionResponseList responses={responses} />
-        : <p className="admin-progress-empty">No video attention responses are recorded for this course.</p>}
     </section>
   )
 }
@@ -454,14 +428,9 @@ function StudentProgressDialog({
   const unassignedCertificates = report
     ? getUnassignedCertificates(report.certificates, report.courseProgress)
     : []
-  const groupedAttentionResponses = groupVideoAttentionResponses(videoAttentionResponses)
-  const attentionResponsesByCourseId = new Map(
-    groupedAttentionResponses.map((group) => [group.courseId, group.responses]),
-  )
-  const activeCourseIds = new Set((report?.courseProgress || []).map((course) => String(course.courseId || '')))
-  const otherCourseAttentionResponses = groupedAttentionResponses.filter(
-    (group) => !activeCourseIds.has(group.courseId),
-  )
+  const overallCompletionPercent = Number.isFinite(report?.summary?.overallCompletionPercent)
+    ? Math.min(100, Math.max(0, report.summary.overallCompletionPercent))
+    : null
 
   return (
     <div className="admin-progress-dialog-backdrop" role="presentation" onMouseDown={(event) => {
@@ -474,6 +443,7 @@ function StudentProgressDialog({
             <h2 id="admin-progress-dialog-title">{report?.student?.name || student?.fullName || 'Student progress'}</h2>
             {(report?.student || student) && <p>{report?.student?.email || student?.email} · {report?.student?.id || student?._id}</p>}
           </div>
+          <button type="button" className="admin-button admin-button--secondary admin-progress-back" onClick={onClose}>Back to student list</button>
           <button type="button" className="admin-button admin-button--secondary admin-progress-print" onClick={onPrint}>Print / Save as PDF</button>
           <button type="button" className="admin-progress-dialog__close" aria-label="Close progress report" onClick={onClose}>×</button>
         </header>
@@ -482,14 +452,60 @@ function StudentProgressDialog({
         {error && <p className="admin-progress-error" role="alert">{error}</p>}
         {!loading && report && (
           <div className="admin-progress-dialog__body">
-            {videoAttentionLoading && <p className="admin-progress-empty" role="status">Loading video attention responses…</p>}
-            {videoAttentionError && <p className="admin-progress-error" role="alert">{videoAttentionError}</p>}
+            <section className="admin-progress-detail-section">
+              <h3>Student information</h3>
+              <dl className="admin-progress-personal-details">
+                <div className="admin-progress-personal-details__item--name">
+                  <dt><ReportIcon name="name" />Name</dt>
+                  <dd>{report.student.fullName || report.student.name || 'Not recorded'}</dd>
+                </div>
+                <div className="admin-progress-personal-details__item--email">
+                  <dt><ReportIcon name="email" />Email</dt>
+                  <dd>{report.student.email || 'Not recorded'}</dd>
+                </div>
+                <div className="admin-progress-personal-details__item--user-id">
+                  <dt><ReportIcon name="userId" />User ID</dt>
+                  <dd>{report.student.id || report.student._id || 'Not recorded'}</dd>
+                </div>
+                <div className="admin-progress-personal-details__item--activity">
+                  <dt><ReportIcon name="activity" />Last Activity</dt>
+                  <dd>{formatDate(report.summary.lastActivityAt)}</dd>
+                </div>
+              </dl>
+            </section>
             <section className="admin-progress-detail-summary" aria-label="Course progress summary">
-              <div><span>Enrolled courses</span><strong>{report.summary.enrolledCourses}</strong></div>
-              <div><span>Completed</span><strong>{report.summary.completedCourses}</strong></div>
-              <div><span>In progress</span><strong>{report.summary.inProgressCourses}</strong></div>
-              <div><span>Overall completion</span><strong>{report.summary.overallCompletionPercent === null ? 'Not tracked' : `${report.summary.overallCompletionPercent}%`}</strong></div>
-              <div><span>Total marks</span><strong>{formatMarkSummary(report.overallPerformance)}</strong></div>
+              <div className="admin-progress-detail-summary__card admin-progress-detail-summary__card--enrolled">
+                <span className="admin-progress-detail-summary__label"><ReportIcon name="enrollments" />Enrolled courses</span>
+                <strong>{report.summary.enrolledCourses}</strong>
+              </div>
+              <div className="admin-progress-detail-summary__card admin-progress-detail-summary__card--completed">
+                <span className="admin-progress-detail-summary__label"><ReportIcon name="completed" />Completed</span>
+                <strong>{report.summary.completedCourses}</strong>
+              </div>
+              <div className="admin-progress-detail-summary__card admin-progress-detail-summary__card--in-progress">
+                <span className="admin-progress-detail-summary__label"><ReportIcon name="inProgress" />In progress</span>
+                <strong>{report.summary.inProgressCourses}</strong>
+              </div>
+              <div className="admin-progress-detail-summary__card admin-progress-detail-summary__card--completion">
+                <span className="admin-progress-detail-summary__label"><ReportIcon name="completion" />Overall completion</span>
+                <strong>{overallCompletionPercent === null ? 'Not tracked' : `${overallCompletionPercent}%`}</strong>
+                {overallCompletionPercent !== null && (
+                  <div
+                    className="admin-progress-detail-summary__progress"
+                    role="progressbar"
+                    aria-label="Overall course completion"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                    aria-valuenow={overallCompletionPercent}
+                  >
+                    <span style={{ width: `${overallCompletionPercent}%` }} />
+                  </div>
+                )}
+              </div>
+              <div className="admin-progress-detail-summary__card admin-progress-detail-summary__card--marks">
+                <span className="admin-progress-detail-summary__label"><ReportIcon name="marks" />Total marks</span>
+                <strong>{formatMarkSummary(report.overallPerformance)}</strong>
+              </div>
             </section>
 
             <section className="admin-progress-detail-section">
@@ -499,26 +515,28 @@ function StudentProgressDialog({
                   {report.courseProgress.map((course) => {
                     const lessons = getCourseLessons(course)
                     const courseCertificates = getCourseCertificates(report.certificates, course.courseId)
-                    const courseAttentionResponses = attentionResponsesByCourseId.get(String(course.courseId || '')) || []
+                    const courseAttentionResponses = filterVideoAttentionResponsesForCourse(
+                      videoAttentionResponses,
+                      course.courseId,
+                    )
                     const completionPercent = Number.isFinite(course.completionPercent)
                       ? Math.min(100, Math.max(0, course.completionPercent))
                       : null
+                    const completedLessons = lessons.filter((lesson) => lesson.status === 'completed').length
+                    const inProgressLessons = lessons.filter((lesson) => lesson.status === 'in_progress').length
+                    const pendingLessons = lessons.filter((lesson) => lesson.status === 'pending').length
                     return (
                     <details className="admin-progress-course" key={course.enrollmentId}>
                       <summary className="admin-progress-course__summary">
                         <div className="admin-progress-course__header">
+                          {course.courseThumbnailUrl
+                            ? <img className="admin-progress-course__thumbnail" src={course.courseThumbnailUrl} alt="" />
+                            : <span className="admin-progress-course__thumbnail admin-progress-course__thumbnail--empty" aria-hidden="true">Course</span>}
                           <div>
                             <h4>{course.courseName}</h4>
                             <span>Course ID: {course.courseId} · Enrolled {formatDate(course.enrolledAt)}</span>
-                            {!videoAttentionLoading && !videoAttentionError && (
-                              <span>
-                                {courseAttentionResponses.length
-                                  ? `${courseAttentionResponses.length} video attention response${courseAttentionResponses.length === 1 ? '' : 's'}`
-                                  : 'No video attention responses'}
-                              </span>
-                            )}
                           </div>
-                          <span className="admin-progress-course__view">View Details</span>
+                          <span className="admin-progress-course__view">View Course Details</span>
                         </div>
                         <div className="admin-progress-course__summary-progress">
                           {completionPercent === null
@@ -541,42 +559,67 @@ function StudentProgressDialog({
                         </div>
                       </summary>
                       <div className="admin-progress-course__details">
+                        <button
+                          type="button"
+                          className="admin-button admin-button--secondary admin-progress-course__back"
+                          onClick={(event) => {
+                            const courseDetails = event.currentTarget.closest('details')
+                            if (courseDetails) courseDetails.open = false
+                          }}
+                        >
+                          Back to student report
+                        </button>
                         <section className="admin-progress-course-section">
                           <h5>Course overview</h5>
                           <div className="admin-progress-course__metrics">
                             <span>Progress <strong>{course.completionPercent === null ? 'Not tracked' : `${course.completionPercent}%`}</strong></span>
-                            <span>Activities <strong>{course.completedActivityCount} of {course.totalActivityCount} completed</strong></span>
+                            <span>Lessons <strong>{lessons.length
+                              ? `${lessons.length} total · ${completedLessons} completed · ${inProgressLessons} in progress · ${pendingLessons} pending`
+                              : 'Not tracked'}</strong></span>
+                            <span>Activities <strong>{course.totalActivityCount
+                              ? `${course.completedActivityCount} of ${course.totalActivityCount} completed`
+                              : 'Not tracked'}</strong></span>
                             <span>Marks <strong>{formatMarkSummary(course.marksSummary)}</strong></span>
-                            <span>Status <strong>{String(course.status || 'not_started').replace(/_/g, ' ')}</strong></span>
+                            <span>Status <strong>{formatCourseStatus(course.status)}</strong></span>
                             <span>Assignments <strong>{course.assignmentSummary
                               ? `${course.assignmentSummary.submittedCount} of ${course.assignmentSummary.totalCount} submitted`
                               : 'Not tracked'}</strong></span>
                           </div>
                         </section>
 
-                        <section className="admin-progress-course-section">
-                          <h5>Lessons and learning progress</h5>
+                        <details className="admin-progress-course-section admin-progress-course-section--dropdown">
+                          <summary className="admin-progress-course-section__summary">
+                            <h5>Lessons and learning progress</h5>
+                            <span className="admin-progress-course-section__chevron" aria-hidden="true" />
+                          </summary>
+                          <div className="admin-progress-course-section__content">
                           {lessons.length ? (
                             <ul className="admin-progress-lessons">
                               {lessons.map((lesson) => (
-                                <li key={lesson.id}>
-                                  <span>{lesson.title}</span>
-                                  <span className={`admin-progress-status admin-progress-status--${lesson.status}`}>{formatLessonStatus(lesson.status)}</span>
-                                  <time>{lesson.status === 'completed' ? formatDate(lesson.completedAt) : '—'}</time>
+                                    <li key={lesson.id}>
+                                      <span>{lesson.title}</span>
+                                      <span className={`admin-progress-status admin-progress-status--${lesson.status}`}>{formatLessonStatus(lesson.status)}</span>
+                                      <span className="admin-progress-lesson-watch">
+                                        {Number.isFinite(lesson.watchProgressPercent)
+                                          ? `${lesson.watchProgressPercent}% furthest video position · ${formatDuration(lesson.watchedSeconds)} active`
+                                          : `Video watch data: ${formatDuration(lesson.watchedSeconds)}`}
+                                      </span>
+                                      <time>                                      {lesson.status === 'completed'
+                                        ? lesson.completedAt ? formatDate(lesson.completedAt) : 'Completion date not recorded'
+                                        : '—'}</time>
                                 </li>
                               ))}
                             </ul>
                           ) : <p className="admin-progress-empty">No lesson progress is recorded.</p>}
-                        </section>
+                          </div>
+                        </details>
 
-                        {!videoAttentionLoading && !videoAttentionError && (
-                          <VideoAttentionResponseSection
-                            responses={courseAttentionResponses}
-                          />
-                        )}
-
-                        <section className="admin-progress-course-section">
-                          <h5>Quizzes and marks</h5>
+                        <details className="admin-progress-course-section admin-progress-course-section--dropdown">
+                          <summary className="admin-progress-course-section__summary">
+                            <h5>Quizzes and marks</h5>
+                            <span className="admin-progress-course-section__chevron" aria-hidden="true" />
+                          </summary>
+                          <div className="admin-progress-course-section__content">
                           {course.quizAttempts?.length ? course.quizAttempts.map((attempt) => (
                             <article className="admin-progress-quiz" key={attempt.id}>
                               <div className="admin-progress-quiz__header">
@@ -587,17 +630,40 @@ function StudentProgressDialog({
                                 {attempt.questionCount ?? attempt.questions?.length ?? 0} questions · {attempt.correctAnswers ?? '—'} correct · {attempt.scorePercentage === null ? 'Not scored' : `${attempt.scorePercentage}%`}
                                 {attempt.passed === null || attempt.passed === undefined ? ` · ${attempt.status}` : ` · ${attempt.passed ? 'Passed' : 'Failed'}`}
                               </p>
-                              {attempt.answers?.length > 0 && (
+                              {attempt.questionResults?.length > 0 && (
                                 <details className="admin-progress-quiz__answers">
-                                  <summary>Inspect recorded answers ({attempt.answers.length})</summary>
+                                  <summary>View Answers ({attempt.questionResults.length} questions)</summary>
                                   <ol>
-                                    {attempt.answers.map((answer, index) => {
-                                      const question = getQuizQuestion(attempt, answer, index)
+                                    {attempt.questionResults.map((question, index) => {
+                                      const selected = new Set(question.selectedOptionIndices || [])
+                                      const correct = new Set(question.correctOptionIndices || [])
                                       return (
-                                        <li key={answer.questionId || index}>
-                                          <strong>{question?.question || question?.text || question?.prompt || `Question ${index + 1}`}</strong>
-                                          <span>Your answer: {answerText(question, answer, 'selectedAnswers')}</span>
-                                          <span>Correct answer: {answerText(question, answer, 'correctAnswers')}</span>
+                                        <li key={question.id || index}>
+                                          <strong>{question.question}</strong>
+                                          <span>Your answer: {[...selected].length
+                                            ? [...selected].map((optionIndex) => quizOptionText(question.options?.[optionIndex])).join(', ')
+                                            : 'Not recorded'}</span>
+                                          <span>Correct answer: {[...correct].length
+                                            ? [...correct].map((optionIndex) => quizOptionText(question.options?.[optionIndex])).join(', ')
+                                            : 'Not recorded'}</span>
+                                          {question.options?.length > 0 && (
+                                            <ul className="admin-progress-quiz__options">
+                                              {question.options.map((option, optionIndex) => (
+                                                <li key={optionIndex}>
+                                                  {quizOptionText(option)}
+                                                  {selected.has(optionIndex) ? ' · Selected' : ''}
+                                                  {correct.has(optionIndex) ? ' · Correct answer' : ''}
+                                                </li>
+                                              ))}
+                                            </ul>
+                                          )}
+                                          <span>
+                                            Marks: {formatMarks(question.marksObtained, question.maximumMarks)}
+                                            {' · '}
+                                            {question.isCorrect === null
+                                              ? 'Result not recorded'
+                                              : question.isCorrect ? 'Correct' : 'Incorrect'}
+                                          </span>
                                         </li>
                                       )
                                     })}
@@ -605,11 +671,16 @@ function StudentProgressDialog({
                                 </details>
                               )}
                             </article>
-                          )) : <p className="admin-progress-empty">No quiz attempts are recorded for this course.</p>}
-                        </section>
+                          )) : <p className="admin-progress-empty">No quiz attempts yet.</p>}
+                          </div>
+                        </details>
 
-                        <section className="admin-progress-course-section">
-                          <h5>Assignments and practical submissions</h5>
+                        <details className="admin-progress-course-section admin-progress-course-section--dropdown">
+                          <summary className="admin-progress-course-section__summary">
+                            <h5>Assignments and practical submissions</h5>
+                            <span className="admin-progress-course-section__chevron" aria-hidden="true" />
+                          </summary>
+                          <div className="admin-progress-course-section__content">
                           {course.assignmentSummary && (
                             <p className="admin-progress-assignment-summary">
                               {course.assignmentSummary.totalCount === null
@@ -623,11 +694,12 @@ function StudentProgressDialog({
                               submission={submission}
                               onOpenFile={onOpenSubmissionFile}
                             />
-                          )) : <p className="admin-progress-empty">No assignment or practical submissions are recorded for this course.</p>}
-                        </section>
+                          )) : <p className="admin-progress-empty">No submission yet.</p>}
+                          </div>
+                        </details>
 
                         <section className="admin-progress-course-section">
-                          <h5>Earned certificates</h5>
+                          <h5>Earned Certificate</h5>
                           {!report.certificateRecordsAvailable
                             ? <p className="admin-progress-empty">Certificate records are unavailable.</p>
                             : courseCertificates.length
@@ -643,8 +715,14 @@ function StudentProgressDialog({
                                   ))}
                                 </div>
                               )
-                              : <p className="admin-progress-empty">No earned certificates for this course.</p>}
+                              : <p className="admin-progress-empty">No certificate earned yet.</p>}
                         </section>
+
+                        <VideoAttentionResponseSection
+                          responses={courseAttentionResponses}
+                          loading={videoAttentionLoading}
+                          error={videoAttentionError}
+                        />
                       </div>
                     </details>
                     )
@@ -652,32 +730,6 @@ function StudentProgressDialog({
                 </div>
               ) : <p className="admin-progress-empty">No active course enrollments are recorded for this student.</p>}
             </section>
-
-            {!videoAttentionLoading && !videoAttentionError && otherCourseAttentionResponses.length > 0 && (
-              <section className="admin-progress-detail-section">
-                <h3>Video attention responses for other courses</h3>
-                <div className="admin-progress-course-list">
-                  {otherCourseAttentionResponses.map((group) => (
-                    <details className="admin-progress-course" key={group.courseId || group.courseName}>
-                      <summary className="admin-progress-course__summary">
-                        <div className="admin-progress-course__header">
-                          <div>
-                            <h4>{group.courseName}</h4>
-                            <span>
-                              {group.responses.length} video attention response{group.responses.length === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                          <span className="admin-progress-course__view">View Details</span>
-                        </div>
-                      </summary>
-                      <div className="admin-progress-course__details">
-                        <VideoAttentionResponseSection responses={group.responses} />
-                      </div>
-                    </details>
-                  ))}
-                </div>
-              </section>
-            )}
 
             {report.certificateRecordsAvailable && unassignedCertificates.length > 0 && (
               <section className="admin-progress-detail-section">
@@ -708,9 +760,6 @@ export default function AdminProgressReports({ onLogout }) {
   const [studentPage, setStudentPage] = useState(1)
   const [studentError, setStudentError] = useState('')
   const [isLoadingStudents, setIsLoadingStudents] = useState(false)
-  const [summary, setSummary] = useState(null)
-  const [summaryError, setSummaryError] = useState('')
-  const [isLoadingSummary, setIsLoadingSummary] = useState(false)
   const [selectedStudent, setSelectedStudent] = useState(null)
   const [progressReport, setProgressReport] = useState(null)
   const [videoAttentionResponses, setVideoAttentionResponses] = useState([])
@@ -726,11 +775,11 @@ export default function AdminProgressReports({ onLogout }) {
       const params = new URLSearchParams({
         page: String(page),
         pageSize: String(STUDENT_PAGE_SIZE),
-        tab: 'all',
-        filterType: 'all',
-        approvalStatus: 'all',
+        completionStatus: 'all',
+        sortBy: 'progress',
+        sortOrder: 'desc',
       })
-      const result = await requestAdminJson(`/admin/students?${params}`, onLogout, signal)
+      const result = await requestAdminJson(`/admin/reports/progress/students?${params}`, onLogout, signal)
       if (!Array.isArray(result.students) || !Number.isInteger(result.total)) {
         throw new Error('The server returned invalid student report data.')
       }
@@ -744,28 +793,11 @@ export default function AdminProgressReports({ onLogout }) {
     }
   }, [onLogout])
 
-  const loadSummary = useCallback(async (signal) => {
-    setIsLoadingSummary(true)
-    setSummaryError('')
-    try {
-      const result = await requestAdminJson('/admin/reports/progress/summary', onLogout, signal)
-      if (typeof result.certificateRecordsAvailable !== 'boolean') {
-        throw new Error('The server returned an invalid progress summary.')
-      }
-      setSummary(result)
-    } catch (error) {
-      if (error.name !== 'AbortError') setSummaryError(error instanceof Error ? error.message : 'Unable to load progress summary.')
-    } finally {
-      if (!signal?.aborted) setIsLoadingSummary(false)
-    }
-  }, [onLogout])
-
   useEffect(() => {
     const controller = new AbortController()
     loadStudents(1, false, controller.signal)
-    loadSummary(controller.signal)
     return () => controller.abort()
-  }, [loadStudents, loadSummary])
+  }, [loadStudents])
 
   const openProgressReport = async (student) => {
     setSelectedStudent(student)
@@ -810,24 +842,22 @@ export default function AdminProgressReports({ onLogout }) {
   const openCertificate = async (certificate, action) => {
     const download = action === 'download'
     const certificateUrl = download ? certificate.downloadUrl : certificate.viewUrl
-    if (typeof certificateUrl !== 'string' || !certificateUrl.startsWith('/certificates/')) {
+    if (typeof certificateUrl !== 'string' || !certificateUrl.startsWith('/admin/reports/progress/certificates/')) {
       setProgressError('This certificate does not have a valid file URL.')
       return
     }
-
     const viewWindow = download ? null : window.open('about:blank', '_blank')
     if (!download && !viewWindow) {
       setProgressError('Allow pop-ups to view the certificate.')
       return
     }
-
     try {
       const file = await requestAdminFile(certificateUrl, onLogout)
       const fileUrl = URL.createObjectURL(file)
       if (download) {
         const link = document.createElement('a')
         link.href = fileUrl
-        link.download = `${certificate.certificateId}.svg`
+        link.download = `${certificate.certificateId}.pdf`
         document.body.appendChild(link)
         link.click()
         link.remove()
@@ -844,11 +874,10 @@ export default function AdminProgressReports({ onLogout }) {
 
   const openSubmissionFile = async (submission, action) => {
     const download = action === 'download'
-    if (typeof submission.fileUrl !== 'string' || !submission.fileUrl.startsWith('/admin/reports/progress/submissions/')) {
+    if (typeof submission.fileUrl !== 'string' || !submission.fileUrl.startsWith('/admin/assignment-reviews/')) {
       setProgressError('This submission does not have a valid file URL.')
       return
     }
-
     const viewWindow = download ? null : window.open('about:blank', '_blank')
     if (!download && !viewWindow) {
       setProgressError('Allow pop-ups to preview this submission.')
@@ -875,55 +904,43 @@ export default function AdminProgressReports({ onLogout }) {
     }
   }
 
+  const refresh = () => {
+    loadStudents(1)
+  }
+
   return (
     <div className="admin-progress-reports">
-      <div className="admin-progress-reports__toolbar admin-progress-reports__toolbar--actions-only">
-        <button
-          type="button"
-          className="admin-button admin-button--secondary"
-          onClick={() => {
-            loadStudents(1)
-            loadSummary()
-          }}
-          disabled={isLoadingStudents || isLoadingSummary}
-        >
-          {isLoadingStudents || isLoadingSummary ? 'Refreshing…' : 'Refresh'}
-        </button>
-      </div>
-
-      {summaryError && <p className="admin-progress-error" role="alert">{summaryError}</p>}
-
-      {summary && !summary.certificateRecordsAvailable && (
-        <section className="admin-progress-chart">
-          <h3>Earned certificates</h3>
-          <p className="admin-progress-empty">Certificate issuance records are not stored in the current database schema. No certificate names, issue dates, or download links can be verified.</p>
-        </section>
-      )}
-
       <section className="admin-progress-students">
         <div className="admin-progress-students__heading">
-          <div><h3>Student progress reports</h3><span>{studentTotal} students</span></div>
+          <div><h3>Student progress reports</h3><span>{studentTotal} Hustlers</span></div>
+          <button type="button" className="admin-button admin-button--secondary" onClick={refresh} disabled={isLoadingStudents}>
+            {isLoadingStudents ? 'Refreshing…' : 'Refresh'}
+          </button>
         </div>
         {studentError && <p className="admin-progress-error" role="alert">{studentError}</p>}
         {isLoadingStudents && students.length === 0
           ? <p className="admin-progress-empty" role="status">Loading student records…</p>
           : !studentError && students.length === 0
-            ? <p className="admin-progress-empty">No student records are available.</p>
+            ? <p className="admin-progress-empty">No Hustler records are available.</p>
             : (
               <>
                 <div className="admin-progress-table-wrap">
                   <table className="admin-progress-table">
-                    <thead><tr><th>Student name</th><th>User ID</th><th>Email</th><th>Progress</th></tr></thead>
+                    <thead>
+                      <tr><th>Student name</th><th>User ID</th><th>Email</th><th>Enrollments</th><th>Progress</th><th>View Details</th></tr>
+                    </thead>
                     <tbody>
                       {students.map((student) => (
                         <tr key={`${student.studentType}-${student._id}`}>
                           <td>
                             <strong>{student.fullName || student.username || 'Name unavailable'}</strong>
-                            <span className="admin-progress-student-type">{student.studentType === 'college' ? 'College student' : 'Hustler'}</span>
+                            <span className="admin-progress-student-type">Hustler</span>
                           </td>
                           <td><code>{student._id}</code></td>
                           <td>{student.email || 'Email unavailable'}</td>
-                          <td><button type="button" className="admin-progress-link" onClick={() => openProgressReport(student)}>View Progress</button></td>
+                          <td>{student.enrolledCourses}</td>
+                          <td>{Number.isFinite(student.completionPercent) ? `${student.completionPercent}%` : 'Not tracked'}</td>
+                          <td><button type="button" className="admin-progress-link" onClick={() => openProgressReport(student)}>View Details</button></td>
                         </tr>
                       ))}
                     </tbody>
@@ -962,8 +979,8 @@ export default function AdminProgressReports({ onLogout }) {
             setSelectedStudent(null)
             setProgressReport(null)
             setVideoAttentionResponses([])
-            setProgressError('')
             setVideoAttentionError('')
+            setProgressError('')
           }}
         />
       )}

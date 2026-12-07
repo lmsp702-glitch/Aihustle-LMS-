@@ -1,11 +1,13 @@
 import logging
 import math
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from django.http import FileResponse, HttpResponseRedirect
+from django.http import FileResponse
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
 from pymongo import ReturnDocument
@@ -22,7 +24,12 @@ from core.assignment_attempts import (
     assignment_policy_status,
     get_assignment_policy,
 )
-from core.cloudinary_storage import is_cloudinary_delivery_url
+from core.cloudinary_storage import (
+    CloudinaryConfigurationError,
+    MediaValidationError,
+    create_signed_raw_download_url,
+    is_cloudinary_delivery_url,
+)
 from core.mongodb import collection, get_database
 from core.student_notifications import create_student_notification
 from student_api.views import refresh_course_progress
@@ -107,6 +114,17 @@ def _assignment_passing_marks(assignment):
     return assignment.get("passing_marks") if value is None else value
 
 
+def _review_status_category(value):
+    normalized = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if normalized == "approved":
+        return "approved"
+    if normalized == "rejected":
+        return "rejected"
+    if normalized in {"submitted", "pending", "awaiting_review", "in_review", ""}:
+        return "pending"
+    return "reviewed"
+
+
 def _student_for_submission(submission):
     student_values = []
     for field in ("studentId", "student_id", "userId", "user_id"):
@@ -163,6 +181,13 @@ def _public_review(submission):
         "studentId": str(student.get("_id") or ""),
         "studentName": student.get("fullName") or student.get("full_name") or student.get("name") or student.get("email") or "Hustler student",
         "studentEmail": student.get("email", ""),
+        "studentType": (
+            student.get("studentType")
+            or student.get("student_type")
+            or student.get("accountType")
+            or student.get("account_type")
+            or ""
+        ),
         "courseId": str(course.get("_id") or course_id),
         "courseName": course.get("title") or course.get("name") or "Course",
         "assignmentId": str(assignment_id),
@@ -200,13 +225,28 @@ class AdminAssignmentReviewListView(APIView):
                 for submission in records.values()
                 if (review := _public_review(submission)) is not None
             ]
+            summary = {
+                "totalSubmissions": len(reviews),
+                "pendingReviews": sum(
+                    _review_status_category(review["status"]) == "pending"
+                    for review in reviews
+                ),
+                "approved": sum(
+                    _review_status_category(review["status"]) == "approved"
+                    for review in reviews
+                ),
+                "rejected": sum(
+                    _review_status_category(review["status"]) == "rejected"
+                    for review in reviews
+                ),
+            }
         except (PyMongoError, RuntimeError):
             logger.exception("Could not load Hustler assignment submissions for review.")
             return Response(
                 {"message": "Assignment submissions could not be loaded. Please try again."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        return Response({"reviews": reviews})
+        return Response({"reviews": reviews, "summary": summary})
 
 
 class AdminAssignmentReviewDetailView(APIView):
@@ -439,15 +479,61 @@ class AdminAssignmentReviewFileView(APIView):
     permission_classes = [IsAuthenticated, IsMainAdmin]
 
     def get(self, request, submission_id):
-        object_id = _object_id(submission_id)
-        submission = collection("submissions").find_one({"_id": object_id}) if object_id else None
+        submission = None
+        for collection_name in ("submissions", "assignment_submissions"):
+            for candidate in _id_values(submission_id):
+                submission = collection(collection_name).find_one({"_id": candidate})
+                if submission is not None:
+                    break
+            if submission is not None:
+                break
         if submission is None or _student_for_submission(submission) is None:
             return Response({"message": "Assignment file not found."}, status=status.HTTP_404_NOT_FOUND)
-        if submission.get("fileUrl"):
-            if not is_cloudinary_delivery_url(submission["fileUrl"]):
+        file_url = submission.get("fileUrl") or submission.get("file_url")
+        if file_url:
+            if not is_cloudinary_delivery_url(file_url):
                 return Response({"message": "Assignment file not found."}, status=status.HTTP_404_NOT_FOUND)
-            return HttpResponseRedirect(submission["fileUrl"])
-        file_id = _object_id(submission.get("fileId"))
+            try:
+                filename = Path(submission.get("fileName") or "submission").name
+                signed_url = create_signed_raw_download_url(
+                    file_url,
+                    submission.get("filePublicId") or submission.get("file_public_id"),
+                    submission.get("fileFormat")
+                    or submission.get("file_format")
+                    or Path(filename).suffix.lstrip("."),
+                    submission.get("fileResourceType") or submission.get("file_resource_type") or "raw",
+                )
+                cloudinary_file = urllib.request.urlopen(signed_url, timeout=30)
+            except CloudinaryConfigurationError:
+                logger.error("Cloudinary assignment file delivery is not configured.")
+                return Response(
+                    {"message": "Assignment file delivery is temporarily unavailable."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            except MediaValidationError:
+                return Response({"message": "Assignment file not found."}, status=status.HTTP_404_NOT_FOUND)
+            except urllib.error.HTTPError as exc:
+                logger.warning("Cloudinary rejected an Admin assignment file request (HTTP %s).", exc.code)
+                return Response(
+                    {"message": "The assignment file could not be retrieved from storage."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                logger.warning("Cloudinary Admin assignment file delivery failed (error type %s).", type(exc).__name__)
+                return Response(
+                    {"message": "The assignment file could not be retrieved from storage."},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            response = FileResponse(
+                cloudinary_file,
+                as_attachment=True,
+                filename=filename,
+                content_type=submission.get("fileType") or "application/octet-stream",
+            )
+            response["Cache-Control"] = "private, no-store"
+            response["X-Content-Type-Options"] = "nosniff"
+            return response
+        file_id = _object_id(submission.get("fileId") or submission.get("file_id"))
         if file_id is None:
             return Response({"message": "Assignment file not found."}, status=status.HTTP_404_NOT_FOUND)
         try:

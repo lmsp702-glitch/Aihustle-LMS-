@@ -19,6 +19,7 @@ from admin_api.directory_views import (
     AdminCourseStatusView,
     AdminEnrollmentDirectoryView,
     AdminStudentDirectoryView,
+    AdminStudentReferralCodesView,
 )
 from admin_api.media_views import (
     AdminCloudinaryHealthView,
@@ -31,6 +32,15 @@ from admin_api.media_views import (
     AdminCourseTranscriptView,
 )
 from admin_api.quiz_generation_views import AdminQuizQuestionGenerationView
+from admin_api.report_views import (
+    AdminCourseAnalyticsView,
+    AdminProgressReportSummaryView,
+    AdminReportCertificateFileView,
+    AdminStudentDetailsView,
+    AdminStudentProgressDetailView,
+    AdminStudentProgressListView,
+    AdminVideoAttentionResponseView,
+)
 from admin_api.settings_views import (
     AdminSettingsAccountDeleteView,
     AdminSettingsAvatarView,
@@ -73,6 +83,46 @@ urlpatterns = [
         name="admin-assignment-review-file",
     ),
     path("students", AdminStudentDirectoryView.as_view(), name="admin-student-directory"),
+    path(
+        "students/<str:student_id>/referral-codes",
+        AdminStudentReferralCodesView.as_view(),
+        name="admin-student-referral-codes",
+    ),
+    path(
+        "students/<str:student_id>/details",
+        AdminStudentDetailsView.as_view(),
+        name="admin-student-details",
+    ),
+    path(
+        "reports/progress/summary",
+        AdminProgressReportSummaryView.as_view(),
+        name="admin-progress-report-summary",
+    ),
+    path(
+        "reports/progress/students",
+        AdminStudentProgressListView.as_view(),
+        name="admin-progress-student-list",
+    ),
+    path(
+        "reports/progress/<str:student_type>/<str:student_id>",
+        AdminStudentProgressDetailView.as_view(),
+        name="admin-student-progress-detail",
+    ),
+    path(
+        "reports/progress/courses",
+        AdminCourseAnalyticsView.as_view(),
+        name="admin-course-progress-analytics",
+    ),
+    path(
+        "reports/progress/certificates/<str:certificate_id>/file",
+        AdminReportCertificateFileView.as_view(),
+        name="admin-progress-certificate-file",
+    ),
+    path(
+        "video-attention-responses",
+        AdminVideoAttentionResponseView.as_view(),
+        name="admin-video-attention-responses",
+    ),
     path("colleges", AdminCollegeDirectoryView.as_view(), name="admin-college-directory"),
     path("courses", AdminCourseDirectoryView.as_view(), name="admin-course-directory"),
     path(

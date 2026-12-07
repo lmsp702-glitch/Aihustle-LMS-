@@ -267,6 +267,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
   const onMessageRef = useRef(onMessage)
   const isRegistering = mode === 'register'
   const roleKey = AUTH_ROLE_KEYS[role]
+  const isMainAdminLogin = roleKey === 'main_admin'
   const isAdministrativeRole = roleKey === 'main_admin' || roleKey === 'college_admin'
 
   onMessageRef.current = onMessage
@@ -558,7 +559,9 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             )),
           )
         : undefined
-      const loginRoles = ['student', 'main_admin', 'college_admin']
+      const loginRoles = isMainAdminLogin
+        ? ['main_admin']
+        : ['student', 'main_admin', 'college_admin']
       for (const candidateRole of isRegistering ? ['student'] : loginRoles) {
         response = await fetch(`${API_BASE_URL}/auth/${isRegistering ? 'register' : 'login'}/`, {
           method: 'POST',
@@ -983,10 +986,12 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     >
       <div className="form-heading">
         {isRegistering && <p className="eyebrow">CREATE YOUR ACCOUNT</p>}
-        <h1>{isRegistering ? title : 'Login'}</h1>
+        <h1>{isRegistering ? title : isMainAdminLogin ? 'Admin Login' : 'Login'}</h1>
         <p className="form-subtitle">
           {isRegistering
             ? 'Build a learning habit that takes you somewhere new.'
+            : isMainAdminLogin
+              ? 'Sign in to manage your learning platform.'
             : title}
         </p>
       </div>
@@ -1106,7 +1111,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
           </div>
         ) : (
           <div className="field">
-            <label htmlFor="identifier">Username or email</label>
+            <label htmlFor="identifier">{isMainAdminLogin ? 'Username' : 'Username or email'}</label>
             <input
               id="identifier"
               name="identifier"
@@ -1786,6 +1791,7 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
     main_admin: 'Main Admin',
     college_admin: 'College Sub-Admin',
   }
+  const loginPath = role === 'main_admin' ? '/admin/login' : '/'
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1803,7 +1809,7 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
             sessionStorage.removeItem('lms.auth')
             sessionStorage.setItem('lms.auth.notice', 'Your session expired. Please sign in again.')
           }
-          window.location.replace('/')
+          window.location.replace(loginPath)
           return
         }
 
@@ -1816,7 +1822,7 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
           if (role === 'student') clearStudentDashboardCaches()
           sessionStorage.removeItem('lms.auth')
           sessionStorage.setItem('lms.auth.notice', 'Your session expired. Please sign in again.')
-          window.location.replace('/')
+          window.location.replace(loginPath)
           return
         }
         const userIsActive =
@@ -1845,7 +1851,7 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
 
     verifyDashboardAccess()
     return () => controller.abort()
-  }, [role])
+  }, [role, loginPath])
 
   useEffect(() => {
     if (role !== 'student' || String(user?.approvalStatus || '').toLowerCase() === 'approved') return undefined
@@ -1904,15 +1910,8 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
     signOutStarted.current = true
     if (role === 'student') clearStudentDashboardCaches()
     sessionStorage.removeItem('lms.auth')
-    void fetch(`${API_BASE_URL}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    }).then((response) => {
-      if (!response.ok) console.error('The server could not revoke the current session.')
-    }).catch(() => {
-      console.error('The server session could not be revoked because the backend is unreachable.')
-    }).finally(() => window.location.replace('/'))
-  }, [role])
+    window.location.replace(loginPath)
+  }, [loginPath, role])
 
   useEffect(() => {
     const handleAuthOperationIdle = () => {
@@ -2113,8 +2112,11 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
 
 function App() {
   const location = useLocation()
+  const isAdminLogin = location.pathname === '/admin/login'
   const [mode, setMode] = useState(
-    () => new URLSearchParams(window.location.search).get('mode') === 'register' ? 'register' : 'login',
+    () => !isAdminLogin && new URLSearchParams(window.location.search).get('mode') === 'register'
+      ? 'register'
+      : 'login',
   )
   const [message, setMessage] = useState(() => {
     try {
@@ -2153,10 +2155,11 @@ function App() {
       : 'comfortable'
     localStorage.setItem('lms.theme', themePreference)
   }, [isDark, themePreference])
-  const isRegistering = mode === 'register'
+  const activeMode = isAdminLogin ? 'login' : mode
+  const isRegistering = activeMode === 'register'
   const dashboardRole = location.pathname.startsWith('/student/')
     ? 'student'
-    : location.pathname.startsWith('/admin/') || location.pathname === '/admin'
+    : (location.pathname.startsWith('/admin/') && !isAdminLogin) || location.pathname === '/admin'
       ? 'main_admin'
       : location.pathname.startsWith('/college-admin/')
         ? 'college_admin'
@@ -2232,7 +2235,7 @@ function App() {
 
   return (
     <main
-      className={`auth-page${isRegistering ? ' auth-page--register' : ''}`}
+      className={`auth-page${isRegistering ? ' auth-page--register' : ''}${isAdminLogin ? ' auth-page--admin-login' : ''}`}
       data-theme={isDark ? 'dark' : 'light'}
     >
       <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
@@ -2342,9 +2345,9 @@ function App() {
         <div className="mobile-brand"><BrandMark /></div>
         <div className="auth-shell">
           <AuthForm
-            key={mode}
-            mode={mode}
-            role="Student"
+            key={`${activeMode}-${isAdminLogin ? 'admin' : 'learner'}`}
+            mode={activeMode}
+            role={isAdminLogin ? 'Main Admin' : 'Student'}
             onMessage={(text, type = 'success') => setMessage(text ? { text, type } : null)}
             onRegistrationSuccess={completeRegistration}
           />
@@ -2357,19 +2360,24 @@ function App() {
             {message?.text || ''}
           </div>
 
-          <p className="auth-mode-prompt">
-            {isRegistering ? 'Already have an account?' : "Don't have an account?"}
-            <button
-              type="button"
-              onClick={() => switchMode(isRegistering ? 'login' : 'register')}
-            >
-              {isRegistering ? 'Log in' : 'Sign up'}
-            </button>
-          </p>
-
-          <p className="terms-note">
-            By continuing, you agree to our <a href="#terms">Terms</a> and <a href="#privacy">Privacy Policy</a>.
-          </p>
+          {isAdminLogin ? (
+            <p className="auth-mode-prompt"><Link to="/">Back to learner login</Link></p>
+          ) : (
+            <>
+              <p className="auth-mode-prompt">
+                {isRegistering ? 'Already have an account?' : "Don't have an account?"}
+                <button
+                  type="button"
+                  onClick={() => switchMode(isRegistering ? 'login' : 'register')}
+                >
+                  {isRegistering ? 'Log in' : 'Sign up'}
+                </button>
+              </p>
+              <p className="terms-note">
+                By continuing, you agree to our <a href="#terms">Terms</a> and <a href="#privacy">Privacy Policy</a>.
+              </p>
+            </>
+          )}
         </div>
         <div className="form-bottom"><span>Made for curious minds</span><span>© 2025 LMS</span></div>
       </section>

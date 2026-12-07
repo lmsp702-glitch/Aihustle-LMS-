@@ -782,7 +782,7 @@ function SettingsPage({
             </SettingsSection>
           )}
 
-          {user?.role !== 'main_admin' && (
+          {user?.role !== 'main_admin' && user?.role !== 'student' && (
             <>
               <SettingsSection title="Connected Accounts" description="Only linked authentication providers are shown.">
                 <div className="settings-connected-account">

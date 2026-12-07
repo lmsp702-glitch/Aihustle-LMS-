@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta, timezone
 import hashlib
+import logging
 import re
 import secrets
 import smtplib
+from datetime import datetime, timedelta, timezone
 
 import jwt
 from bson import ObjectId
@@ -10,16 +11,18 @@ from bson.errors import InvalidId
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.mail import BadHeaderError, send_mail
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from authentication.approval import (
     hustler_access_error,
     hustler_authentication_error,
     is_hustler_account,
 )
+from core.admin_notifications import create_main_admin_notification
 from core.mongodb import collection
 
 
+logger = logging.getLogger(__name__)
 VALID_ROLES = {"main_admin", "college_admin", "student"}
 EMAIL_VERIFICATION_TTL = timedelta(minutes=10)
 EMAIL_VERIFICATION_RESEND_DELAY = timedelta(seconds=60)
@@ -100,14 +103,47 @@ def create_user(
     except DuplicateKeyError as exc:
         raise ValueError("The email or username is already in use.") from exc
     user["_id"] = result.inserted_id
+    try:
+        create_main_admin_notification(
+            event_key=f"hustler-registration:{user['_id']}",
+            notification_type="independent_student_registered",
+            title="New Hustler registration",
+            message=(
+                f"{user['fullName']} ({user['email']}) submitted a Hustler registration "
+                "awaiting administrator approval."
+            ),
+            metadata={"studentId": str(user["_id"])},
+        )
+    except (PyMongoError, RuntimeError):
+        logger.exception(
+            "The Hustler account was created, but its administrator notification could not be saved.",
+            extra={"student_id": str(user["_id"])},
+        )
     return user
 
 
-def create_privileged_user(name, email, password, role):
+def create_privileged_user(name, email, password, role, username=None):
     if role not in {"main_admin", "college_admin"}:
         raise ValueError("Invalid privileged role.")
+    if role == "main_admin" and not username:
+        raise ValueError("A username is required for the main administrator.")
+    if username and not re.fullmatch(r"[a-zA-Z0-9._-]{3,30}", username.strip()):
+        raise ValueError("Username must contain 3 to 30 valid characters.")
     users = collection("users")
     users.create_index("email", unique=True)
+    users.create_index(
+        [("username", 1)],
+        unique=True,
+        partialFilterExpression={"username": {"$type": "string"}},
+        name="username_unique",
+    )
+    if role == "main_admin":
+        users.create_index(
+            [("role", 1)],
+            unique=True,
+            partialFilterExpression={"role": "main_admin"},
+            name="main_admin_role_unique",
+        )
     user = {
         "name": name.strip(),
         "email": email.strip().lower(),
@@ -116,10 +152,15 @@ def create_privileged_user(name, email, password, role):
         "is_active": True,
         "created_at": datetime.now(timezone.utc),
     }
+    if username:
+        user["username"] = username.strip().lower()
     try:
         result = users.insert_one(user)
     except DuplicateKeyError as exc:
-        raise ValueError("An account with this email already exists.") from exc
+        key_pattern = (exc.details or {}).get("keyPattern", {})
+        if role == "main_admin" and key_pattern == {"role": 1}:
+            raise ValueError("A main_admin account already exists.") from exc
+        raise ValueError("The email or username is already in use.") from exc
     user["_id"] = result.inserted_id
     return user
 

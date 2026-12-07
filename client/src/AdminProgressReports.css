@@ -25,6 +25,78 @@
   font-size: 15px;
 }
 
+.admin-progress-personal-details {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.admin-progress-personal-details > div {
+  display: grid;
+  min-height: 92px;
+  min-width: 0;
+  align-content: center;
+  gap: 9px;
+  padding: 13px 14px;
+  border: 1px solid #dfe7df;
+  border-radius: 12px;
+  background: #f1f5ee;
+  box-shadow: 0 4px 12px rgba(36, 57, 43, 0.055);
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+
+.admin-progress-personal-details > div:hover {
+  transform: translateY(-2px);
+  border-color: #b8cdbf;
+  box-shadow: 0 7px 17px rgba(36, 57, 43, 0.1);
+}
+
+.admin-progress-personal-details > .admin-progress-personal-details__item--name {
+  background: #edf4f1;
+}
+
+.admin-progress-personal-details > .admin-progress-personal-details__item--email {
+  background: #f1f5ee;
+}
+
+.admin-progress-personal-details > .admin-progress-personal-details__item--user-id {
+  background: #f7f5eb;
+}
+
+.admin-progress-personal-details > .admin-progress-personal-details__item--activity {
+  background: #fbf3df;
+}
+
+.admin-progress-personal-details dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--admin-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-progress-personal-details dt svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: var(--admin-olive-deep);
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.admin-progress-personal-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--admin-ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
 .admin-progress-reports__toolbar p,
 .admin-progress-students__heading span,
 .admin-progress-course__header span,
@@ -58,11 +130,19 @@
 
 .admin-progress-table {
   width: 100%;
+  min-width: 760px;
   border-collapse: collapse;
   background: var(--admin-paper);
   color: var(--admin-ink);
   font-size: 14px;
 }
+
+.admin-progress-table th:nth-child(1) { width: 18%; }
+.admin-progress-table th:nth-child(2) { width: 19%; }
+.admin-progress-table th:nth-child(3) { width: 22%; }
+.admin-progress-table th:nth-child(4) { width: 10%; }
+.admin-progress-table th:nth-child(5) { width: 13%; }
+.admin-progress-table th:nth-child(6) { width: 18%; }
 
 .admin-progress-table th,
 .admin-progress-table td {
@@ -70,6 +150,12 @@
   border-bottom: 1px solid var(--admin-line);
   text-align: left;
   vertical-align: middle;
+}
+
+.admin-progress-table th:nth-child(4),
+.admin-progress-table td:nth-child(4) {
+  text-align: center;
+  white-space: nowrap;
 }
 
 .admin-progress-table th {
@@ -190,6 +276,32 @@
   white-space: nowrap;
 }
 
+.admin-progress-back {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.admin-progress-course__thumbnail {
+  width: 76px;
+  height: 54px;
+  flex: 0 0 auto;
+  border: 1px solid var(--admin-line);
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.admin-progress-course__thumbnail--empty {
+  display: grid;
+  place-items: center;
+  color: var(--admin-muted);
+  font-size: 10px;
+}
+
+.admin-progress-course__back {
+  justify-self: start;
+  margin-bottom: 2px;
+}
+
 .admin-progress-dialog__header h2 {
   margin: 0;
   color: var(--admin-ink);
@@ -226,26 +338,103 @@
 .admin-progress-detail-summary {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .admin-progress-detail-summary > div {
   display: grid;
-  gap: 6px;
-  padding: 12px;
-  border: 1px solid var(--admin-line);
-  border-radius: 10px;
-  background: rgba(93, 100, 92, 0.06);
+  min-width: 0;
+  min-height: 112px;
+  align-content: start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #dfe7df;
+  border-radius: 13px;
+  box-shadow: 0 4px 13px rgba(36, 57, 43, 0.06);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.admin-progress-detail-summary > div:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px rgba(36, 57, 43, 0.11);
+}
+
+.admin-progress-detail-summary > .admin-progress-detail-summary__card--enrolled {
+  border-color: #d3e2dd;
+  background: #eaf3f0;
+}
+
+.admin-progress-detail-summary > .admin-progress-detail-summary__card--completed {
+  border-color: #d7e5d7;
+  background: #edf5e9;
+}
+
+.admin-progress-detail-summary > .admin-progress-detail-summary__card--in-progress {
+  border-color: #eadfbd;
+  background: #fbf3df;
+}
+
+.admin-progress-detail-summary > .admin-progress-detail-summary__card--completion {
+  border-color: #d5e5d8;
+  background: #eff6ed;
+}
+
+.admin-progress-detail-summary > .admin-progress-detail-summary__card--marks {
+  border-color: #e6dbc0;
+  background: #fbf7ed;
+}
+
+.admin-progress-detail-summary__label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 20px;
+}
+
+.admin-progress-detail-summary__label svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  color: var(--admin-olive-deep);
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
 
 .admin-progress-detail-summary span {
   color: var(--admin-muted);
-  font-size: 11px;
+  font-size: 10px;
+  font-weight: 650;
 }
 
 .admin-progress-detail-summary strong {
   color: var(--admin-ink);
-  font-size: 18px;
+  font-size: 23px;
+  line-height: 1.1;
+}
+
+.admin-progress-detail-summary__card--marks strong {
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.admin-progress-detail-summary__progress {
+  height: 7px;
+  overflow: hidden;
+  margin-top: auto;
+  border-radius: 999px;
+  background: rgba(30, 75, 62, 0.13);
+}
+
+.admin-progress-detail-summary__progress > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: #2f6d5b;
+  transition: width 650ms cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
 .admin-progress-detail-section {
@@ -253,110 +442,161 @@
   gap: 12px;
 }
 
-.admin-attention-responses {
-  display: grid;
-  gap: 12px;
-}
-
-.admin-attention-responses__toolbar {
+.admin-attention-course__toggle {
   display: flex;
-  justify-content: flex-end;
-}
-
-.admin-attention-responses__toolbar button {
-  padding: 6px 10px;
-  border: 1px solid var(--admin-line, #dedace);
-  border-radius: 7px;
-  background: var(--admin-paper, #fffdf8);
-  color: var(--admin-olive-deep, #59613a);
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--admin-olive, #78834d);
+  border-radius: 10px;
+  background: var(--admin-olive, #78834d);
+  color: #fff;
   font: inherit;
-  font-size: 11px;
+  text-align: left;
   font-weight: 700;
   cursor: pointer;
 }
 
-.admin-attention-response {
-  display: grid;
-  min-width: 0;
-  padding: 0 16px;
-  border: 1px solid var(--admin-line, #dedace);
-  border-radius: 10px;
-  background: var(--admin-paper, #fffdf8);
+.admin-attention-course__toggle:hover {
+  filter: brightness(0.96);
 }
 
-.admin-attention-response__toggle {
+.admin-attention-course__toggle:focus-visible,
+.admin-attention-quiz__toggle:focus-visible {
+  outline: 2px solid var(--admin-olive);
+  outline-offset: 2px;
+}
+
+.admin-attention-course__count {
+  display: inline-grid;
+  min-width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0 7px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  font-size: 11px;
+}
+
+.admin-attention-course__chevron,
+.admin-attention-quiz__chevron {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 140ms ease;
+}
+
+.admin-attention-course__toggle[aria-expanded="true"] .admin-attention-course__chevron,
+.admin-attention-quiz__toggle[aria-expanded="true"] .admin-attention-quiz__chevron {
+  transform: rotate(225deg);
+}
+
+.admin-attention-course__content {
+  padding-top: 2px;
+}
+
+.admin-attention-course__content[hidden] {
+  display: none;
+}
+
+.admin-attention-quiz-list {
+  display: grid;
+  gap: 10px;
+}
+
+.admin-attention-quiz {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--admin-line);
+  border-radius: 10px;
+  background: var(--admin-paper);
+}
+
+.admin-attention-quiz__toggle {
   display: flex;
   min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 15px 0;
+  padding: 13px 14px;
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--admin-ink);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.admin-attention-response__toggle:focus-visible,
-.admin-attention-responses__toolbar button:focus-visible {
-  outline: 2px solid var(--admin-olive);
-  outline-offset: 2px;
-}
-
-.admin-attention-response__chevron {
-  flex: 0 0 8px;
-  width: 8px;
-  height: 8px;
-  margin-left: 2px;
-  border-right: 2px solid var(--admin-muted, #626d67);
-  border-bottom: 2px solid var(--admin-muted, #626d67);
-  transform: rotate(45deg);
-  transition: transform 140ms ease;
-}
-
-.admin-attention-response__toggle[aria-expanded="true"] .admin-attention-response__chevron {
-  transform: rotate(225deg);
-}
-
-.admin-attention-response__content {
-  display: grid;
-  gap: 14px;
-  padding: 0 0 16px;
-}
-
-.admin-attention-response__content[hidden] {
-  display: none;
-}
-
-.admin-attention-response__course {
-  display: grid;
+.admin-attention-quiz__toggle strong {
   min-width: 0;
-  gap: 3px;
-  margin: 0;
-}
-
-.admin-attention-response__course strong {
   overflow-wrap: anywhere;
-  color: var(--admin-ink, #293630);
+  color: var(--admin-ink);
   font-size: 13px;
 }
 
-.admin-attention-response__course span {
-  color: var(--admin-muted, #626d67);
+.admin-attention-quiz__details {
+  display: grid;
+  gap: 8px;
+  padding: 0 14px 14px;
+}
+
+.admin-attention-quiz__details[hidden] {
+  display: none;
+}
+
+.admin-attention-response-record {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--admin-line);
+  border-radius: 8px;
+  background: var(--admin-canvas);
+}
+
+.admin-attention-response-record p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--admin-ink);
   font-size: 11px;
 }
 
-.admin-attention-response__outcome {
+.admin-attention-response-record dl {
   display: grid;
-  flex: 0 0 auto;
-  justify-items: end;
-  gap: 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.admin-attention-response-record dl > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.admin-attention-response-record dt {
+  color: var(--admin-muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.admin-attention-response-record dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--admin-ink);
+  font-size: 11px;
 }
 
 .admin-attention-response__result {
+  flex: 0 0 auto;
   padding: 5px 9px;
   border-radius: 999px;
   font-size: 10px;
@@ -373,77 +613,6 @@
   color: #984f3c;
 }
 
-.admin-attention-response__correctness {
-  font-size: 10px;
-  font-weight: 650;
-}
-
-.admin-attention-response__correctness.is-correct {
-  color: #3d7055;
-}
-
-.admin-attention-response__correctness.is-incorrect {
-  color: #984f3c;
-}
-
-.admin-attention-response__answers {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.admin-attention-response__answers section {
-  min-width: 0;
-  padding: 11px 12px;
-  border: 1px solid var(--admin-line, #dedace);
-  border-radius: 8px;
-  background: var(--admin-canvas, #f8f6ef);
-}
-
-.admin-attention-response__answers h4 {
-  margin: 0 0 6px;
-  color: var(--admin-muted, #626d67);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.admin-attention-response__answers p {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--admin-ink, #293630);
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-}
-
-.admin-attention-response__details {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-}
-
-.admin-attention-response__details div {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-
-.admin-attention-response__details dt {
-  color: var(--admin-muted, #626d67);
-  font-size: 10px;
-  font-weight: 650;
-}
-
-.admin-attention-response__details dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--admin-ink, #293630);
-  font-size: 11px;
-}
-
 .admin-app[data-theme="dark"] .admin-attention-response__result.is-responded {
   background: #2b4939;
   color: #b7dfc3;
@@ -451,14 +620,6 @@
 
 .admin-app[data-theme="dark"] .admin-attention-response__result.is-not-responded {
   background: #50352f;
-  color: #f0b9a8;
-}
-
-.admin-app[data-theme="dark"] .admin-attention-response__correctness.is-correct {
-  color: #b7dfc3;
-}
-
-.admin-app[data-theme="dark"] .admin-attention-response__correctness.is-incorrect {
   color: #f0b9a8;
 }
 
@@ -475,8 +636,14 @@
 .admin-progress-course__summary {
   display: block;
   padding: 16px;
+  background: #fffefa;
   cursor: pointer;
   list-style: none;
+  transition: background-color 150ms ease;
+}
+
+.admin-progress-course__summary:hover {
+  background: #fafbf7;
 }
 
 .admin-progress-course__summary::-webkit-details-marker {
@@ -548,7 +715,7 @@
 }
 
 .admin-progress-course__progress-track {
-  height: 6px;
+  height: 8px;
   overflow: hidden;
   border: 1px solid #c9c8c2;
   border-radius: 999px;
@@ -559,8 +726,8 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--admin-olive);
-  transition: width 180ms ease;
+  background: #2f6d5b;
+  transition: width 650ms cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
 .admin-progress-course__summary-progress strong {
@@ -584,10 +751,60 @@
 }
 
 .admin-progress-course-section > h5,
+.admin-progress-course-section__summary h5,
 .admin-progress-evaluation-form h5 {
   margin: 0;
   color: var(--admin-ink);
   font-size: 13px;
+}
+
+.admin-progress-course-section--dropdown {
+  display: block;
+  padding: 12px 14px;
+  border: 1px solid var(--admin-line);
+  border-radius: 10px;
+  background: var(--admin-paper);
+}
+
+.admin-progress-course-section__summary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.admin-progress-course-section__summary::-webkit-details-marker {
+  display: none;
+}
+
+.admin-progress-course-section__summary:focus-visible {
+  outline: 2px solid var(--admin-olive);
+  outline-offset: 3px;
+}
+
+.admin-progress-course-section__chevron {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--admin-muted);
+  border-bottom: 2px solid var(--admin-muted);
+  transform: rotate(45deg);
+  transition: transform 140ms ease;
+}
+
+.admin-progress-course-section--dropdown[open] .admin-progress-course-section__chevron {
+  transform: rotate(225deg);
+}
+
+.admin-progress-course-section__content {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--admin-line);
 }
 
 .admin-progress-assignment-summary {
@@ -612,39 +829,23 @@
   background: var(--admin-paper);
 }
 
-.admin-progress-course-certificate > div:first-child {
+.admin-progress-course-certificate__message {
   display: grid;
-  justify-items: start;
-  gap: 5px;
+  align-content: center;
   min-width: 0;
-}
-
-.admin-progress-certificate-badge {
-  display: inline-flex;
-  padding: 4px 8px;
-  border: 1px solid rgba(52, 121, 110, 0.28);
-  border-radius: 999px;
-  background: rgba(52, 121, 110, 0.1);
-  color: var(--admin-olive-deep);
-  font-size: 10px;
-  font-weight: 700;
 }
 
 .admin-progress-course-certificate strong {
   color: var(--admin-ink);
-  font-size: 12px;
-}
-
-.admin-progress-course-certificate > div:first-child > span:not(.admin-progress-certificate-badge),
-.admin-progress-course-certificate code {
-  color: var(--admin-muted);
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  font-size: 14px;
 }
 
 .admin-progress-course-certificate__actions {
   display: flex;
   flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -661,7 +862,7 @@
 
 .admin-progress-lessons li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(130px, auto);
+  grid-template-columns: minmax(0, 1fr) auto minmax(170px, auto) auto;
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
@@ -677,6 +878,11 @@
 .admin-progress-lessons time,
 .admin-progress-submission__header span,
 .admin-progress-quiz__header span {
+  color: var(--admin-muted);
+  font-size: 11px;
+}
+
+.admin-progress-lesson-watch {
   color: var(--admin-muted);
   font-size: 11px;
 }
@@ -787,6 +993,18 @@
 
 .admin-progress-quiz__answers li strong {
   color: var(--admin-ink);
+}
+
+.admin-progress-quiz__options {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+.admin-progress-quiz__options li {
+  display: list-item;
+  color: var(--admin-muted);
 }
 
 .admin-progress-submission__instructions {
@@ -1059,8 +1277,12 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .admin-attention-response__answers {
-    grid-template-columns: minmax(0, 1fr);
+  .admin-progress-personal-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-attention-response-record dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .admin-progress-course__metrics {
@@ -1083,12 +1305,25 @@
 }
 
 @media (max-width: 520px) {
-  .admin-attention-response {
-    padding: 13px;
+  .admin-progress-detail-summary {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .admin-attention-response__details {
+  .admin-progress-personal-details {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-attention-quiz__toggle {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .admin-attention-quiz__chevron {
+    margin-left: auto;
+  }
+
+  .admin-attention-response-record dl {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .admin-progress-reports__toolbar {
@@ -1108,6 +1343,10 @@
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
+  .admin-progress-lesson-watch {
+    grid-column: 1 / -1;
+  }
+
   .admin-progress-lessons time {
     grid-column: 1 / -1;
   }
@@ -1120,17 +1359,25 @@
     flex-basis: calc(100% - 52px);
   }
 
-  .admin-progress-print {
+  .admin-progress-back {
     order: 1;
   }
 
-  .admin-progress-dialog__close {
+  .admin-progress-print {
     order: 2;
+  }
+
+  .admin-progress-dialog__close {
+    order: 3;
   }
 
   .admin-progress-course-certificate {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .admin-progress-course-certificate__actions {
+    width: 100%;
   }
 
   .admin-progress-timeline li {
@@ -1157,6 +1404,75 @@
 .admin-app[data-theme="dark"] .admin-progress-dialog__header p:not(.admin-eyebrow),
 .admin-app[data-theme="dark"] .admin-progress-detail-summary span {
   color: var(--admin-muted);
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details > div {
+  border-color: #46564a;
+  background: #2b342d;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details > .admin-progress-personal-details__item--name {
+  background: #293a35;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details > .admin-progress-personal-details__item--email {
+  background: #2d382e;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details > .admin-progress-personal-details__item--user-id {
+  background: #38372c;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details > .admin-progress-personal-details__item--activity {
+  background: #3b3528;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-personal-details dt svg,
+.admin-app[data-theme="dark"] .admin-progress-detail-summary__label svg {
+  color: #b6cba8;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > div {
+  border-color: #46564a;
+  box-shadow: 0 4px 13px rgba(0, 0, 0, 0.18);
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > .admin-progress-detail-summary__card--enrolled {
+  background: #293a35;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > .admin-progress-detail-summary__card--completed {
+  background: #2d3a2e;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > .admin-progress-detail-summary__card--in-progress {
+  background: #3b3528;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > .admin-progress-detail-summary__card--completion {
+  background: #2d392e;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary > .admin-progress-detail-summary__card--marks {
+  background: #39352a;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary__progress {
+  background: #47564c;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-detail-summary__progress > span,
+.admin-app[data-theme="dark"] .admin-progress-course__progress-track > span {
+  background: #88ad94;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-course__summary {
+  background: #252b26;
+}
+
+.admin-app[data-theme="dark"] .admin-progress-course__summary:hover {
+  background: #2a322b;
 }
 
 .admin-app[data-theme="dark"] .admin-progress-course__view {
@@ -1188,12 +1504,18 @@
   color: #f0d26c;
 }
 
-.admin-app[data-theme="dark"] .admin-progress-certificate-badge {
-  color: #c3d8c6;
-}
-
 .admin-app[data-theme="dark"] .admin-progress-error {
   color: #e0a297;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-progress-personal-details > div,
+  .admin-progress-detail-summary > div,
+  .admin-progress-detail-summary__progress > span,
+  .admin-progress-course__summary,
+  .admin-progress-course__progress-track > span {
+    transition: none;
+  }
 }
 
 @media print {

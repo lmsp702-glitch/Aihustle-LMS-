@@ -128,7 +128,6 @@ export default function NotificationFeed({
   role,
   onLogout,
   onOpenApprovals,
-  onOpenAssignmentReviews,
   onUnreadCountChange,
   limit,
 }) {
@@ -226,6 +225,22 @@ export default function NotificationFeed({
   }, [onUnreadCountChange, role, studentUserId])
 
   async function markAsRead(notificationId) {
+    const currentNotification = notifications.find((notification) => notification.id === notificationId)
+    if (!currentNotification || currentNotification.isRead) return
+
+    setNotifications((current) => current.map((notification) => (
+      notification.id === notificationId ? { ...notification, isRead: true } : notification
+    )))
+    onUnreadCountChange?.((current) => Math.max(0, current - 1))
+    if (role === 'student') {
+      updateStudentNotificationCache(studentUserId, (current) => ({
+        notifications: current.notifications.map((notification) => (
+          notification.id === notificationId ? { ...notification, isRead: true } : notification
+        )),
+        unreadCount: Math.max(0, current.unreadCount - 1),
+      }))
+    }
+
     setMarkingReadId(notificationId)
     setReadError('')
     try {
@@ -233,7 +248,7 @@ export default function NotificationFeed({
       const auth = savedAuth ? JSON.parse(savedAuth) : null
       if (auth?.user?.role !== role || typeof auth.token !== 'string') {
         onLogout()
-        return
+        throw new Error('Your session has ended. Please sign in again.')
       }
       const response = await fetchWithAuth(
         `${API_BASE_URL}/notifications/${encodeURIComponent(notificationId)}/read`,
@@ -252,22 +267,22 @@ export default function NotificationFeed({
       }
       if (response.status === 401 || response.status === 403) {
         onLogout()
-        return
+        throw new Error('Your session has ended. Please sign in again.')
       }
       if (!response.ok) throw new Error(result.message || 'Unable to update notification status.')
-      const currentNotification = notifications.find((notification) => notification.id === notificationId)
-      const wasUnread = currentNotification?.isRead !== true
-      setNotifications((current) => current.map((notification) => (
-        notification.id === notificationId ? { ...notification, isRead: true } : notification
-      )))
-      onUnreadCountChange?.((current) => Math.max(0, current - 1))
-      updateStudentNotificationCache(studentUserId, (current) => ({
-        notifications: current.notifications.map((notification) => (
-          notification.id === notificationId ? { ...notification, isRead: true } : notification
-        )),
-        unreadCount: wasUnread ? Math.max(0, current.unreadCount - 1) : current.unreadCount,
-      }))
     } catch (markError) {
+      setNotifications((current) => current.map((notification) => (
+        notification.id === notificationId ? { ...notification, isRead: false } : notification
+      )))
+      onUnreadCountChange?.((current) => current + 1)
+      if (role === 'student') {
+        updateStudentNotificationCache(studentUserId, (current) => ({
+          notifications: current.notifications.map((notification) => (
+            notification.id === notificationId ? { ...notification, isRead: false } : notification
+          )),
+          unreadCount: current.unreadCount + 1,
+        }))
+      }
       setReadError(markError instanceof Error ? markError.message : 'Unable to update notification status.')
     } finally {
       setMarkingReadId('')
@@ -313,7 +328,9 @@ export default function NotificationFeed({
                     <div className="notification-feed__copy">
                       <div className="notification-feed__title-row">
                         <h3>{notification.title}</h3>
-                        {!notification.isRead && <span className="notification-feed__unread">Unread</span>}
+                        <span className={`notification-feed__read-status${notification.isRead ? '' : ' is-unread'}`}>
+                          {notification.isRead ? 'Read' : 'Unread'}
+                        </span>
                       </div>
                       <div className="notification-feed__badges">
                         <span className={`notification-feed__badge notification-feed__badge--${style.typeTone}`}>{style.typeLabel}</span>
@@ -342,15 +359,6 @@ export default function NotificationFeed({
                           onClick={() => onOpenApprovals?.(notification.metadata?.studentId)}
                         >
                           Review application
-                        </button>
-                      )}
-                      {notification.type === 'assignment_human_review_requested' && (
-                        <button
-                          type="button"
-                          className="notification-feed__action"
-                          onClick={onOpenAssignmentReviews}
-                        >
-                          Review assignment
                         </button>
                       )}
                     </div>
@@ -398,11 +406,6 @@ export default function NotificationFeed({
           {role === 'main_admin' && notification.type === 'independent_student_registered' && (
             <button type="button" className="notification-feed__action" onClick={onOpenApprovals}>
               Review application
-            </button>
-          )}
-          {role === 'main_admin' && notification.type === 'assignment_human_review_requested' && (
-            <button type="button" className="notification-feed__action" onClick={onOpenAssignmentReviews}>
-              Review assignment
             </button>
           )}
         </article>

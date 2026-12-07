@@ -75,8 +75,8 @@
   letter-spacing: 0.1em;
 }
 
-.ac-page-heading { gap: 20px; margin-bottom: 24px; }
-.ac-page-heading__actions { display: flex; align-items: center; gap: 13px; }
+.ac-page-heading { gap: 20px; margin-bottom: 24px; flex-wrap: wrap; }
+.ac-page-heading__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; }
 .ac-page-heading h1,
 .ac-builder-title-row h1 { margin: 0; font-size: 27px; line-height: 1.2; font-weight: 720; }
 .ac-page-heading p:not(.ac-eyebrow) { margin: 7px 0 0; color: var(--ac-muted); font-size: 13px; }
@@ -779,7 +779,8 @@
   .admin-course-workspace { padding: 19px 13px 30px; }
   .ac-page-heading { align-items: flex-start; flex-direction: column; }
   .ac-page-heading h1 { font-size: 23px; }
-  .ac-page-heading__actions { width: 100%; justify-content: space-between; }
+  .ac-page-heading__actions { width: 100%; align-items: stretch; flex-direction: column; }
+  .ac-page-heading__actions > button { width: 100%; }
   .ac-add-course { width: 100%; }
   .ac-stats { gap: 8px; }
   .ac-stat { min-height: 88px; grid-template-columns: 32px 1fr; padding: 12px; }
