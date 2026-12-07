@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { CollegesManagement, EnrollmentManagement } from './AdminDataViews.jsx'
 import AdminCourseManagement from './AdminCourseManagement.jsx'
 import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
@@ -26,7 +26,7 @@ const navigation = [
   { id: 'independent-approvals', label: 'Student Approval', icon: '✓' },
   { id: 'colleges', label: 'Colleges', icon: '▦' },
   { id: 'courses', label: 'Courses', group: 'COURSE MANAGEMENT', icon: '▤' },
-  { id: 'assignment-reviews', label: 'Assignment Reviews', icon: '✓', to: '/admin/dashboard?section=assignment-reviews' },
+  { id: 'assignment-reviews', label: 'Assignment Reviews', icon: '✓' },
   { id: 'enrollments', label: 'Enrollments', icon: '⇄' },
   { id: 'reports', label: 'Reports & Analytics', icon: '⌁' },
   { id: 'feedback', label: 'Feedback', group: 'COMMUNICATION & SUPPORT', icon: '☷' },
@@ -162,6 +162,23 @@ async function readResponse(response, onLogout) {
     throw new Error(body.message || 'The request could not be completed.')
   }
   return body
+}
+
+const ADMIN_TAB_CACHE_TTL_MS = 60_000
+const adminTabCache = new Map()
+
+function getAdminTabCache(key) {
+  const entry = adminTabCache.get(key)
+  if (!entry) return undefined
+  if (Date.now() - entry.cachedAt > ADMIN_TAB_CACHE_TTL_MS) {
+    adminTabCache.delete(key)
+    return undefined
+  }
+  return entry.value
+}
+
+function setAdminTabCache(key, value) {
+  adminTabCache.set(key, { value, cachedAt: Date.now() })
 }
 
 function formatDate(value) {
@@ -549,13 +566,25 @@ function AdminDashboard({
   const [engagementRetry, setEngagementRetry] = useState(0)
   const [activeView, setActiveView] = useState(() => {
     const requestedView = new URLSearchParams(location.search).get('section')
-    if (['assignment-reviews', 'courses', 'feedback', 'notifications', 'reports'].includes(requestedView)) {
+    if (['overview', 'students', 'independent-approvals', 'colleges', 'courses', 'assignment-reviews', 'enrollments', 'reports', 'notifications', 'feedback', 'complaints', 'settings', 'profile'].includes(requestedView)) {
       return requestedView
     }
     if (location.pathname.startsWith('/admin/support')) return 'complaints'
     if (location.pathname.startsWith('/admin/profile')) return 'profile'
     return location.pathname.startsWith('/admin/settings')
       ? 'settings' : 'overview'
+  })
+  const [visitedViews, setVisitedViews] = useState(() => {
+    const initialView = (() => {
+      const requestedView = new URLSearchParams(location.search).get('section')
+      if (['overview', 'students', 'independent-approvals', 'colleges', 'courses', 'assignment-reviews', 'enrollments', 'reports', 'notifications', 'feedback', 'complaints', 'settings', 'profile'].includes(requestedView)) {
+        return requestedView
+      }
+      if (location.pathname.startsWith('/admin/support')) return 'complaints'
+      if (location.pathname.startsWith('/admin/profile')) return 'profile'
+      return location.pathname.startsWith('/admin/settings') ? 'settings' : 'overview'
+    })()
+    return new Set([initialView])
   })
   const [approvalStudentIdToOpen, setApprovalStudentIdToOpen] = useState('')
   const [registrationTab, setRegistrationTab] = useState('all')
@@ -712,7 +741,16 @@ function AdminDashboard({
     }
   }, [refreshUnreadNotificationCount])
 
-  const loadOverview = useCallback(async (signal) => {
+  const loadOverview = useCallback(async (signal, force = false) => {
+    if (!force) {
+      const cachedOverview = getAdminTabCache('overview')
+      if (cachedOverview !== undefined) {
+        setOverview(cachedOverview)
+        setLoadError('')
+        setIsLoading(false)
+        return cachedOverview
+      }
+    }
     setIsLoading(true)
     setLoadError('')
     try {
@@ -728,6 +766,7 @@ function AdminDashboard({
       })
       const result = await readResponse(response, onLogout)
       setOverview(result)
+      setAdminTabCache('overview', result)
     } catch (error) {
       if (error.name !== 'AbortError') {
         if (error instanceof SyntaxError) {
@@ -870,16 +909,21 @@ function AdminDashboard({
   useEffect(() => {
     if (location.pathname.startsWith('/admin/support')) {
       setActiveView('complaints')
+      setVisitedViews((current) => new Set(current).add('complaints'))
     } else if (location.pathname.startsWith('/admin/settings')) {
       setActiveView('settings')
+      setVisitedViews((current) => new Set(current).add('settings'))
+    } else if (location.pathname.startsWith('/admin/profile')) {
+      setActiveView('profile')
+      setVisitedViews((current) => new Set(current).add('profile'))
     } else if (location.pathname.startsWith('/admin/dashboard')) {
       const requestedView = new URLSearchParams(location.search).get('section')
-      if (['assignment-reviews', 'courses', 'feedback', 'notifications', 'reports'].includes(requestedView)) {
+      if (['overview', 'students', 'independent-approvals', 'colleges', 'courses', 'assignment-reviews', 'enrollments', 'reports', 'notifications', 'feedback', 'complaints', 'settings', 'profile'].includes(requestedView)) {
         setActiveView(requestedView)
+        setVisitedViews((current) => new Set(current).add(requestedView))
       } else {
-        setActiveView((current) => (
-          current === 'settings' || current === 'assignment-reviews' ? 'overview' : current
-        ))
+        setActiveView('overview')
+        setVisitedViews((current) => new Set(current).add('overview'))
       }
     }
   }, [location.pathname, location.search])
@@ -889,6 +933,16 @@ function AdminDashboard({
     const controller = new AbortController()
 
     async function loadEngagement() {
+      const cacheKey = `engagement:${engagementPeriod}`
+      if (engagementRetry === 0) {
+        const cachedEngagement = getAdminTabCache(cacheKey)
+        if (cachedEngagement !== undefined) {
+          setEngagement(cachedEngagement)
+          setEngagementError('')
+          setIsLoadingEngagement(false)
+          return
+        }
+      }
       setIsLoadingEngagement(true)
       setEngagementError('')
       try {
@@ -912,6 +966,7 @@ function AdminDashboard({
           throw new Error('The server returned invalid enrollment activity data.')
         }
         setEngagement(result.engagement)
+        setAdminTabCache(cacheKey, result.engagement)
       } catch (error) {
         if (error.name !== 'AbortError') {
           if (error instanceof SyntaxError) {
@@ -934,6 +989,13 @@ function AdminDashboard({
     if (activeView !== 'students') return undefined
     const controller = new AbortController()
     async function loadColleges() {
+      const cachedColleges = getAdminTabCache('admin-student-colleges')
+      if (cachedColleges !== undefined) {
+        setColleges(cachedColleges)
+        setCollegeLoadError('')
+        setIsLoadingColleges(false)
+        return
+      }
       setIsLoadingColleges(true)
       setCollegeLoadError('')
       try {
@@ -949,6 +1011,7 @@ function AdminDashboard({
         })
         const result = await readResponse(response, onLogout)
         setColleges(result.colleges || [])
+        setAdminTabCache('admin-student-colleges', result.colleges || [])
       } catch (error) {
         if (error.name !== 'AbortError') {
           setCollegeLoadError(error instanceof Error ? error.message : 'Unable to load colleges.')
@@ -986,6 +1049,18 @@ function AdminDashboard({
         if (studentFilter.startsWith('college-name:')) {
           params.set('collegeId', studentFilter.slice(studentFilter.indexOf(':') + 1))
         }
+        const cacheKey = `admin-students:${params.toString()}`
+        if (studentPage === 1 && studentsRetry === 0) {
+          const cachedStudents = getAdminTabCache(cacheKey)
+          if (cachedStudents !== undefined) {
+            setStudents(cachedStudents.students)
+            setStudentTotal(cachedStudents.total)
+            setStudentsError('')
+            setIsLoadingStudents(false)
+            isLoadingMoreStudentsRef.current = false
+            return
+          }
+        }
         const response = await dashboardFetch(`${API_BASE_URL}/admin/students?${params}`, {
           headers: { Authorization: 'Bearer ' + auth.token },
           signal: controller.signal,
@@ -1015,6 +1090,9 @@ function AdminDashboard({
           })
         }
         setStudentTotal(result.total)
+        if (studentPage === 1) {
+          setAdminTabCache(cacheKey, { students: result.students, total: result.total })
+        }
       } catch (error) {
         if (error.name !== 'AbortError') {
           if (error instanceof SyntaxError) {
@@ -1561,7 +1639,7 @@ function AdminDashboard({
       setStudentCsvText('')
       setStudentPage(1)
       setStudentsRetry((retry) => retry + 1)
-      await loadOverview()
+      await loadOverview(undefined, true)
     } catch (error) {
       setStudentImportError(error instanceof Error ? error.message : 'Unable to import students.')
     } finally {
@@ -1633,7 +1711,7 @@ function AdminDashboard({
       setRegistrationTab('all')
       setStudentPage(1)
       setStudentsRetry((retry) => retry + 1)
-      await loadOverview()
+      await loadOverview(undefined, true)
     } catch (error) {
       setStudentCreateError(error instanceof Error ? error.message : 'Unable to create the student.')
     } finally {
@@ -1738,7 +1816,7 @@ function AdminDashboard({
       setStudentActionMessage(result.message || 'Student and related records deleted.')
       setStudentPage(1)
       setStudentsRetry((retry) => retry + 1)
-      await loadOverview()
+      await loadOverview(undefined, true)
     } catch (error) {
       setStudentDeleteError(error instanceof Error ? error.message : 'Unable to delete the student.')
     } finally {
@@ -1862,7 +1940,7 @@ function AdminDashboard({
       setBulkStudentIds([])
       setStudentPage(1)
       setStudentsRetry((retry) => retry + 1)
-      await loadOverview()
+      await loadOverview(undefined, true)
     } catch (error) {
       setBulkStudentsError(error instanceof Error ? error.message : 'Unable to delete the selected students.')
     } finally {
@@ -1876,6 +1954,7 @@ function AdminDashboard({
       onLogout()
       return
     }
+    setVisitedViews((current) => new Set(current).add(view))
     if (view === 'settings') {
       setProfileOpen(false)
       navigate('/admin/settings')
@@ -1886,18 +1965,12 @@ function AdminDashboard({
       navigate('/admin/profile')
       return
     }
-    if (
-      location.pathname.startsWith('/admin/dashboard')
-      && new URLSearchParams(location.search).get('section') === 'assignment-reviews'
-      && view !== 'assignment-reviews'
-    ) {
-      const queryViews = ['courses', 'feedback', 'notifications', 'reports']
-      navigate(queryViews.includes(view)
-        ? `/admin/dashboard?section=${encodeURIComponent(view)}`
-        : '/admin/dashboard')
-    }
-    if (location.pathname.startsWith('/admin/support') || location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/admin/profile')) {
-      navigate('/admin/dashboard')
+    if (view === 'complaints') {
+      navigate('/admin/support?tab=complaints')
+    } else {
+      navigate(view === 'overview'
+        ? '/admin/dashboard'
+        : `/admin/dashboard?section=${encodeURIComponent(view)}`)
     }
     setActiveView(view)
     setSearch('')
@@ -1966,26 +2039,15 @@ function AdminDashboard({
           {navigation.map((item) => (
             <React.Fragment key={item.id}>
               {item.group && <div className="admin-nav__group">{item.group}</div>}
-              {item.to ? (
-                <Link
-                  className={`admin-nav__item${activeView === item.id ? ' is-active' : ''}`}
-                  to={item.to}
-                  aria-current={activeView === item.id ? 'page' : undefined}
-                >
-                  <span className="admin-nav__icon"><AdminNavigationIcon name={item.id} /></span>
-                  <span>{item.label}</span>
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  className={`admin-nav__item${activeView === item.id ? ' is-active' : ''}`}
-                  aria-current={activeView === item.id ? 'page' : undefined}
-                  onClick={() => selectView(item.id)}
-                >
-                  <span className="admin-nav__icon"><AdminNavigationIcon name={item.id} /></span>
-                  <span>{item.label}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className={`admin-nav__item${activeView === item.id ? ' is-active' : ''}`}
+                aria-current={activeView === item.id ? 'page' : undefined}
+                onClick={() => selectView(item.id)}
+              >
+                <span className="admin-nav__icon"><AdminNavigationIcon name={item.id} /></span>
+                <span>{item.label}</span>
+              </button>
             </React.Fragment>
           ))}
         </nav>
@@ -2234,7 +2296,7 @@ function AdminDashboard({
           {loadError && (
             <div className="admin-alert" role="alert">
               <span>{loadError}</span>
-              <button type="button" onClick={() => loadOverview()}>Retry</button>
+              <button type="button" onClick={() => loadOverview(undefined, true)}>Retry</button>
             </div>
           )}
 
@@ -2826,83 +2888,124 @@ function AdminDashboard({
             </div>
           )}
 
-          {activeView === 'colleges' && <CollegesManagement onLogout={onLogout} />}
-          {activeView === 'courses' && (
-            <AdminCourseManagement onLogout={onLogout} />
+          {visitedViews.has('colleges') && (
+            <div hidden={activeView !== 'colleges'}>
+              <CollegesManagement onLogout={onLogout} />
+            </div>
           )}
-          {activeView === 'assignment-reviews' && (
-            <AdminAssignmentReviews
-              onLogout={onLogout}
-              onBack={() => navigate('/admin/dashboard?section=courses')}
-            />
+          {visitedViews.has('courses') && (
+            <div hidden={activeView !== 'courses'}>
+              <AdminCourseManagement onLogout={onLogout} />
+            </div>
           )}
-          {activeView === 'enrollments' && <EnrollmentManagement onLogout={onLogout} />}
-          {activeView === 'independent-approvals' && (
-            <IndependentStudentApprovals
-              onLogout={onLogout}
-              studentIdToOpen={approvalStudentIdToOpen}
-              onStudentDetailsOpened={() => setApprovalStudentIdToOpen('')}
-            />
+          {visitedViews.has('assignment-reviews') && (
+            <div hidden={activeView !== 'assignment-reviews'}>
+              <AdminAssignmentReviews
+                onLogout={onLogout}
+              />
+            </div>
           )}
-          {activeView === 'complaints' && (
-            <AdminSupport
-              user={user}
-              onLogout={onLogout}
-              isDark={isDark}
-              embedded
-              initialTab={
-                location.pathname.startsWith('/admin/support') &&
-                new URLSearchParams(location.search).get('tab') === 'tickets'
-                  ? 'tickets'
-                  : 'complaints'
-              }
-            />
+          {visitedViews.has('enrollments') && (
+            <div hidden={activeView !== 'enrollments'}>
+              <EnrollmentManagement onLogout={onLogout} />
+            </div>
           )}
-          {activeView === 'feedback' && <AdminFeedback />}
+          {visitedViews.has('independent-approvals') && (
+            <div hidden={activeView !== 'independent-approvals'}>
+              <IndependentStudentApprovals
+                onLogout={onLogout}
+                studentIdToOpen={approvalStudentIdToOpen}
+                onStudentDetailsOpened={() => setApprovalStudentIdToOpen('')}
+              />
+            </div>
+          )}
+          {visitedViews.has('complaints') && (
+            <div hidden={activeView !== 'complaints'}>
+              <AdminSupport
+                user={user}
+                onLogout={onLogout}
+                isDark={isDark}
+                embedded
+                initialTab={
+                  location.pathname.startsWith('/admin/support') &&
+                  new URLSearchParams(location.search).get('tab') === 'tickets'
+                    ? 'tickets'
+                    : 'complaints'
+                }
+              />
+            </div>
+          )}
+          {visitedViews.has('feedback') && (
+            <div hidden={activeView !== 'feedback'}>
+              <AdminFeedback />
+            </div>
+          )}
 
-          {activeView === 'profile' && (
-            <AdminProfilePage
-              user={user}
-              onAccountUpdated={onAccountUpdated}
-              onLogout={onLogout}
-              isDark={isDark}
-              onBack={() => selectView('overview')}
-            />
+          {visitedViews.has('profile') && (
+            <div hidden={activeView !== 'profile'}>
+              <AdminProfilePage
+                user={user}
+                onAccountUpdated={onAccountUpdated}
+                onLogout={onLogout}
+                isDark={isDark}
+                onBack={() => selectView('overview')}
+              />
+            </div>
           )}
 
-          {['reports', 'notifications', 'settings'].includes(activeView) && (
-            <div className="admin-data-page">
+          {visitedViews.has('reports') && (
+            <div className="admin-data-page" hidden={activeView !== 'reports'}>
               <section className="admin-page-heading admin-page-heading--compact">
                 <div>
-                  <p className="admin-eyebrow">
-                    {activeView === 'reports'
-                      ? 'COURSE MANAGEMENT'
-                      : activeView === 'notifications'
-                        ? 'COMMUNICATION & SUPPORT'
-                        : 'SYSTEM'}
-                  </p>
-                  <h1>{viewTitles[activeView]}</h1>
-                  <p>Manage your LMS {viewTitles[activeView].toLowerCase()}.</p>
+                  <p className="admin-eyebrow">COURSE MANAGEMENT</p>
+                  <h1>{viewTitles.reports}</h1>
+                  <p>Manage your LMS reports and analytics.</p>
                 </div>
               </section>
-              {activeView === 'settings'
-                ? <AdminSettingsPage user={user} onAccountUpdated={onAccountUpdated} themePreference={themePreference} onSetTheme={onSetTheme} onLogout={onLogout} />
-                : (
-                  <section className="admin-panel admin-view-panel">
-                    {activeView === 'reports'
-                      ? <AdminProgressReports onLogout={onLogout} />
-                      : activeView === 'notifications'
-                        ? <NotificationFeed
-                          role="main_admin"
-                          onLogout={onLogout}
-                          onOpenApprovals={(studentId) => {
-                            setApprovalStudentIdToOpen(typeof studentId === 'string' ? studentId : '')
-                            selectView('independent-approvals')
-                          }}
-                        />
-                        : <EmptyState title={`${viewTitles[activeView]} are not connected`}>This section will show live LMS data when its backend API is available.</EmptyState>}
-                  </section>
-                )}
+              <section className="admin-panel admin-view-panel">
+                <AdminProgressReports onLogout={onLogout} />
+              </section>
+            </div>
+          )}
+          {visitedViews.has('notifications') && (
+            <div className="admin-data-page" hidden={activeView !== 'notifications'}>
+              <section className="admin-page-heading admin-page-heading--compact">
+                <div>
+                  <p className="admin-eyebrow">COMMUNICATION & SUPPORT</p>
+                  <h1>{viewTitles.notifications}</h1>
+                  <p>Manage your LMS notifications.</p>
+                </div>
+              </section>
+              <section className="admin-panel admin-view-panel">
+                <NotificationFeed
+                  role="main_admin"
+                  onLogout={onLogout}
+                  onOpenApprovals={(studentId) => {
+                    setApprovalStudentIdToOpen(typeof studentId === 'string' ? studentId : '')
+                    selectView('independent-approvals')
+                  }}
+                />
+              </section>
+            </div>
+          )}
+          {visitedViews.has('settings') && (
+            <div className="admin-data-page" hidden={activeView !== 'settings'}>
+              <section className="admin-page-heading admin-page-heading--compact">
+                <div>
+                  <p className="admin-eyebrow">SYSTEM</p>
+                  <h1>{viewTitles.settings}</h1>
+                  <p>Manage your administrator account and preferences.</p>
+                </div>
+              </section>
+              <section className="admin-panel admin-view-panel">
+                <AdminSettingsPage
+                  user={user}
+                  onAccountUpdated={onAccountUpdated}
+                  themePreference={themePreference}
+                  onSetTheme={onSetTheme}
+                  onLogout={onLogout}
+                />
+              </section>
             </div>
           )}
         </div>

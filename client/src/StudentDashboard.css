@@ -1120,6 +1120,38 @@ button.student-category {
   gap: 15px;
 }
 
+.student-resource-recommendation-card__skeleton-thumbnail {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 11px;
+}
+
+.student-resource-recommendation-card__skeleton-label {
+  width: 42%;
+  height: 12px;
+}
+
+.student-resource-recommendation-card__skeleton-title {
+  width: 76%;
+  height: 22px;
+}
+
+.student-resource-recommendation-card__skeleton-copy {
+  width: 100%;
+  height: 13px;
+}
+
+.student-resource-recommendation-card__skeleton-copy.is-short {
+  width: 68%;
+}
+
+.student-resource-recommendation-card__skeleton-action {
+  width: 46%;
+  height: 40px;
+  margin-top: auto;
+  border-radius: 8px;
+}
+
 .student-resource-recommendation-card__thumbnail {
   width: 100%;
   aspect-ratio: 16 / 9;

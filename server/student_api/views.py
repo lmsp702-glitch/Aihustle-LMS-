@@ -1,4 +1,5 @@
 import copy
+import io
 import logging
 import math
 import re
@@ -179,14 +180,14 @@ def _course_query(course_id):
     }
 
 
-def _course_document(course_id):
+def _course_document(course_id, projection=None):
     object_id = _object_id(course_id)
     candidates = []
     if object_id is not None:
         candidates.append({"_id": object_id})
     candidates.append({"_id": str(course_id)})
     for query in candidates:
-        course = collection("courses").find_one(query)
+        course = collection("courses").find_one(query, projection) if projection is not None else collection("courses").find_one(query)
         if course is not None:
             return course
     return None
@@ -316,7 +317,7 @@ def _ensure_course_assignment_ids(course, retries=1):
     return _ensure_course_assignment_ids(latest, retries - 1)
 
 
-def _course_assignments(course_id, course=None):
+def _course_assignments(course_id, course=None, projection=None):
     assignments = []
     if course:
         embedded = course.get("assignments", [])
@@ -341,9 +342,10 @@ def _course_assignments(course_id, course=None):
                     else content_item
                 )
     query = _course_query(course_id)
-    assignments.extend(
-        list(collection("assignments").find(query).limit(200))
-    )
+    cursor = collection("assignments").find(query, projection) if projection is not None else collection(
+        "assignments"
+    ).find(query)
+    assignments.extend(list(cursor.limit(200)))
     unique = {}
     for assignment in assignments:
         key = str(assignment.get("_id") or assignment.get("id") or assignment.get("title"))
@@ -369,12 +371,94 @@ def _course_quizzes(course):
     return list(unique.values())
 
 
-def _course_activity_definitions(course_id, course):
+def _student_results_course(course, assignments, assignment_states):
+    course_quizzes = []
+    seen_quiz_ids = set()
+    for quiz in _course_quizzes(course):
+        quiz = quiz.get("quiz") if isinstance(quiz.get("quiz"), dict) else quiz
+        quiz_id = quiz.get("_id") or quiz.get("id")
+        if not quiz_id or str(quiz_id) in seen_quiz_ids:
+            continue
+        seen_quiz_ids.add(str(quiz_id))
+        course_quizzes.append({
+            "_id": _id_value(quiz_id),
+            "title": quiz.get("title") or "Quiz",
+        })
+
+    course_assignments = []
+    for assignment in assignments:
+        assignment_id = assignment.get("_id") or assignment.get("id")
+        if not assignment_id:
+            continue
+        item = {
+            "_id": _id_value(assignment_id),
+            "title": assignment.get("title") or "Assignment",
+        }
+        for field in ("points", "maximumMarks"):
+            if field in assignment:
+                item[field] = assignment[field]
+        attempt_state = assignment_states.get(str(assignment_id))
+        if attempt_state is not None:
+            item["attemptState"] = attempt_state
+        course_assignments.append(item)
+
+    modules = []
+    for module in course.get("modules", []) or []:
+        if not isinstance(module, dict):
+            continue
+        result_module = {
+            field: _id_value(module[field])
+            for field in ("_id", "title", "order")
+            if field in module
+        }
+        video_items = [
+            item for item in module.get("contentItems", []) or []
+            if isinstance(item, dict) and item.get("type") == "video-lesson"
+        ]
+        if video_items:
+            result_module["contentItems"] = [
+                {
+                    field: _id_value(item[field])
+                    for field in ("type", "_id", "title", "order")
+                    if field in item
+                }
+                for item in video_items
+            ]
+        else:
+            lessons = module.get("lessons", [])
+            if isinstance(lessons, dict):
+                lessons = lessons.get("lessons") or lessons.get("items") or list(lessons.values())
+            if isinstance(lessons, list):
+                result_module["lessons"] = [
+                    {
+                        field: _id_value(lesson[field])
+                        for field in ("_id", "id", "title", "order")
+                        if field in lesson
+                    }
+                    for lesson in lessons
+                    if isinstance(lesson, dict)
+                ]
+        modules.append(result_module)
+    return {
+        "_id": _id_value(course.get("_id")),
+        "title": course.get("title") or course.get("name") or "Course",
+        "name": course.get("name") or course.get("title") or "Course",
+        "thumbnailUrl": course.get("thumbnailUrl") or course.get("thumbnail_url") or "",
+        "modules": modules,
+        "quizzes": course_quizzes,
+        "assignments": course_assignments,
+    }
+
+
+def _course_activity_definitions(course_id, course, assignments=None):
+    course_assignments = assignments
+    if course_assignments is None and course_id:
+        course_assignments = _course_assignments(course_id, course)
     activities = []
     for activity_type, items in (
         ("video-lesson", _course_lessons(course or {})),
         ("quiz", _course_quizzes(course or {})),
-        ("assignment", _course_assignments(course_id, course) if course_id else []),
+        ("assignment", course_assignments or []),
     ):
         for item in items:
             if activity_type == "quiz" and isinstance(item.get("quiz"), dict):
@@ -594,9 +678,12 @@ def _quiz_attempt_policy(
     return policy
 
 
-def _student_submissions(user, course_id, course):
+def _student_submissions(user, course_id, course, assignments=None, projection=None):
     assignment_ids = []
-    for assignment in _course_assignments(course_id, course):
+    for assignment in (
+        assignments if assignments is not None
+        else _course_assignments(course_id, course)
+    ):
         assignment_id = assignment.get("_id") or assignment.get("id")
         if assignment_id:
             assignment_ids.append(str(assignment_id))
@@ -611,13 +698,65 @@ def _student_submissions(user, course_id, course):
     }
     records = []
     for name in ("assignment_submissions", "submissions"):
-        records.extend(
-            list(collection(name).find(_combine(user_query, assignment_query)).limit(200))
+        cursor = collection(name).find(
+            _combine(user_query, assignment_query),
+            projection,
+        ) if projection is not None else collection(name).find(
+            _combine(user_query, assignment_query)
         )
+        records.extend(list(cursor.limit(200)))
     unique = {}
     for record in records:
         unique[str(record.get("_id"))] = _document(record)
     return list(unique.values())
+
+
+def _student_certificate_quiz_attempts(user, course_id, quizzes):
+    quiz_ids = list(dict.fromkeys(
+        str(quiz.get("_id") or quiz.get("id"))
+        for quiz in quizzes
+        if quiz.get("_id") or quiz.get("id")
+    ))
+    if not quiz_ids:
+        return []
+    quiz_query_ids = list(quiz_ids)
+    quiz_query_ids.extend(
+        object_id
+        for quiz_id in quiz_ids
+        if (object_id := _object_id(quiz_id)) is not None
+    )
+    quiz_query = {
+        "$or": [
+            {"quizId": {"$in": quiz_query_ids}},
+            {"quiz_id": {"$in": quiz_query_ids}},
+        ]
+    }
+    return list(collection("quiz_attempts").find(
+        _combine(_user_query(user), _course_query(course_id), quiz_query),
+        {"quizId": 1, "quiz_id": 1, "status": 1, "passed": 1},
+    ))
+
+
+def _student_results_quiz_attempts(user, course_id):
+    query = _combine(_user_query(user), _course_query(course_id))
+    projection = {
+        "quizId": 1,
+        "quiz_id": 1,
+        "status": 1,
+        "submittedAt": 1,
+        "updatedAt": 1,
+        "createdAt": 1,
+        "passed": 1,
+        "scorePercentage": 1,
+        "totalPoints": 1,
+        "earnedPoints": 1,
+    }
+    return [
+        _document(item)
+        for item in collection("quiz_attempts").find(query, projection)
+        .sort("createdAt", -1)
+        .limit(200)
+    ]
 
 
 def _is_hustler_user(user):
@@ -628,7 +767,7 @@ def _is_hustler_user(user):
     })
 
 
-def _assignment_policy_states(user, course_id, course, enrollment):
+def _assignment_policy_states(user, course_id, course, enrollment, assignments=None):
     if not _is_hustler_user(user) or course is None:
         return {}
     policies = collection("assignment_attempt_policies")
@@ -638,7 +777,10 @@ def _assignment_policy_states(user, course_id, course, enrollment):
     ]
     now = datetime.now(timezone.utc)
     states = {}
-    for assignment in _course_assignments(course_id, course):
+    for assignment in (
+        assignments if assignments is not None
+        else _course_assignments(course_id, course)
+    ):
         assignment_id = assignment.get("_id") or assignment.get("id")
         if not assignment_id:
             continue
@@ -1502,6 +1644,234 @@ class StudentLearningActivityView(StudentAPIView):
         return Response({"days": list(days.values())})
 
 
+def _student_profile_document(request_user):
+    profile = collection("student_profiles").find_one({"studentId": request_user.id})
+    if profile is not None:
+        return profile
+    user = collection("users").find_one({"_id": _object_id(request_user.id)})
+    if user is None:
+        return {}
+    return {
+        "studentId": request_user.id,
+        "headline": user.get("headline", ""),
+        "bio": user.get("bio", ""),
+        "location": user.get("location", ""),
+        "phone": user.get("phone", ""),
+        "skills": [],
+        "projects": [],
+        "experience": [],
+        "education": [],
+        "externalCertifications": [],
+        "careerInterests": {},
+        "socialLinks": {},
+    }
+
+
+def _profile_completion(account, profile):
+    steps = [
+        ("photo", "Profile Photo", 10, bool(str(account.get("avatarUrl") or "").strip()), "Upload a professional profile photo."),
+        ("headline", "Professional Headline", 15, bool(str(profile.get("headline") or account.get("headline") or "").strip()), "Add a headline for your career identity."),
+        ("bio", "Professional Bio", 10, bool(str(profile.get("bio") or account.get("bio") or "").strip()), "Write a short professional bio."),
+        ("contact", "Location & Phone", 10, bool(str(profile.get("location") or account.get("location") or "").strip() or str(profile.get("phone") or account.get("phone") or "").strip()), "Provide your location or phone number."),
+        ("skills", "Technical Skills (3+)", 15, len(profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []) >= 3, "Add at least 3 technical skills."),
+        ("projects", "Projects & Portfolio", 15, len(profile.get("projects", []) if isinstance(profile.get("projects", []), list) else []) >= 1, "Add at least one project."),
+        ("education", "Education Details", 15, len(profile.get("education", []) if isinstance(profile.get("education", []), list) else []) >= 1, "Add an education record."),
+        ("social", "Social & Professional Links", 10, any(str(profile.get("socialLinks", {}).get(key) or "").strip() for key in ("linkedin", "github", "portfolio", "other")), "Link your GitHub or LinkedIn profile."),
+    ]
+    total = sum(item[2] for item in steps)
+    earned = sum(item[2] for item in steps if item[3])
+    return {
+        "percentage": round(earned * 100 / total) if total else 0,
+        "steps": [
+            {"id": item[0], "title": item[1], "points": item[2], "completed": item[3], "suggestion": item[4]}
+            for item in steps
+        ],
+        "suggestions": [item[4] for item in steps if not item[3]],
+    }
+
+
+class StudentProfileView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def get(self, request):
+        user = collection("users").find_one({"_id": _object_id(request.user.id)})
+        if user is None:
+            return Response({"message": "Student account could not be found."}, status=status.HTTP_404_NOT_FOUND)
+        profile = _student_profile_document(request.user)
+
+        college_id = user.get("collegeId") or user.get("college_id")
+        college_name = ""
+        if college_id:
+            college_values = [college_id]
+            college_object_id = _object_id(college_id)
+            if college_object_id is not None:
+                college_values.append(college_object_id)
+            college = collection("colleges").find_one({"_id": {"$in": college_values}})
+            if college:
+                college_name = college.get("name") or ""
+
+        account = {
+            "id": str(user["_id"]),
+            "fullName": user.get("fullName") or user.get("name") or "",
+            "username": user.get("username") or "",
+            "email": user.get("email") or "",
+            "emailVerified": user.get("email_verified") is True,
+            "studentType": user.get("studentType") or "independent",
+            "role": "student",
+            "collegeId": str(college_id) if college_id else None,
+            "collegeName": college_name or None,
+            "department": user.get("department"),
+            "batch": user.get("batch"),
+            "phone": profile.get("phone") or user.get("phone") or "",
+            "avatarUrl": user.get("avatarUrl") or "",
+            "headline": profile.get("headline") or user.get("headline") or "",
+            "bio": profile.get("bio") or user.get("bio") or "",
+            "location": profile.get("location") or user.get("location") or "",
+        }
+
+        certificates = []
+        for item in collection("certificates").find(_user_query(request.user)).sort("issuedAt", -1).limit(100):
+            certificates.append(_document(item))
+
+        enrollments = []
+        for item in collection("enrollments").find(_user_query(request.user)).sort("updatedAt", -1).limit(200):
+            enrollment = _document(item)
+            course = _course_document(enrollment.get("courseId"))
+            if course:
+                enrollment["courseId"] = {
+                    "_id": str(course["_id"]),
+                    "title": course.get("title") or course.get("name") or "",
+                    "thumbnailUrl": course.get("thumbnailUrl") or "",
+                    "category": course.get("category") or "",
+                }
+            enrollments.append(enrollment)
+
+        public_profile = _document(profile) or {}
+        public_profile.setdefault("_id", request.user.id)
+        public_profile.setdefault("studentId", request.user.id)
+        for key, default in (
+            ("skills", []),
+            ("projects", []),
+            ("experience", []),
+            ("education", []),
+            ("externalCertifications", []),
+            ("careerInterests", {}),
+            ("socialLinks", {}),
+        ):
+            if not isinstance(public_profile.get(key), type(default)):
+                public_profile[key] = default
+
+        completion = _profile_completion(account, public_profile)
+        return Response({
+            "profile": public_profile,
+            "account": account,
+            "platformCertificates": certificates,
+            "enrollments": enrollments,
+            "completion": completion,
+        })
+
+    def patch(self, request):
+        allowed_profile_fields = {
+            "headline", "bio", "location", "phone", "skills", "projects",
+            "experience", "education", "externalCertifications",
+            "careerInterests", "socialLinks",
+        }
+        patch = {key: value for key, value in request.data.items() if key in allowed_profile_fields}
+        if not isinstance(patch, dict):
+            return Response({"message": "Invalid profile details."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if "headline" in patch and (not isinstance(patch["headline"], str) or len(patch["headline"]) > 160):
+            return Response({"message": "Headline must be under 160 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        if "bio" in patch and (not isinstance(patch["bio"], str) or len(patch["bio"]) > 2000):
+            return Response({"message": "Bio must be under 2000 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        if "location" in patch and (not isinstance(patch["location"], str) or len(patch["location"]) > 120):
+            return Response({"message": "Location must be under 120 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        if "phone" in patch and (not isinstance(patch["phone"], str) or len(patch["phone"]) > 40):
+            return Response({"message": "Phone must be under 40 characters."}, status=status.HTTP_400_BAD_REQUEST)
+
+        string_fields = ("headline", "bio", "location", "phone")
+        profile_set = {key: str(patch[key]).strip() for key in string_fields if key in patch}
+        for key in ("skills", "projects", "experience", "education", "externalCertifications"):
+            if key in patch:
+                if not isinstance(patch[key], list):
+                    return Response({"message": f"{key} must be a list."}, status=status.HTTP_400_BAD_REQUEST)
+                profile_set[key] = patch[key]
+        for key in ("careerInterests", "socialLinks"):
+            if key in patch:
+                if not isinstance(patch[key], dict):
+                    return Response({"message": f"{key} must be an object."}, status=status.HTTP_400_BAD_REQUEST)
+                profile_set[key] = patch[key]
+
+        full_name = request.data.get("fullName")
+        account_set = {}
+        if isinstance(full_name, str) and len(full_name.strip()) >= 2:
+            account_set["fullName"] = full_name.strip()[:120]
+        account_set.update(profile_set)
+
+        profile_set["studentId"] = request.user.id
+        now = datetime.now(timezone.utc)
+        profile_set["updatedAt"] = now
+        collection("student_profiles").update_one(
+            {"studentId": request.user.id},
+            {"$set": profile_set, "$setOnInsert": {"createdAt": now}},
+            upsert=True,
+        )
+        if account_set:
+            collection("users").update_one(
+                {"_id": _object_id(request.user.id)},
+                {"$set": account_set},
+            )
+        response = StudentProfileView.get(self, request)
+        if response.status_code < 400:
+            response.data["message"] = "Profile updated successfully."
+        return response
+
+
+class StudentProfileResumeView(StudentAPIView):
+    def get(self, request):
+        try:
+            from reportlab.lib.enums import TA_CENTER
+            from reportlab.lib.pagesizes import A4
+            from reportlab.lib.styles import getSampleStyleSheet
+            from reportlab.lib.units import inch
+            from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+        except ImportError:
+            return Response({"message": "Resume generation is not available."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        user = collection("users").find_one({"_id": _object_id(request.user.id)})
+        if user is None:
+            return Response({"message": "Student account could not be found."}, status=status.HTTP_404_NOT_FOUND)
+        profile = _student_profile_document(request.user)
+        full_name = user.get("fullName") or user.get("name") or "Student"
+        output = io.BytesIO()
+        doc = SimpleDocTemplate(output, pagesize=A4, rightMargin=0.6 * inch, leftMargin=0.6 * inch, topMargin=0.6 * inch, bottomMargin=0.6 * inch)
+        styles = getSampleStyleSheet()
+        styles["Title"].alignment = TA_CENTER
+        story = [
+            Paragraph(str(full_name), styles["Title"]),
+            Paragraph(str(user.get("email") or ""), styles["Normal"]),
+            Spacer(1, 0.15 * inch),
+        ]
+        for label, value in (
+            ("Headline", profile.get("headline") or user.get("headline")),
+            ("Bio", profile.get("bio") or user.get("bio")),
+            ("Location", profile.get("location") or user.get("location")),
+        ):
+            if value:
+                story.extend([Paragraph(f"<b>{label}</b>", styles["Heading2"]), Paragraph(str(value), styles["Normal"])])
+        for label, key in (("Skills", "skills"), ("Education", "education"), ("Projects", "projects"), ("Experience", "experience")):
+            items = profile.get(key, [])
+            if isinstance(items, list) and items:
+                story.append(Paragraph(label, styles["Heading2"]))
+                for item in items:
+                    story.append(Paragraph(str(item), styles["Normal"]))
+        doc.build(story)
+        filename = re.sub(r"[^a-zA-Z0-9_-]", "_", full_name) + "_Resume.pdf"
+        response = HttpResponse(output.getvalue(), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+
 @extend_schema(exclude=True)
 class StudentProfileAvatarView(StudentAPIView):
     parser_classes = [MultiPartParser, FormParser]
@@ -1630,6 +2000,143 @@ class CourseLearningContentView(StudentAPIView):
         })
 
 
+class StudentCourseResultsView(StudentAPIView):
+    def get(self, request, course_id):
+        enrollment = collection("enrollments").find_one(
+            _enrollment_query(request.user, course_id=course_id)
+        )
+        if enrollment is None:
+            return Response({"message": "Enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        course_id = _enrollment_course_id(enrollment)
+        course = _course_document(
+            course_id,
+            projection={
+                "_id": 1,
+                "title": 1,
+                "name": 1,
+                "thumbnailUrl": 1,
+                "thumbnail_url": 1,
+                "assignments._id": 1,
+                "assignments.id": 1,
+                "assignments.title": 1,
+                "assignments.points": 1,
+                "assignments.maximumMarks": 1,
+                "quizzes._id": 1,
+                "quizzes.id": 1,
+                "quizzes.title": 1,
+                "quizzes.quiz._id": 1,
+                "quizzes.quiz.title": 1,
+                "modules._id": 1,
+                "modules.title": 1,
+                "modules.order": 1,
+                "modules.lessons._id": 1,
+                "modules.lessons.id": 1,
+                "modules.lessons.title": 1,
+                "modules.lessons.order": 1,
+                "modules.assignments._id": 1,
+                "modules.assignments.id": 1,
+                "modules.assignments.title": 1,
+                "modules.assignments.points": 1,
+                "modules.assignments.maximumMarks": 1,
+                "modules.quiz._id": 1,
+                "modules.quiz.id": 1,
+                "modules.quiz.title": 1,
+                "modules.quiz.quiz._id": 1,
+                "modules.quiz.quiz.title": 1,
+                "modules.contentItems.type": 1,
+                "modules.contentItems._id": 1,
+                "modules.contentItems.id": 1,
+                "modules.contentItems.title": 1,
+                "modules.contentItems.order": 1,
+                "modules.contentItems.assignment._id": 1,
+                "modules.contentItems.assignment.id": 1,
+                "modules.contentItems.assignment.title": 1,
+                "modules.contentItems.assignment.points": 1,
+                "modules.contentItems.assignment.maximumMarks": 1,
+                "modules.contentItems.quiz._id": 1,
+                "modules.contentItems.quiz.id": 1,
+                "modules.contentItems.quiz.title": 1,
+            },
+        )
+        if course is None:
+            return Response({"message": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            course = _ensure_course_assignment_ids(course)
+            assignments = _course_assignments(
+                course_id,
+                course,
+                projection={
+                    "_id": 1,
+                    "id": 1,
+                    "title": 1,
+                    "points": 1,
+                    "maximumMarks": 1,
+                },
+            )
+            submissions = _student_submissions(
+                request.user,
+                course_id,
+                course,
+                assignments=assignments,
+                projection={
+                    "assignmentId": 1,
+                    "assignment_id": 1,
+                    "submittedAt": 1,
+                    "createdAt": 1,
+                    "updatedAt": 1,
+                    "status": 1,
+                    "gradingStatus": 1,
+                    "reviewStatus": 1,
+                    "academicStatus": 1,
+                    "passed": 1,
+                    "finalMarks": 1,
+                    "marksObtained": 1,
+                    "maximumMarks": 1,
+                    "passingMarks": 1,
+                    "passing_marks": 1,
+                    "aiEvaluation.maximumMarks": 1,
+                    "aiEvaluation.totalMarks": 1,
+                    "humanEvaluation.maximumMarks": 1,
+                    "manualEvaluation.marks": 1,
+                },
+            )
+            quiz_attempts = _student_results_quiz_attempts(request.user, course_id)
+            assignment_states = _assignment_policy_states(
+                request.user,
+                course_id,
+                course,
+                enrollment,
+                assignments=assignments,
+            )
+        except (AssignmentPolicyError, PyMongoError, RuntimeError):
+            logger.exception("Could not load student grades and results.")
+            return Response(
+                {"message": "Grades and results could not be loaded. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        for submission in submissions:
+            assignment_id = submission.get("assignmentId") or submission.get("assignment_id")
+            if assignment_id and str(assignment_id) in assignment_states:
+                submission["attemptState"] = assignment_states[str(assignment_id)]
+
+        result_course = _student_results_course(course, assignments, assignment_states)
+        result_enrollment = {
+            "_id": _id_value(enrollment.get("_id")),
+            "courseId": result_course,
+            "completedLessonIds": _id_value(enrollment.get("completedLessonIds", [])),
+            "startedLessonIds": _id_value(enrollment.get("startedLessonIds", [])),
+            "updatedAt": enrollment.get("updatedAt"),
+        }
+        return Response({
+            "course": result_course,
+            "enrollment": result_enrollment,
+            "assignmentSubmissions": submissions,
+            "quizAttempts": quiz_attempts,
+        })
+
+
 class StudentCertificatesView(StudentAPIView):
     def get(self, request):
         certificate_records = list(
@@ -1656,8 +2163,35 @@ class StudentCertificatesView(StudentAPIView):
             course = _course_document(course_id)
             if course is None:
                 continue
+            lessons = _course_lessons(course)
+            course_quizzes = _course_quizzes(course)
+            course_assignments = _course_assignments(course_id, course)
+            quiz_attempts = _student_certificate_quiz_attempts(
+                request.user,
+                course_id,
+                course_quizzes,
+            )
+            submissions = _student_submissions(
+                request.user,
+                course_id,
+                course,
+                assignments=course_assignments,
+            )
             try:
-                course_progress = refresh_course_progress(request.user.id, enrollment, course)
+                progress = calculate_course_progress(
+                    _course_activity_definitions(
+                        course_id,
+                        course,
+                        assignments=course_assignments,
+                    ),
+                    enrollment,
+                    quiz_attempts,
+                    submissions,
+                )
+                course_progress = {
+                    **progress,
+                    **_persist_course_progress(enrollment, progress),
+                }
             except (PyMongoError, RuntimeError):
                 logger.exception("Could not recalculate course progress for certificates.")
                 return Response(
@@ -1665,7 +2199,6 @@ class StudentCertificatesView(StudentAPIView):
                     status=status.HTTP_503_SERVICE_UNAVAILABLE,
                 )
             seen_course_ids.add(course_key)
-            lessons = _course_lessons(course)
             required_lessons = [
                 lesson for lesson in lessons
                 if lesson.get("requiredForCertificate") is not False
@@ -1680,26 +2213,25 @@ class StudentCertificatesView(StudentAPIView):
                 for lesson in required_lessons
                 if lesson.get("_id") and str(lesson.get("_id")) not in completed_ids
             ]
-            course_quizzes = [
-                quiz for quiz in _course_quizzes(course)
+            required_quizzes = [
+                quiz for quiz in course_quizzes
                 if quiz.get("requiredForCertificate") is not False
             ]
-            for quiz in course_quizzes:
+            passed_quiz_ids = {
+                str(attempt.get("quizId") or attempt.get("quiz_id"))
+                for attempt in quiz_attempts
+                if attempt.get("status") == "submitted" and attempt.get("passed") is True
+            }
+            for quiz in required_quizzes:
                 quiz_id = quiz.get("_id") or quiz.get("id")
                 if not quiz_id:
                     continue
-                attempts = _quiz_attempts_for(
-                    request.user,
-                    course_id,
-                    quiz_id,
-                )
-                if not any(item.get("passed") is True for item in attempts):
+                if str(quiz_id) not in passed_quiz_ids:
                     pending.append({
                         "type": "quiz",
                         "id": str(quiz_id),
                         "title": quiz.get("title") or "Quiz",
                     })
-            submissions = _student_submissions(request.user, course_id, course)
             submissions_by_assignment = {}
             passed_assignment_ids = set()
             for submission in submissions:
@@ -1708,11 +2240,11 @@ class StudentCertificatesView(StudentAPIView):
                     submissions_by_assignment[str(assignment_id)] = submission
                     if assignment_submission_is_passed(submission):
                         passed_assignment_ids.add(str(assignment_id))
-            course_assignments = [
-                assignment for assignment in _course_assignments(course_id, course)
+            required_assignments = [
+                assignment for assignment in course_assignments
                 if assignment.get("requiredForCertificate") is not False
             ]
-            for assignment in course_assignments:
+            for assignment in required_assignments:
                 assignment_id = assignment.get("_id") or assignment.get("id")
                 if not assignment_id:
                     continue
@@ -1741,7 +2273,7 @@ class StudentCertificatesView(StudentAPIView):
             if (
                 raw_certificate is None
                 and not pending
-                and (required_lessons or course_quizzes or course_assignments)
+                and (required_lessons or required_quizzes or required_assignments)
                 and course.get("generateCertificate") is not False
             ):
                 try:

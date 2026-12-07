@@ -4461,7 +4461,7 @@
   box-shadow: var(--admin-card-shadow);
 }
 
-.admin-app .admin-data-page {
+.admin-app .admin-data-page:not([hidden]) {
   display: grid;
   gap: 16px;
 }

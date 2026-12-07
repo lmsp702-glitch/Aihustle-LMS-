@@ -7,6 +7,7 @@ from student_api.views import (
     EnrollmentListCreateView,
     EnrollmentProgressView,
     StudentReferralCodeValidationView,
+    StudentCourseResultsView,
     StudentAssignmentDownloadView,
     StudentAssignmentSubmissionActionView,
     StudentAssignmentSubmissionView,
@@ -24,6 +25,8 @@ from student_api.views import (
     StudentReferralsView,
     StudentAttentionCheckView,
     StudentProfileAvatarView,
+    StudentProfileView,
+    StudentProfileResumeView,
 )
 
 urlpatterns = [
@@ -49,9 +52,16 @@ urlpatterns = [
         CourseLearningContentView.as_view(),
         name="student-course-learning-content",
     ),
+    path(
+        "courses/<str:course_id>/results",
+        StudentCourseResultsView.as_view(),
+        name="student-course-results",
+    ),
     path("learning/summary", StudentLearningSummaryView.as_view(), name="student-learning-summary"),
     path("learning/activity", StudentLearningActivityView.as_view(), name="student-learning-activity"),
     path("student/profile/avatar", StudentProfileAvatarView.as_view(), name="student-profile-avatar"),
+    path("student/profile/resume", StudentProfileResumeView.as_view(), name="student-profile-resume"),
+    path("student/profile", StudentProfileView.as_view(), name="student-profile"),
     path("certificates", StudentCertificatesView.as_view(), name="student-certificates"),
     path(
         "certificates/<str:certificate_id>/pdf",

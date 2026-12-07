@@ -37,12 +37,19 @@ const studentCertificateCache = new Map()
 const studentCertificateRequests = new Map()
 const studentCertificateCacheTtlMs = 30_000
 const studentLearningPageCacheTtlMs = 30_000
+const studentRecommendationCache = new Map()
+const studentRecommendationRequests = new Map()
+const studentRecommendationCacheTtlMs = 30_000
+const studentRecommendationRequestTimeoutMs = 15_000
+let studentRecommendationGeneration = 0
 const studentEnrollmentCache = new Map()
 const studentEnrollmentRequests = new Map()
 const studentPublishedCourseCache = new Map()
 const studentPublishedCourseRequests = new Map()
 const studentCourseContentCache = new Map()
 const studentCourseContentRequests = new Map()
+const studentResultsCourseContentCache = new Map()
+const studentResultsCourseContentRequests = new Map()
 const studentCourseLearningSeeds = new Map()
 const studentPageCertificateRequests = new Map()
 const studentResultsCache = new Map()
@@ -161,14 +168,19 @@ function getStudentCertificateCacheKey() {
 export function clearStudentDashboardCaches() {
   studentDashboardCacheGeneration += 1
   studentLearningCacheGeneration += 1
+  studentRecommendationGeneration += 1
   studentCertificateCache.clear()
   studentCertificateRequests.clear()
+  studentRecommendationCache.clear()
+  studentRecommendationRequests.clear()
   studentEnrollmentCache.clear()
   studentEnrollmentRequests.clear()
   studentPublishedCourseCache.clear()
   studentPublishedCourseRequests.clear()
   studentCourseContentCache.clear()
   studentCourseContentRequests.clear()
+  studentResultsCourseContentCache.clear()
+  studentResultsCourseContentRequests.clear()
   studentCourseLearningSeeds.clear()
   studentPageCertificateRequests.clear()
   studentResultsCache.clear()
@@ -772,33 +784,102 @@ async function fetchMyEnrollments(onLogout, signal) {
   return result.enrollments
 }
 
-async function fetchStudentRecommendations(onLogout, signal) {
+async function fetchStudentRecommendations(onLogout) {
   const savedAuth = sessionStorage.getItem('lms.auth')
   const auth = savedAuth ? JSON.parse(savedAuth) : null
   if (typeof auth?.token !== 'string') {
     onLogout()
     throw new Error('Your session has ended. Please sign in again.')
   }
-  const response = await fetchWithAuth(`${API_BASE_URL}/courses/recommendations`, {
-    headers: { Authorization: `Bearer ${auth.token}` },
-    signal,
-  }, API_BASE_URL, auth.token)
-  const result = await response.json()
-  if (isInvalidSessionResponse(response, result)) {
-    onLogout()
-    throw new Error('Your session has ended. Please sign in again.')
+  const controller = new AbortController()
+  let timeoutId
+  try {
+    const request = (async () => {
+      const response = await fetchWithAuth(`${API_BASE_URL}/courses/recommendations`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+        signal: controller.signal,
+      }, API_BASE_URL, auth.token)
+      const result = await response.json()
+      if (isInvalidSessionResponse(response, result)) {
+        onLogout()
+        throw new Error('Your session has ended. Please sign in again.')
+      }
+      if (!response.ok) throw new Error(result.message || 'Course recommendations could not be loaded.')
+      if (
+        !Array.isArray(result.recommendations)
+        || !Number.isInteger(result.availableCourseCount)
+      ) {
+        throw new Error('The server returned invalid course recommendations.')
+      }
+      return {
+        recommendations: result.recommendations,
+        availableCourseCount: result.availableCourseCount,
+      }
+    })()
+    const timeout = new Promise((resolve, reject) => {
+      timeoutId = window.setTimeout(() => {
+        controller.abort()
+        reject(new Error('Course recommendations are taking longer than expected. Check your connection and try again.'))
+      }, studentRecommendationRequestTimeoutMs)
+    })
+    return await Promise.race([request, timeout])
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error('Course recommendations are taking longer than expected. Check your connection and try again.')
+    }
+    if (error instanceof TypeError) {
+      throw new Error('Course recommendations could not be loaded. Check your connection and try again.')
+    }
+    if (error instanceof SyntaxError) {
+      throw new Error('Course recommendations could not be loaded because the server returned an invalid response.')
+    }
+    throw error
+  } finally {
+    window.clearTimeout(timeoutId)
   }
-  if (!response.ok) throw new Error(result.message || 'Course recommendations could not be loaded.')
-  if (
-    !Array.isArray(result.recommendations)
-    || !Number.isInteger(result.availableCourseCount)
-  ) {
-    throw new Error('The server returned invalid course recommendations.')
+}
+
+function getCachedStudentRecommendations() {
+  const cacheKey = getStudentCertificateCacheKey()
+  return cacheKey ? studentRecommendationCache.get(cacheKey) || null : null
+}
+
+function invalidateStudentRecommendationCache() {
+  studentRecommendationGeneration += 1
+  const cacheKey = getStudentCertificateCacheKey()
+  const cached = cacheKey ? studentRecommendationCache.get(cacheKey) : null
+  if (cached) studentRecommendationCache.set(cacheKey, { ...cached, savedAt: 0 })
+}
+
+function fetchStudentRecommendationsWithCache(onLogout) {
+  const cacheKey = getStudentCertificateCacheKey()
+  if (!cacheKey) return fetchStudentRecommendations(onLogout)
+
+  const cached = studentRecommendationCache.get(cacheKey)
+  if (cached && Date.now() - cached.savedAt < studentRecommendationCacheTtlMs) {
+    return Promise.resolve(cached.data)
   }
-  return {
-    recommendations: result.recommendations,
-    availableCourseCount: result.availableCourseCount,
+
+  const pendingRequest = studentRecommendationRequests.get(cacheKey)
+  if (pendingRequest?.generation === studentRecommendationGeneration) {
+    return pendingRequest.promise
   }
+
+  const generation = studentRecommendationGeneration
+  const request = fetchStudentRecommendations(onLogout)
+    .then((data) => {
+      if (generation === studentRecommendationGeneration) {
+        studentRecommendationCache.set(cacheKey, { data, savedAt: Date.now() })
+      }
+      return data
+    })
+    .finally(() => {
+      if (studentRecommendationRequests.get(cacheKey)?.promise === request) {
+        studentRecommendationRequests.delete(cacheKey)
+      }
+    })
+  studentRecommendationRequests.set(cacheKey, { generation, promise: request })
+  return request
 }
 
 async function fetchStudentLearningSummary(onLogout, signal) {
@@ -922,14 +1003,14 @@ async function fetchStudentLearningActivity(onLogout, startDate, endDate, signal
   return result.days
 }
 
-async function fetchStudentCourseContent(courseId, onLogout, signal) {
+async function fetchStudentCourseContent(courseId, onLogout, signal, endpoint = 'learning-content') {
   const savedAuth = sessionStorage.getItem('lms.auth')
   const auth = savedAuth ? JSON.parse(savedAuth) : null
   if (typeof auth?.token !== 'string') {
     onLogout()
     throw new Error('Your session has ended. Please sign in again.')
   }
-  const response = await fetchWithAuth(`${API_BASE_URL}/courses/${encodeURIComponent(courseId)}/learning-content`, {
+  const response = await fetchWithAuth(`${API_BASE_URL}/courses/${encodeURIComponent(courseId)}/${endpoint}`, {
     headers: { Authorization: `Bearer ${auth.token}` },
     signal,
   }, API_BASE_URL, auth.token)
@@ -1019,6 +1100,11 @@ function getCachedStudentPageCourseContent(courseId) {
   return cacheKey ? studentCourseContentCache.get(cacheKey)?.content || null : null
 }
 
+function getCachedStudentResultsCourseContent(courseId) {
+  const cacheKey = getStudentCourseContentCacheKey(courseId)
+  return cacheKey ? studentResultsCourseContentCache.get(cacheKey)?.content || null : null
+}
+
 function hasFreshStudentPageCourseContent(courseId) {
   const cacheKey = getStudentCourseContentCacheKey(courseId)
   const cached = cacheKey ? studentCourseContentCache.get(cacheKey) : null
@@ -1087,6 +1173,32 @@ async function fetchStudentPageCourseContent(courseId, onLogout) {
   }
 }
 
+async function fetchStudentPageResultsCourseContent(courseId, onLogout) {
+  const cacheKey = getStudentCourseContentCacheKey(courseId)
+  if (!cacheKey) return fetchStudentCourseContent(courseId, onLogout, undefined, 'results')
+  const cached = studentResultsCourseContentCache.get(cacheKey)
+  if (cached && Date.now() - cached.savedAt < studentLearningPageCacheTtlMs) return cached.content
+
+  let request = studentResultsCourseContentRequests.get(cacheKey)
+  if (!request) {
+    const generation = studentLearningCacheGeneration
+    request = fetchStudentCourseContent(courseId, onLogout, undefined, 'results').then((content) => {
+      if (generation === studentLearningCacheGeneration && cacheKey.startsWith(`${getStudentPageCacheKey()}:`)) {
+        studentResultsCourseContentCache.set(cacheKey, { content, savedAt: Date.now() })
+      }
+      return content
+    })
+    studentResultsCourseContentRequests.set(cacheKey, request)
+  }
+  try {
+    return await request
+  } finally {
+    if (studentResultsCourseContentRequests.get(cacheKey) === request) {
+      studentResultsCourseContentRequests.delete(cacheKey)
+    }
+  }
+}
+
 async function fetchStudentPageCertificates(onLogout) {
   const cacheKey = getStudentPageCacheKey()
   if (!cacheKey) return fetchStudentCertificates(onLogout)
@@ -1095,8 +1207,11 @@ async function fetchStudentPageCertificates(onLogout) {
 
   let request = studentPageCertificateRequests.get(cacheKey)
   if (!request) {
+    const generation = studentLearningCacheGeneration
     request = fetchStudentCertificates(onLogout).then((certificates) => {
-      studentCertificateCache.set(cacheKey, { certificates, savedAt: Date.now() })
+      if (generation === studentLearningCacheGeneration && cacheKey === getStudentPageCacheKey()) {
+        studentCertificateCache.set(cacheKey, { certificates, savedAt: Date.now() })
+      }
       return certificates
     })
     studentPageCertificateRequests.set(cacheKey, request)
@@ -1117,18 +1232,26 @@ function invalidateStudentLearningPageCaches() {
   const cacheKey = getStudentPageCacheKey()
   if (!cacheKey) return
   studentLearningCacheGeneration += 1
+  invalidateStudentRecommendationCache()
   const cachedEnrollments = studentEnrollmentCache.get(cacheKey)
   if (cachedEnrollments) {
     studentEnrollmentCache.set(cacheKey, { ...cachedEnrollments, savedAt: 0 })
   }
   studentResultsCache.delete(cacheKey)
   studentCertificateCache.delete(cacheKey)
+  studentPageCertificateRequests.delete(cacheKey)
   const coursePrefix = `${cacheKey}:`
   studentEnrollmentRequests.delete(cacheKey)
   studentCourseContentCache.forEach((cached, key) => {
     if (key.startsWith(coursePrefix)) {
       studentCourseContentCache.set(key, { ...cached, savedAt: 0 })
       studentCourseContentRequests.delete(key)
+    }
+  })
+  studentResultsCourseContentCache.forEach((cached, key) => {
+    if (key.startsWith(coursePrefix)) {
+      studentResultsCourseContentCache.set(key, { ...cached, savedAt: 0 })
+      studentResultsCourseContentRequests.delete(key)
     }
   })
   studentCourseLearningSeeds.forEach((_, key) => {
@@ -1588,19 +1711,32 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
 
 function StudentResourcesPage({ onLogout }) {
   const navigate = useNavigate()
-  const [recommendations, setRecommendations] = useState([])
-  const [recommendationSummary, setRecommendationSummary] = useState(null)
-  const [recommendationsLoading, setRecommendationsLoading] = useState(true)
+  const [initialRecommendationCache] = useState(getCachedStudentRecommendations)
+  const [recommendations, setRecommendations] = useState(initialRecommendationCache?.data.recommendations || [])
+  const [recommendationSummary, setRecommendationSummary] = useState(initialRecommendationCache
+    ? { availableCourseCount: initialRecommendationCache.data.availableCourseCount }
+    : null)
+  const [recommendationsLoading, setRecommendationsLoading] = useState(initialRecommendationCache === null)
+  const [recommendationsRefreshing, setRecommendationsRefreshing] = useState(false)
   const [recommendationsError, setRecommendationsError] = useState('')
   const [recommendationsRetryCount, setRecommendationsRetryCount] = useState(0)
 
   useEffect(() => {
-    const controller = new AbortController()
     let active = true
-    setRecommendationsLoading(true)
+    const cached = getCachedStudentRecommendations()
+    const hasCachedData = cached !== null
+    if (cached) {
+      setRecommendations(cached.data.recommendations)
+      setRecommendationSummary({ availableCourseCount: cached.data.availableCourseCount })
+    }
+    const shouldRefresh = !cached
+      || Date.now() - cached.savedAt >= studentRecommendationCacheTtlMs
+    setRecommendationsLoading(!hasCachedData)
+    setRecommendationsRefreshing(hasCachedData && shouldRefresh)
     setRecommendationsError('')
-    setRecommendationSummary(null)
-    fetchStudentRecommendations(onLogout, controller.signal)
+    if (!shouldRefresh) return () => { active = false }
+
+    fetchStudentRecommendationsWithCache(onLogout)
       .then((result) => {
         if (active) {
           setRecommendations(result.recommendations)
@@ -1613,11 +1749,13 @@ function StudentResourcesPage({ onLogout }) {
         }
       })
       .finally(() => {
-        if (active) setRecommendationsLoading(false)
+        if (active) {
+          setRecommendationsLoading(false)
+          setRecommendationsRefreshing(false)
+        }
       })
     return () => {
       active = false
-      controller.abort()
     }
   }, [onLogout, recommendationsRetryCount])
 
@@ -1626,8 +1764,24 @@ function StudentResourcesPage({ onLogout }) {
       invalidateStudentLearningPageCaches()
       setRecommendationsRetryCount((count) => count + 1)
     }
+    const refreshIfStale = () => {
+      const cached = getCachedStudentRecommendations()
+      if (
+        cached
+        && document.visibilityState === 'visible'
+        && Date.now() - cached.savedAt >= studentRecommendationCacheTtlMs
+      ) {
+        setRecommendationsRetryCount((count) => count + 1)
+      }
+    }
     window.addEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshLearningData)
-    return () => window.removeEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshLearningData)
+    window.addEventListener('focus', refreshIfStale)
+    const intervalId = window.setInterval(refreshIfStale, studentRecommendationCacheTtlMs)
+    return () => {
+      window.removeEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, refreshLearningData)
+      window.removeEventListener('focus', refreshIfStale)
+      window.clearInterval(intervalId)
+    }
   }, [])
 
   const noRecommendationsMessage = !recommendationSummary
@@ -1652,13 +1806,37 @@ function StudentResourcesPage({ onLogout }) {
           </div>
         </header>
         <div className="student-recommendations" aria-label="Recommended Courses">
-          {recommendationsError ? (
+          {recommendationsError && (
             <div className="student-resource-library__error" role="alert">
               <span>{recommendationsError}</span>
-              <button type="button" onClick={() => setRecommendationsRetryCount((count) => count + 1)}>Try again</button>
+              <button
+                type="button"
+                disabled={recommendationsLoading || recommendationsRefreshing}
+                onClick={() => {
+                  invalidateStudentRecommendationCache()
+                  setRecommendationsRetryCount((count) => count + 1)
+                }}
+              >
+                Try again
+              </button>
             </div>
-          ) : recommendationsLoading ? (
-            <p className="student-recommendations__state" role="status" aria-busy="true">Finding your next courses...</p>
+          )}
+          {recommendationsRefreshing && (
+            <p className="student-recommendations__state" role="status" aria-busy="true">Updating recommendations…</p>
+          )}
+          {recommendationsLoading ? (
+            <div className="student-recommendations__grid" role="status" aria-label="Loading recommended courses" aria-busy="true">
+              {[0, 1, 2].map((item) => (
+                <article className="student-resource-recommendation-card student-resource-recommendation-card--skeleton" key={item} aria-hidden="true">
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-thumbnail" />
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-label" />
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-title" />
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-copy" />
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-copy is-short" />
+                  <span className="student-page-skeleton student-resource-recommendation-card__skeleton-action" />
+                </article>
+              ))}
+            </div>
           ) : recommendations.length ? (
             <div className="student-recommendations__grid">
               {recommendations.map((course) => {
@@ -1730,7 +1908,7 @@ function StudentResourcesPage({ onLogout }) {
                 )
               })}
             </div>
-          ) : (
+          ) : !recommendationSummary && recommendationsError ? null : (
             <p className="student-recommendations__state">{noRecommendationsMessage}</p>
           )}
         </div>
@@ -2044,7 +2222,7 @@ function getCachedStudentResults() {
   const enrollments = getCachedStudentPageEnrollments()
   if (!enrollments) return null
   const courseResults = [...getLatestEnrollmentsByCourse(enrollments).keys()].map((courseId) => {
-    const content = getCachedStudentPageCourseContent(courseId)
+    const content = getCachedStudentResultsCourseContent(courseId) || getCachedStudentPageCourseContent(courseId)
     return content
       ? {
         courseId,
@@ -2092,6 +2270,7 @@ function StudentResultsPage({ onLogout }) {
   const [loading, setLoading] = useState(initialResults === null)
   const [certificatesLoading, setCertificatesLoading] = useState(initialResults?.hasCertificatesData !== true)
   const [error, setError] = useState('')
+  const [certificatesError, setCertificatesError] = useState('')
 
   useEffect(() => {
     const refreshProgress = () => {
@@ -2104,34 +2283,78 @@ function StudentResultsPage({ onLogout }) {
 
   useEffect(() => {
     let active = true
+    async function loadCertificates() {
+      try {
+        const loadedCertificates = await fetchStudentPageCertificates(onLogout)
+        if (!active) return
+        setCertificates(loadedCertificates)
+        setHasCertificatesData(true)
+        setCertificatesError('')
+        const cacheKey = getStudentPageCacheKey()
+        const cachedResults = cacheKey ? studentResultsCache.get(cacheKey) : null
+        if (cachedResults) {
+          studentResultsCache.set(cacheKey, {
+            ...cachedResults,
+            certificates: loadedCertificates,
+          })
+        }
+      } catch (loadError) {
+        if (active) {
+          setHasCertificatesData(false)
+          setCertificatesError(loadError instanceof Error ? loadError.message : 'Certificate data could not be loaded.')
+        }
+      } finally {
+        if (active) setCertificatesLoading(false)
+      }
+    }
+
     async function loadResults() {
       setError('')
       try {
         const enrollments = await fetchStudentPageEnrollments(onLogout)
         const latestEnrollments = getLatestEnrollmentsByCourse(enrollments)
-        const [loadedCourseResults, loadedCertificates] = await Promise.all([
-          Promise.all([...latestEnrollments.keys()].map(async (courseId) => {
-            const result = await fetchStudentCourseContent(courseId, onLogout)
-            return {
+        const courseIds = [...latestEnrollments.keys()]
+        const loadedCourseResults = new Array(courseIds.length).fill(null)
+        if (courseIds.length === 0 && active) {
+          setCourseResults([])
+          setHasResultsData(true)
+        }
+        await Promise.all(courseIds.map(async (courseId, index) => {
+          try {
+            const result = await fetchStudentPageResultsCourseContent(courseId, onLogout)
+            const courseResult = {
               courseId,
               enrollment: result.enrollment,
               course: result.enrollment.courseId,
               quizAttempts: result.quizAttempts,
               assignmentSubmissions: result.assignmentSubmissions,
             }
-          })),
-          fetchStudentPageCertificates(onLogout),
-        ])
+            loadedCourseResults[index] = courseResult
+            if (active) {
+              setCourseResults(loadedCourseResults.filter(Boolean))
+              setHasResultsData(true)
+            }
+          } catch (loadError) {
+            if (active) {
+              setError(loadError instanceof Error ? loadError.message : 'Grades and results could not be loaded.')
+            }
+          }
+        }))
         if (!active) return
-        setCourseResults(loadedCourseResults)
-        setCertificates(loadedCertificates)
-        setHasResultsData(true)
-        setHasCertificatesData(true)
+        const completedResults = loadedCourseResults.filter(Boolean)
+        setCourseResults(completedResults)
+        setHasResultsData(completedResults.length > 0 || courseIds.length === 0)
         const cacheKey = getStudentPageCacheKey()
-        if (cacheKey) {
+        const cachedCertificates = cacheKey ? studentCertificateCache.get(cacheKey) : null
+        if (
+          cacheKey
+          && cachedCertificates
+          && Date.now() - cachedCertificates.savedAt < studentCertificateCacheTtlMs
+          && completedResults.length === courseIds.length
+        ) {
           studentResultsCache.set(cacheKey, {
-            courseResults: loadedCourseResults,
-            certificates: loadedCertificates,
+            courseResults: completedResults,
+            certificates: cachedCertificates.certificates,
           })
         }
       } catch (loadError) {
@@ -2141,10 +2364,10 @@ function StudentResultsPage({ onLogout }) {
       } finally {
         if (active) {
           setLoading(false)
-          setCertificatesLoading(false)
         }
       }
     }
+    void loadCertificates()
     void loadResults()
     return () => { active = false }
   }, [onLogout, progressRefresh])
@@ -2361,7 +2584,9 @@ function StudentResultsPage({ onLogout }) {
               !hasCertificatesData
                 ? certificatesLoading
                   ? <StudentResultsTableSkeleton />
-                  : <p className="student-results__empty">Certificate data is unavailable.</p>
+                  : <p className="student-results__empty" role={certificatesError ? 'alert' : undefined}>
+                    {certificatesError || 'Certificate data is unavailable.'}
+                  </p>
                 : earnedCertificates.length
                 ? <div className="student-results__certificates">
                     {earnedCertificates.map((entry) => (

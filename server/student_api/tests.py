@@ -1064,6 +1064,101 @@ class StudentApiTests(SimpleTestCase):
         self.assertNotIn("correctOptionIndex", question)
         self.assertNotIn("correctAnswer", question)
 
+    def test_student_course_results_returns_only_grades_page_course_fields(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        quiz_id = ObjectId()
+        assignment_id = ObjectId()
+        self.user_document["accountType"] = "independent"
+        enrollment = {
+            "_id": ObjectId(),
+            "courseId": str(course_id),
+            "completedLessonIds": [str(lesson_id)],
+            "startedLessonIds": [],
+        }
+        course = {
+            "_id": course_id,
+            "title": "Results course",
+            "thumbnailUrl": "https://example.test/course.png",
+            "resources": [{"large": "unneeded"}],
+            "modules": [{
+                "lessons": [{"_id": lesson_id, "title": "Lesson", "videoUrl": "unneeded"}],
+                "contentItems": [{
+                    "type": "quiz",
+                    "quiz": {
+                        "_id": quiz_id,
+                        "title": "Quiz",
+                        "questions": [{"prompt": "Not needed for results"}],
+                    },
+                }],
+            }],
+            "quizzes": [{
+                "_id": quiz_id,
+                "title": "Quiz",
+                "questions": [{"prompt": "Not needed for results"}],
+            }],
+            "assignments": [{
+                "_id": assignment_id,
+                "title": "Assignment",
+                "points": 20,
+                "instructions": "Not needed for results",
+            }],
+        }
+        submission = {
+            "_id": ObjectId(),
+            "assignmentId": str(assignment_id),
+            "status": "submitted",
+            "gradingStatus": "AI Graded",
+            "finalMarks": 18,
+            "aiEvaluation": {"maximumMarks": 20, "feedback": "Not needed for results"},
+        }
+        quiz_attempt = {
+            "_id": ObjectId(),
+            "quizId": str(quiz_id),
+            "status": "submitted",
+            "passed": True,
+            "scorePercentage": 90,
+            "questions": [{"prompt": "Not needed for results"}],
+        }
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("courses").find_one.return_value = course
+        self._collection("submissions").find.return_value.limit.return_value = [submission]
+        self._collection("assignment_submissions").find.return_value.limit.return_value = [submission]
+        self._collection("quiz_attempts").find.return_value.sort.return_value.limit.return_value = [quiz_attempt]
+
+        response = self._request("get", f"/api/courses/{course_id}/results")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["course"]["title"], "Results course")
+        self.assertEqual(payload["course"]["quizzes"], [{"_id": str(quiz_id), "title": "Quiz"}])
+        result_assignment = payload["course"]["assignments"][0]
+        self.assertEqual(result_assignment["_id"], str(assignment_id))
+        self.assertEqual(result_assignment["title"], "Assignment")
+        self.assertEqual(result_assignment["points"], 20)
+        self.assertEqual(payload["course"]["modules"][0]["lessons"][0]["_id"], str(lesson_id))
+        self.assertNotIn("resources", payload["course"])
+        self.assertNotIn("questions", payload["course"]["quizzes"][0])
+        self.assertEqual(payload["enrollment"]["completedLessonIds"], [str(lesson_id)])
+        self.assertEqual(payload["assignmentSubmissions"][0]["finalMarks"], 18)
+        self.assertEqual(payload["quizAttempts"][0]["scorePercentage"], 90)
+        submission_projections = [
+            call.args[1]
+            for call in self._collection("submissions").find.call_args_list
+            if len(call.args) > 1
+        ]
+        self.assertTrue(submission_projections)
+        submission_projection = submission_projections[0]
+        self.assertIn("aiEvaluation.maximumMarks", submission_projection)
+        self.assertNotIn("aiEvaluation.feedback", submission_projection)
+        attempt_projection = self._collection("quiz_attempts").find.call_args.args[1]
+        self.assertNotIn("questions", attempt_projection)
+        course_queries = self._collection("courses").find_one.call_args_list
+        self.assertTrue(all(
+            "resources" not in call.args[1]
+            for call in course_queries
+        ))
+
     def test_student_dashboard_omits_unsaved_quizzes_but_keeps_saved_quizzes(self):
         saved_quiz_id = ObjectId()
         course = {
@@ -1278,6 +1373,44 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(course_status["courseName"], "Learning course")
         self.assertIsNone(course_status["certificate"])
         self.assertEqual(course_status["pendingRequirements"][0]["id"], str(lesson_id))
+
+    def test_certificate_page_loads_attempts_for_all_course_quizzes_in_one_query(self):
+        course_id = ObjectId()
+        passed_quiz_id = ObjectId()
+        pending_quiz_id = ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Quiz course",
+            "quizzes": [
+                {"_id": passed_quiz_id, "title": "Passed quiz"},
+                {"_id": pending_quiz_id, "title": "Pending quiz"},
+            ],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "completedLessonIds": [],
+        }
+        self._collection("courses").find_one.return_value = course
+        self._collection("enrollments").find.return_value.limit.return_value = [enrollment]
+        attempts = self._collection("quiz_attempts")
+        attempts.find.return_value = [{
+            "quizId": str(passed_quiz_id),
+            "status": "submitted",
+            "passed": True,
+        }]
+
+        response = self._request("get", "/api/certificates")
+
+        self.assertEqual(response.status_code, 200)
+        certificate_status = response.json()["certificates"][0]
+        self.assertEqual(certificate_status["progress"]["percentage"], 50)
+        self.assertEqual(
+            [item["id"] for item in certificate_status["pendingRequirements"]],
+            [str(pending_quiz_id)],
+        )
+        attempts.find.assert_called_once()
 
     def test_failed_assignment_does_not_complete_course_or_issue_certificate(self):
         course_id, assignment_id = ObjectId(), ObjectId()
