@@ -38,11 +38,10 @@ class SubmissionSerializer(serializers.Serializer):
     file_url = serializers.URLField(required=False, allow_blank=True)
     status = serializers.ChoiceField(
         choices=("submitted", "graded", "returned"),
-        required=False,
-        default="submitted",
+        read_only=True,
     )
-    grade = serializers.CharField(required=False, allow_blank=True)
-    feedback = serializers.CharField(required=False, allow_blank=True)
+    grade = serializers.CharField(read_only=True)
+    feedback = serializers.CharField(read_only=True)
     created_at = serializers.DateTimeField(read_only=True)
 
 

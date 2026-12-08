@@ -1,9 +1,15 @@
+import math
 from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from bson.errors import InvalidId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+
+from core.course_progress import (
+    ASSIGNMENT_MAXIMUM_MARKS,
+    ASSIGNMENT_PASSING_MARKS,
+)
 
 
 MAX_ASSIGNMENT_ATTEMPTS = 3
@@ -88,10 +94,26 @@ def _record_query(student_id, course_id, assignment_id):
 
 def _review_result(record):
     review_status = str(record.get("reviewStatus") or "").strip().lower()
-    if review_status in {"approved", "passed", "pass"}:
-        return "passed"
-    if review_status in {"rejected", "failed", "fail"}:
+    if review_status == "rejected":
         return "failed"
+    if review_status in {"failed", "fail"}:
+        return "failed"
+    if review_status in {"passed", "pass"}:
+        return "passed"
+
+    marks = record.get("finalMarks", record.get("marksObtained"))
+    if review_status == "approved" and marks is not None:
+        try:
+            marks = float(marks)
+        except (TypeError, ValueError):
+            return "failed"
+        return (
+            "passed"
+            if math.isfinite(marks)
+            and ASSIGNMENT_PASSING_MARKS <= marks <= ASSIGNMENT_MAXIMUM_MARKS
+            else "failed"
+        )
+
     if not (
         record.get("reviewedAt")
         or record.get("reviewDate")
@@ -99,15 +121,13 @@ def _review_result(record):
         or record.get("gradingStatus") == "Admin Reviewed"
     ):
         return None
-    value = str(
-        record.get("academicStatus")
-        or record.get("status")
-        or ""
-    ).strip().lower()
+    value = str(record.get("academicStatus") or "").strip().lower()
     if value in {"approved", "passed", "pass"}:
         return "passed"
     if value in {"rejected", "failed", "fail"}:
         return "failed"
+    if review_status == "approved":
+        return "passed"
     return None
 
 

@@ -18,11 +18,20 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authentication.approval import is_hustler_account
+from authentication.email_notifications import (
+    EmailNotificationDeliveryError,
+    send_assignment_review_email,
+)
 from authentication.permissions import IsMainAdmin
+from authentication.services import EmailVerificationConfigurationError
 from core.assignment_attempts import (
     AssignmentPolicyError,
     assignment_policy_status,
     get_assignment_policy,
+)
+from core.course_progress import (
+    ASSIGNMENT_MAXIMUM_MARKS,
+    ASSIGNMENT_PASSING_MARKS,
 )
 from core.cloudinary_storage import (
     CloudinaryConfigurationError,
@@ -40,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 class AssignmentReviewSerializer(serializers.Serializer):
     decision = serializers.ChoiceField(choices=("approved", "rejected"))
-    marks = serializers.FloatField(min_value=0)
+    marks = serializers.FloatField(min_value=0, max_value=ASSIGNMENT_MAXIMUM_MARKS)
     feedback = serializers.CharField(max_length=5000, trim_whitespace=True)
 
 
@@ -98,20 +107,6 @@ def _find_assignment(course, assignment_id):
             ]
         })
     return None
-
-
-def _assignment_total_marks(assignment):
-    value = assignment.get("points")
-    if value is None:
-        value = assignment.get("maximumMarks")
-    if value is None:
-        value = assignment.get("maximum_marks")
-    return 100 if value is None else value
-
-
-def _assignment_passing_marks(assignment):
-    value = assignment.get("passingMarks")
-    return assignment.get("passing_marks") if value is None else value
 
 
 def _review_status_category(value):
@@ -175,7 +170,19 @@ def _public_review(submission):
     record = dict(submission)
     submission_id = str(record.get("_id") or "")
     marks = record.get("finalMarks", record.get("marksObtained"))
-    maximum_marks = _assignment_total_marks(assignment)
+    maximum_marks = ASSIGNMENT_MAXIMUM_MARKS
+    result = None
+    if marks is not None:
+        try:
+            numeric_marks = float(marks)
+        except (TypeError, ValueError):
+            numeric_marks = None
+        if (
+            numeric_marks is not None
+            and math.isfinite(numeric_marks)
+            and 0 <= numeric_marks <= ASSIGNMENT_MAXIMUM_MARKS
+        ):
+            result = "PASS" if numeric_marks >= ASSIGNMENT_PASSING_MARKS else "FAIL"
     return {
         "id": submission_id,
         "studentId": str(student.get("_id") or ""),
@@ -200,7 +207,10 @@ def _public_review(submission):
         "status": record.get("reviewStatus") or record.get("status") or "submitted",
         "marks": marks,
         "maximumMarks": maximum_marks,
-        "passingMarks": _assignment_passing_marks(assignment),
+        "passingMarks": ASSIGNMENT_PASSING_MARKS,
+        "result": result,
+        "passed": result == "PASS" if result is not None else None,
+        "academicStatus": record.get("academicStatus"),
         "attemptNumber": record.get("attemptNumber"),
         "feedback": record.get("reviewComment") or record.get("feedback") or "",
         "reviewedAt": record.get("reviewedAt"),
@@ -261,11 +271,13 @@ class AdminAssignmentReviewDetailView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         submissions = collection("submissions")
         query = {"_id": object_id}
+        email_notification_status = "not_applicable"
         try:
             submission = submissions.find_one(query)
             if submission is None:
                 return Response({"message": "Assignment submission not found."}, status=status.HTTP_404_NOT_FOUND)
-            if _student_for_submission(submission) is None:
+            student = _student_for_submission(submission)
+            if student is None:
                 return Response({"message": "Only Hustler student assignments can be reviewed here."}, status=status.HTTP_404_NOT_FOUND)
             if str(submission.get("reviewStatus") or "").lower() in {"approved", "rejected"}:
                 return Response(
@@ -278,27 +290,8 @@ class AdminAssignmentReviewDetailView(APIView):
             assignment = _find_assignment(course, assignment_id) if course and assignment_id else None
             if assignment is None:
                 return Response({"message": "The assignment details could not be found."}, status=status.HTTP_404_NOT_FOUND)
-            maximum_marks = _assignment_total_marks(assignment)
-            try:
-                maximum_marks = float(maximum_marks)
-            except (TypeError, ValueError):
-                maximum_marks = 0
-            passing_marks = _assignment_passing_marks(assignment)
-            try:
-                passing_marks = float(passing_marks)
-            except (TypeError, ValueError):
-                passing_marks = 0
-            if (
-                not math.isfinite(maximum_marks)
-                or maximum_marks <= 0
-                or not math.isfinite(passing_marks)
-                or passing_marks <= 0
-                or passing_marks > maximum_marks
-            ):
-                return Response(
-                    {"message": "Configure valid passing marks for this assignment in course settings before reviewing it."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            maximum_marks = ASSIGNMENT_MAXIMUM_MARKS
+            passing_marks = ASSIGNMENT_PASSING_MARKS
             values = serializer.validated_data
             marks = values["marks"]
             if not math.isfinite(marks) or marks < 0 or marks > maximum_marks:
@@ -307,15 +300,8 @@ class AdminAssignmentReviewDetailView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             now = datetime.now(timezone.utc)
-            decision = "approved" if marks >= passing_marks else "rejected"
-            if values["decision"] != decision:
-                expected_label = "Approve" if decision == "approved" else "Reject"
-                return Response(
-                    {"message": f"These marks are below the passing mark of {passing_marks:g}. Choose {expected_label} to save this result."}
-                    if decision == "rejected"
-                    else {"message": f"These marks meet the passing mark of {passing_marks:g}. Choose {expected_label} to save this result."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+            decision = values["decision"]
+            passed = marks >= passing_marks
             student_id = (
                 submission.get("studentId")
                 or submission.get("student_id")
@@ -376,8 +362,9 @@ class AdminAssignmentReviewDetailView(APIView):
             update = {
                 "reviewStatus": decision,
                 "status": decision,
-                "academicStatus": "Passed" if decision == "approved" else "Failed",
-                "passed": decision == "approved",
+                "academicStatus": "Passed" if passed else "Failed",
+                "result": "PASS" if passed else "FAIL",
+                "passed": passed,
                 "finalMarks": marks,
                 "marksObtained": marks,
                 "maximumMarks": maximum_marks,
@@ -409,6 +396,38 @@ class AdminAssignmentReviewDetailView(APIView):
                     {"message": "This assignment submission has already been reviewed or is no longer pending."},
                     status=status.HTTP_409_CONFLICT,
                 )
+            try:
+                delivery = send_assignment_review_email(
+                    student=student,
+                    course_name=course.get("title") or course.get("name") or "Course",
+                    assignment_name=assignment.get("title") or assignment.get("name") or "Assignment",
+                    decision=decision,
+                    marks=marks,
+                    feedback=values["feedback"],
+                    event_key=f"assignment-review:{student_id}:{object_id}",
+                )
+                email_notification_status = delivery["status"]
+            except EmailVerificationConfigurationError as exc:
+                logger.error(
+                    "Assignment review was saved, but its email is not configured: %s",
+                    str(exc),
+                    extra={"submission_id": str(object_id)},
+                )
+                email_notification_status = "not_sent"
+            except EmailNotificationDeliveryError as exc:
+                logger.error(
+                    "Assignment review was saved, but its email was not accepted: %s",
+                    str(exc),
+                    extra={"submission_id": str(object_id)},
+                )
+                email_notification_status = "not_sent"
+            except PyMongoError as exc:
+                logger.error(
+                    "Assignment review was saved, but its email delivery record could not be saved (error type %s).",
+                    type(exc).__name__,
+                    extra={"submission_id": str(object_id)},
+                )
+                email_notification_status = "not_sent"
             feedback = values["feedback"] or "No additional feedback was provided."
             try:
                 create_student_notification(
@@ -453,7 +472,12 @@ class AdminAssignmentReviewDetailView(APIView):
                 )
             updated["attemptState"] = assignment_policy_status(policy, now=now)
             try:
-                course_progress = refresh_course_progress(student_id, enrollment, course)
+                course_progress = refresh_course_progress(
+                    student_id,
+                    enrollment,
+                    course,
+                    student=student,
+                )
             except (PyMongoError, RuntimeError):
                 logger.exception("Assignment review was saved but course progress could not be updated.")
                 return Response(
@@ -472,6 +496,7 @@ class AdminAssignmentReviewDetailView(APIView):
         return Response({
             "review": review,
             "courseProgress": course_progress["percentage"],
+            "emailNotificationStatus": email_notification_status,
         })
 
 

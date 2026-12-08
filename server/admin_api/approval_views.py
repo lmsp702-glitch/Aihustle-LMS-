@@ -1,8 +1,10 @@
+import logging
 from datetime import datetime, timezone
 
 from bson import ObjectId
 from bson.errors import InvalidId
 from drf_spectacular.utils import extend_schema
+from pymongo.errors import PyMongoError
 from pymongo import ReturnDocument
 from rest_framework import serializers, status
 from rest_framework.generics import GenericAPIView
@@ -10,8 +12,15 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from authentication.permissions import IsMainAdmin
+from authentication.email_notifications import (
+    EmailNotificationDeliveryError,
+    send_account_approved_email,
+)
+from authentication.services import EmailVerificationConfigurationError
 from core.mongodb import collection
 
+
+logger = logging.getLogger(__name__)
 
 _HUSTLER_STUDENTS = {
     "role": "student",
@@ -69,6 +78,8 @@ class ApprovalDetailsResponseSerializer(serializers.Serializer):
 
 class ApprovalMessageSerializer(serializers.Serializer):
     message = serializers.CharField()
+    emailNotificationStatus = serializers.CharField(required=False)
+    emailNotificationError = serializers.CharField(required=False)
 
 
 def _isoformat(value):
@@ -225,4 +236,38 @@ class IndependentStudentApprovalDecisionView(GenericAPIView):
                 status=status.HTTP_409_CONFLICT,
             )
         decision_text = "approved" if decision == "approve" else "rejected"
-        return Response({"message": f"Hustler account {decision_text}."})
+        response_data = {"message": f"Hustler account {decision_text}."}
+        if decision == "approve":
+            try:
+                delivery = send_account_approved_email(
+                    student=student,
+                    event_key=f"account-approved:{object_id}",
+                )
+                response_data["emailNotificationStatus"] = delivery["status"]
+            except EmailVerificationConfigurationError as exc:
+                logger.error(
+                    "Hustler account was approved, but its approval email is not configured: %s",
+                    str(exc),
+                    extra={"student_id": str(object_id)},
+                )
+                response_data["emailNotificationStatus"] = "not_sent"
+                response_data["emailNotificationError"] = str(exc)
+            except EmailNotificationDeliveryError as exc:
+                logger.error(
+                    "Hustler account was approved, but its approval email was not accepted: %s",
+                    str(exc),
+                    extra={"student_id": str(object_id)},
+                )
+                response_data["emailNotificationStatus"] = "not_sent"
+                response_data["emailNotificationError"] = str(exc)
+            except PyMongoError as exc:
+                logger.error(
+                    "Hustler account was approved, but its email delivery record could not be saved (error type %s).",
+                    type(exc).__name__,
+                    extra={"student_id": str(object_id)},
+                )
+                response_data["emailNotificationStatus"] = "not_sent"
+                response_data["emailNotificationError"] = (
+                    "Email delivery tracking is temporarily unavailable."
+                )
+        return Response(response_data)

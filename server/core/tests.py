@@ -852,7 +852,7 @@ class CourseProgressTests(SimpleTestCase):
                 "academicStatus": "Passed",
                 "passed": True,
                 "finalMarks": 69,
-                "passingMarks": 70,
+                "passingMarks": 75,
             },
         ):
             progress = calculate_course_progress(
@@ -875,8 +875,8 @@ class CourseProgressTests(SimpleTestCase):
                 "reviewStatus": "approved",
                 "academicStatus": "Passed",
                 "passed": True,
-                "finalMarks": 70,
-                "passingMarks": 70,
+                "finalMarks": 75,
+                "passingMarks": 75,
             }],
         )
         self.assertEqual(passed_progress["completedCount"], 3)

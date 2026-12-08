@@ -57,10 +57,19 @@ LOGGING = {
             "class": "logging.StreamHandler",
             "formatter": "course_video_upload",
         },
+        "email_notification_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "course_video_upload",
+        },
     },
     "loggers": {
         "course_video_upload": {
             "handlers": ["course_video_upload_console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+        "email_notification": {
+            "handlers": ["email_notification_console"],
             "level": "INFO",
             "propagate": False,
         },
@@ -89,6 +98,25 @@ DATABASES = {
 
 MONGODB_URI = os.getenv("MONGODB_URI", "")
 MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "aihustle_lms")
+_frontend_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+FRONTEND_URL = (
+    os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+    or (_frontend_origins[0].rstrip("/") if _frontend_origins else "http://localhost:5173")
+)
+FRONTEND_LOGIN_URL = (
+    os.getenv("FRONTEND_LOGIN_URL", "").strip()
+    or f"{FRONTEND_URL}/"
+)
+AIHUSTLE_LOGO_URL = (
+    os.getenv("AIHUSTLE_LOGO_URL", "").strip()
+)
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
 CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
@@ -114,6 +142,9 @@ EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "").strip() or _gmail_user
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "") or _gmail_app_password
 DEFAULT_FROM_EMAIL = (
     os.getenv("DEFAULT_FROM_EMAIL", "").strip() or _email_from or EMAIL_HOST_USER
+)
+EMAIL_FROM_NAME = (
+    os.getenv("EMAIL_FROM_NAME", "").strip() or "AIHustle LMS"
 )
 SUPPORT_EMAIL = (
     os.getenv("SUPPORT_EMAIL", "").strip()
@@ -145,10 +176,7 @@ SPECTACULAR_SETTINGS = {
 CORS_ALLOWED_ORIGINS = ["http://localhost:5173"]
 CORS_ALLOWED_ORIGINS.extend(
     origin.strip()
-    for origin in os.getenv(
-        "FRONTEND_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
-    ).split(",")
+    for origin in _frontend_origins
     if origin.strip()
     and origin.strip() != "*"
     and origin.strip() not in CORS_ALLOWED_ORIGINS

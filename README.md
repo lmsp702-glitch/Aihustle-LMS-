@@ -37,6 +37,12 @@ Configure `server/.env` with the Django secret key, MongoDB Atlas URI, database 
 
 The API health endpoint is `/api/health/`, the OpenAPI schema is `/api/schema/`, and Swagger UI is `/api/docs/`.
 
+### Verification email delivery
+
+Set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, and `EMAIL_HOST_PASSWORD` in `server/.env`. For Gmail, use a Gmail app password and set `GMAIL_USER` plus `GMAIL_APP_PASSWORD` (or use the `EMAIL_HOST_*` equivalents). Set `EMAIL_FROM_NAME`, `DEFAULT_FROM_EMAIL`, and `SUPPORT_EMAIL` to a consistent sender identity.
+
+For production, use a transactional SMTP provider or a custom domain mailbox rather than a personal Gmail account. Publish the provider's SPF, DKIM, and DMARC DNS records and keep the sender domain, `DEFAULT_FROM_EMAIL`, and SMTP account aligned. Set `AIHUSTLE_LOGO_URL` to a public HTTPS logo URL. Spam-folder placement cannot be guaranteed by application code alone; it depends on domain reputation, authentication, and recipient history.
+
 ### Initial main administrator
 
 The admin portal is available at `/admin/login`; successful sign-in opens `/admin/dashboard`. Admin accounts are stored in the existing `users` collection with the `main_admin` role. Public registration cannot create administrator accounts.

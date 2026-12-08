@@ -1791,7 +1791,20 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
     main_admin: 'Main Admin',
     college_admin: 'College Sub-Admin',
   }
-  const loginPath = role === 'main_admin' ? '/admin/login' : '/'
+  const loginPath = '/'
+
+  useEffect(() => {
+    if (role !== 'main_admin') return undefined
+
+    const handlePageShow = () => {
+      if (getCachedDashboardUser(role)) return
+      setUser(null)
+      window.location.replace(loginPath)
+    }
+
+    window.addEventListener('pageshow', handlePageShow)
+    return () => window.removeEventListener('pageshow', handlePageShow)
+  }, [loginPath, role])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1909,6 +1922,7 @@ function DashboardPage({ role, isDark, onToggleTheme, themePreference, onSetThem
     if (signOutStarted.current) return
     signOutStarted.current = true
     if (role === 'student') clearStudentDashboardCaches()
+    if (role === 'main_admin') setUser(null)
     sessionStorage.removeItem('lms.auth')
     window.location.replace(loginPath)
   }, [loginPath, role])

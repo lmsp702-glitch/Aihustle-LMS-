@@ -1,0 +1,11 @@
+{% extends "authentication/emails/base.html" %}
+{% block title %}Your account is approved | AIHustle{% endblock %}
+{% block content %}
+<h1 style="margin:0 0 18px;color:#063f40;font-size:26px;line-height:1.25;">Your account is approved</h1>
+<p style="margin:0 0 16px;font-size:16px;line-height:1.65;">Hello {{ student_name }},</p>
+<p style="margin:0 0 24px;font-size:16px;line-height:1.65;">Your AIHustle LMS account has been approved. You can now log in and continue your learning journey.</p>
+<table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
+  <tr><td bgcolor="#e8b52f" style="border-radius:6px;"><a href="{{ login_url }}" style="display:inline-block;padding:13px 22px;color:#073f40;text-decoration:none;font-weight:bold;font-size:15px;">Log in to AIHustle</a></td></tr>
+</table>
+<p style="margin:0;color:#657777;font-size:13px;line-height:1.6;">If the button does not work, use this link: <a href="{{ login_url }}" style="color:#087b78;">{{ login_url }}</a></p>
+{% endblock %}

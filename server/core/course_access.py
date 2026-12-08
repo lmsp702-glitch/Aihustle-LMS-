@@ -39,44 +39,53 @@ def remove_legacy_course_audio_fields(course):
 
 def public_preview_course(course):
     preview_videos = []
-    seen_video_ids = set()
-
-    for module in course.get("modules", []) or []:
-        if not isinstance(module, dict):
-            continue
-
-        candidates = []
-        candidates.extend(module.get("lessons", []) or [])
-        candidates.extend(module.get("videoLessons", []) or [])
-        for item in module.get("contentItems", []) or []:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("type", "")).lower() in {
-                "video-lesson",
-                "video_lesson",
-                "lesson",
-            }:
-                candidates.append(item.get("lesson") or item)
-
-        for lesson in candidates:
-            if not isinstance(lesson, dict) or lesson.get("previewEnabled") is not True:
-                continue
-            video_url = lesson.get("videoUrl") or lesson.get("video")
-            if not isinstance(video_url, str) or not video_url.startswith("https://"):
-                continue
-            video_id = str(lesson.get("_id") or lesson.get("id") or "")
-            unique_key = video_id or video_url
-            if unique_key in seen_video_ids:
-                continue
-            seen_video_ids.add(unique_key)
-            preview_videos.append({
-                "id": video_id,
-                "title": lesson.get("title") or "Course video",
-                "description": lesson.get("description") or "",
-                "videoUrl": video_url,
-                "durationSeconds": lesson.get("durationSeconds") or 0,
-                "label": "Preview",
-            })
+    modules = course.get("modules", []) or []
+    first_module = modules[0] if modules else None
+    if isinstance(first_module, dict):
+        content_items = [
+            (index, item)
+            for index, item in enumerate(first_module.get("contentItems", []) or [])
+            if isinstance(item, dict)
+            and str(item.get("type", "")).lower()
+            in {"video-lesson", "video_lesson", "lesson"}
+        ]
+        content_items.sort(
+            key=lambda entry: (
+                entry[1].get("order")
+                if isinstance(entry[1].get("order"), (int, float))
+                else entry[0]
+            )
+        )
+        candidates = [item.get("lesson") or item for _, item in content_items] or [
+            lesson
+            for lesson in (
+                first_module.get("lessons", []) or []
+            ) + (
+                first_module.get("videoLessons", []) or []
+            )
+            if isinstance(lesson, dict)
+        ]
+        if candidates:
+            lesson = candidates[0]
+            video_url = (
+                (lesson.get("videoUrl") or lesson.get("video"))
+                if isinstance(lesson, dict)
+                else None
+            )
+            if (
+                isinstance(lesson, dict)
+                and lesson.get("previewEnabled") is True
+                and isinstance(video_url, str)
+                and video_url.startswith("https://")
+            ):
+                preview_videos.append({
+                    "id": str(lesson.get("_id") or lesson.get("id") or ""),
+                    "title": lesson.get("title") or "Course video",
+                    "description": lesson.get("description") or "",
+                    "videoUrl": video_url,
+                    "durationSeconds": lesson.get("durationSeconds") or 0,
+                    "label": "Preview",
+                })
 
     course_id = str(course.get("_id") or course.get("id") or "")
     return {

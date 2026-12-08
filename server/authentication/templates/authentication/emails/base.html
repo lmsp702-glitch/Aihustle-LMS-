@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="x-apple-disable-message-reformatting">
+    <title>{% block title %}AIHustle LMS{% endblock %}</title>
+    <style>
+      @media only screen and (max-width: 600px) {
+        .email-card { width: 100% !important; }
+        .email-content { padding: 30px 22px !important; }
+        .verification-code { font-size: 30px !important; letter-spacing: 6px !important; }
+      }
+    </style>
+  </head>
+  <body style="margin:0;padding:0;background:#f7f5ef;font-family:Arial,Helvetica,sans-serif;color:#173c3d;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#f7f5ef" style="background:#f7f5ef;padding:32px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" class="email-card" width="600" cellspacing="0" cellpadding="0" bgcolor="#ffffff" style="width:600px;max-width:600px;background:#ffffff;border:1px solid #e9e4d8;border-radius:16px;overflow:hidden;">
+            <tr>
+              <td bgcolor="#e8b52f" style="height:7px;background:#e8b52f;font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+            <tr>
+              <td align="center" bgcolor="#073f40" style="padding:27px 24px 21px;background:#073f40;">
+                {% if logo_url %}
+                <img src="{{ logo_url }}" width="154" alt="AIHustle" style="display:block;width:154px;max-width:70%;height:auto;border:0;">
+                {% else %}
+                <span style="color:#ffffff;font-size:20px;font-weight:bold;letter-spacing:0.5px;">AIHustle LMS</span>
+                {% endif %}
+              </td>
+            </tr>
+            <tr>
+              <td class="email-content" style="padding:40px 44px 42px;">
+                {% block content %}{% endblock %}
+              </td>
+            </tr>
+            <tr>
+              <td bgcolor="#f8f7f3" style="padding:20px 24px;background:#f8f7f3;text-align:center;color:#657777;font-size:12px;line-height:1.6;">
+                © AIHustle LMS. All rights reserved.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

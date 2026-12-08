@@ -137,6 +137,7 @@ export function getAttentionCheckCopy(language) {
     ? {
       loading: 'Chargement du contrôle d’attention…',
       remaining: (seconds) => `Temps restant : ${seconds} s`,
+      expired: 'Le délai de réponse est terminé.',
       recording: 'Enregistrement…',
       submit: 'Envoyer la réponse',
       unavailable: 'Aucune question de vérification n’est disponible dans cette langue.',
@@ -147,6 +148,7 @@ export function getAttentionCheckCopy(language) {
     : {
       loading: 'Loading attention check…',
       remaining: (seconds) => `Time remaining: ${seconds}s`,
+      expired: 'The response window has ended.',
       recording: 'Recording…',
       submit: 'Submit answer',
       unavailable: 'No attention-check questions are available in this language.',

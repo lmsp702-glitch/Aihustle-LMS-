@@ -1,0 +1,24 @@
+{% extends "authentication/emails/base.html" %}
+{% block title %}Course completed | AIHustle{% endblock %}
+{% block content %}
+<h1 style="margin:0 0 18px;color:#063f40;font-size:26px;line-height:1.25;">Congratulations, {{ student_name }}!</h1>
+<p style="margin:0 0 18px;font-size:16px;line-height:1.65;">You have successfully completed <strong>{{ course_name }}</strong>.</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-left:4px solid #e8b52f;background:#f7f8f6;">
+  <tr><td style="padding:14px 16px;font-size:14px;line-height:1.7;"><strong>Completion date:</strong> {{ completion_date }}<br>
+    {% if certificate_available %}
+      <strong>Certificate:</strong> Available
+    {% else %}
+      <strong>Certificate:</strong> Not yet available
+    {% endif %}
+  </td></tr>
+</table>
+{% if certificate_available and certificate_url %}
+<p style="margin:0 0 22px;font-size:15px;line-height:1.6;">Your certificate is ready to view and download from your certificates page.</p>
+<table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 24px;">
+  <tr><td bgcolor="#e8b52f" style="border-radius:6px;"><a href="{{ certificate_url }}" style="display:inline-block;padding:13px 22px;color:#073f40;text-decoration:none;font-weight:bold;font-size:15px;">View certificate</a></td></tr>
+</table>
+{% else %}
+<p style="margin:0 0 22px;font-size:15px;line-height:1.6;">You can check certificate availability from your AIHustle account.</p>
+{% endif %}
+<p style="margin:0;color:#657777;font-size:13px;line-height:1.6;">Log in to continue learning: <a href="{{ login_url }}" style="color:#087b78;">AIHustle LMS</a></p>
+{% endblock %}

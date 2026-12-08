@@ -178,6 +178,112 @@ class StudentApiTests(SimpleTestCase):
         ):
             return getattr(self.client, method)(path, *args, **kwargs)
 
+    def test_student_cannot_write_assignment_review_fields_to_submissions_api(self):
+        forbidden_fields = {
+            "status": "graded",
+            "grade": "100",
+            "feedback": "Approved",
+            "marks": 100,
+            "finalMarks": 100,
+            "reviewStatus": "approved",
+        }
+        for field, value in forbidden_fields.items():
+            with self.subTest(field=field):
+                response = self._request(
+                    "post",
+                    "/api/submissions/",
+                    {"assignment_id": str(ObjectId()), field: value},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 403)
+
+    @patch("student_api.views.send_course_completed_email")
+    @patch("student_api.views.collection")
+    def test_course_completion_email_runs_after_completion_is_persisted(
+        self,
+        collection,
+        send_email,
+    ):
+        from student_api.views import _persist_course_progress
+
+        enrollment_id = ObjectId()
+        student_id = ObjectId()
+        course_id = ObjectId()
+        enrollments = MagicMock()
+        enrollments.update_one.return_value.matched_count = 1
+        certificates = MagicMock()
+        certificates.find_one.return_value = None
+        collection.side_effect = lambda name: (
+            enrollments if name == "enrollments" else certificates
+        )
+        enrollment = {
+            "_id": enrollment_id,
+            "studentId": str(student_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+        }
+        student = SimpleNamespace(
+            id=str(student_id),
+            name="Course Learner",
+            email="learner@example.com",
+        )
+
+        fields = _persist_course_progress(
+            enrollment,
+            {"status": "completed", "percentage": 100},
+            student=student,
+            course={"_id": course_id, "title": "Python Basics"},
+        )
+
+        self.assertEqual(fields["status"], "completed")
+        self.assertIn("completedAt", fields)
+        enrollments.update_one.assert_called_once()
+        send_email.assert_called_once()
+        self.assertEqual(send_email.call_args.kwargs["course_name"], "Python Basics")
+        self.assertEqual(
+            send_email.call_args.kwargs["event_key"],
+            f"course-completed:{student_id}:{course_id}",
+        )
+
+        _persist_course_progress(
+            {**enrollment, **fields},
+            {"status": "completed", "percentage": 100},
+            student=student,
+            course={"_id": course_id, "title": "Python Basics"},
+        )
+        send_email.assert_called_once()
+
+    @patch("student_api.views.send_course_completed_email")
+    @patch("student_api.views.collection")
+    def test_course_completion_email_is_not_sent_when_completion_save_fails(
+        self,
+        collection,
+        send_email,
+    ):
+        from student_api.views import _persist_course_progress
+
+        enrollments = MagicMock()
+        enrollments.update_one.return_value.matched_count = 0
+        collection.return_value = enrollments
+
+        with self.assertRaises(RuntimeError):
+            _persist_course_progress(
+                {
+                    "_id": ObjectId(),
+                    "studentId": str(ObjectId()),
+                    "courseId": str(ObjectId()),
+                    "status": "in-progress",
+                },
+                {"status": "completed", "percentage": 100},
+                student=SimpleNamespace(
+                    id=str(ObjectId()),
+                    name="Learner",
+                    email="learner@example.com",
+                ),
+                course={"title": "Course"},
+            )
+        send_email.assert_not_called()
+
     def test_attention_check_start_returns_selected_language_without_answer_key(self):
         course_id = ObjectId()
         lesson_id = ObjectId()
@@ -222,6 +328,30 @@ class StudentApiTests(SimpleTestCase):
         self.assertNotIn("correctOptionIndices", response.json()["question"])
         saved_response = self._collection("attention_check_responses").insert_one.call_args.args[0]
         self.assertEqual(saved_response["language"], "fr")
+
+    def test_attention_check_late_answer_returns_machine_readable_expired_code(self):
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        response_id = ObjectId()
+        presented_at = datetime.now(timezone.utc) - timedelta(seconds=11)
+        self._collection("attention_check_responses").find_one.return_value = {
+            "_id": response_id,
+            "courseId": str(course_id),
+            "lessonId": str(lesson_id),
+            "status": "pending",
+            "presentedAt": presented_at,
+            "optionCount": 2,
+        }
+
+        response = self._request(
+            "post",
+            f"/api/courses/{course_id}/attention-checks/{lesson_id}/submit",
+            {"responseId": str(response_id), "selectedOptionIndices": [0]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "window_ended")
 
     def test_attention_check_keeps_english_as_the_default_for_legacy_questions(self):
         course_id = ObjectId()
@@ -659,6 +789,7 @@ class StudentApiTests(SimpleTestCase):
         course_id = ObjectId()
         selected_id = ObjectId()
         locked_id = ObjectId()
+        later_module_id = ObjectId()
         course = {
             "_id": course_id,
             "title": "Python Fundamentals",
@@ -679,7 +810,14 @@ class StudentApiTests(SimpleTestCase):
                         "type": "video-lesson",
                         "title": "Locked lesson",
                         "videoUrl": "https://res.cloudinary.com/test/video/upload/locked.mp4",
-                        "previewEnabled": False,
+                        "previewEnabled": True,
+                    },
+                    {
+                        "_id": ObjectId(),
+                        "type": "video-lesson",
+                        "title": "Later module video",
+                        "videoUrl": "https://res.cloudinary.com/test/video/upload/later-module.mp4",
+                        "previewEnabled": True,
                     },
                     {
                         "_id": ObjectId(),
@@ -694,6 +832,15 @@ class StudentApiTests(SimpleTestCase):
                         "content": "Hidden course notes",
                     },
                 ],
+            }, {
+                "title": "Module Two",
+                "contentItems": [{
+                    "_id": later_module_id,
+                    "type": "video-lesson",
+                    "title": "Later module intro",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/module-two.mp4",
+                    "previewEnabled": True,
+                }],
             }],
             "assignments": [{"title": "Locked assignment"}],
         }
@@ -715,6 +862,41 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(preview_course["previewVideos"][0]["label"], "Preview")
         self.assertNotIn("modules", preview_course)
         self.assertNotIn("assignments", preview_course)
+
+    def test_pending_preview_requires_first_video_in_first_module_to_be_selected(self):
+        self.user_document.update({
+            "status": "pending",
+            "approvalStatus": "pending",
+        })
+        course = {
+            "_id": ObjectId(),
+            "title": "Python Fundamentals",
+            "status": "published",
+            "modules": [{
+                "contentItems": [{
+                    "_id": ObjectId(),
+                    "type": "video-lesson",
+                    "title": "First video",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/first.mp4",
+                    "previewEnabled": False,
+                }, {
+                    "_id": ObjectId(),
+                    "type": "video-lesson",
+                    "title": "Second video",
+                    "videoUrl": "https://res.cloudinary.com/test/video/upload/second.mp4",
+                    "previewEnabled": True,
+                }],
+            }],
+        }
+        cursor = MagicMock()
+        cursor.limit.return_value = [course]
+        cursor.__iter__.return_value = iter([course])
+        self._collection("courses").find.return_value = cursor
+
+        response = self._request("get", "/api/courses/previews")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["courses"], [])
 
     def test_pending_course_list_exposes_preview_content_but_not_full_course_materials(self):
         self.user_document.update({
@@ -1104,12 +1286,20 @@ class StudentApiTests(SimpleTestCase):
                 "instructions": "Not needed for results",
             }],
         }
+        reviewed_at = datetime.now(timezone.utc)
         submission = {
             "_id": ObjectId(),
             "assignmentId": str(assignment_id),
-            "status": "submitted",
-            "gradingStatus": "AI Graded",
+            "status": "approved",
+            "reviewStatus": "approved",
+            "gradingStatus": "Admin Reviewed",
             "finalMarks": 18,
+            "maximumMarks": 100,
+            "academicStatus": "Failed",
+            "result": "FAIL",
+            "passed": False,
+            "reviewComment": "Good work.",
+            "reviewedAt": reviewed_at,
             "aiEvaluation": {"maximumMarks": 20, "feedback": "Not needed for results"},
         }
         quiz_attempt = {
@@ -1141,6 +1331,13 @@ class StudentApiTests(SimpleTestCase):
         self.assertNotIn("questions", payload["course"]["quizzes"][0])
         self.assertEqual(payload["enrollment"]["completedLessonIds"], [str(lesson_id)])
         self.assertEqual(payload["assignmentSubmissions"][0]["finalMarks"], 18)
+        self.assertEqual(payload["assignmentSubmissions"][0]["reviewComment"], "Good work.")
+        self.assertEqual(payload["assignmentSubmissions"][0]["reviewStatus"], "approved")
+        self.assertEqual(payload["assignmentSubmissions"][0]["result"], "FAIL")
+        self.assertEqual(
+            datetime.fromisoformat(payload["assignmentSubmissions"][0]["reviewedAt"].replace("Z", "+00:00")),
+            reviewed_at,
+        )
         self.assertEqual(payload["quizAttempts"][0]["scorePercentage"], 90)
         submission_projections = [
             call.args[1]
@@ -1151,6 +1348,8 @@ class StudentApiTests(SimpleTestCase):
         submission_projection = submission_projections[0]
         self.assertIn("aiEvaluation.maximumMarks", submission_projection)
         self.assertNotIn("aiEvaluation.feedback", submission_projection)
+        self.assertIn("reviewComment", submission_projection)
+        self.assertIn("reviewedAt", submission_projection)
         attempt_projection = self._collection("quiz_attempts").find.call_args.args[1]
         self.assertNotIn("questions", attempt_projection)
         course_queries = self._collection("courses").find_one.call_args_list
@@ -2821,6 +3020,7 @@ class StudentApiTests(SimpleTestCase):
             "finalMarks": 87,
             "maximumMarks": 100,
             "reviewComment": "Clear and correct solution.",
+            "reviewedAt": datetime.now(timezone.utc),
         }
         self._collection("submissions").find.return_value.limit.return_value = [
             reviewed_submission
@@ -2836,6 +3036,10 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(student_result["reviewStatus"], "approved")
         self.assertEqual(student_result["finalMarks"], 87)
         self.assertEqual(student_result["reviewComment"], "Clear and correct solution.")
+        self.assertEqual(
+            datetime.fromisoformat(student_result["reviewedAt"].replace("Z", "+00:00")),
+            reviewed_submission["reviewedAt"],
+        )
 
     def test_assignment_submission_is_blocked_after_the_enrollment_deadline(self):
         course_id, assignment_id = ObjectId(), ObjectId()

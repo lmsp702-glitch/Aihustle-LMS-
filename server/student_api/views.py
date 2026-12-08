@@ -14,6 +14,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from cloudinary.utils import private_download_url
 from drf_spectacular.utils import extend_schema
+from django.conf import settings
 from django.http import FileResponse, HttpResponse, HttpResponseRedirect
 from gridfs import GridFSBucket
 from gridfs.errors import NoFile
@@ -27,6 +28,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authentication.approval import hustler_access_error, is_hustler_account
+from authentication.email_notifications import (
+    EmailNotificationDeliveryError,
+    send_course_completed_email,
+)
+from authentication.services import EmailVerificationConfigurationError
 from core.assignment_attempts import (
     ASSIGNMENT_DEADLINE_DAYS,
     AssignmentPolicyError,
@@ -123,7 +129,10 @@ def _object_id(value):
 
 
 def _user_query(user):
-    user_id = getattr(user, "id", user)
+    if isinstance(user, dict):
+        user_id = user.get("_id") or user.get("id")
+    else:
+        user_id = getattr(user, "id", user)
     values = [user_id]
     object_id = _object_id(user_id)
     if object_id is not None:
@@ -916,7 +925,12 @@ def _decorate_enrollment(user, enrollment):
         quiz_attempts,
         assignment_submissions,
     )
-    progress_fields = _persist_course_progress(enrollment, progress)
+    progress_fields = _persist_course_progress(
+        enrollment,
+        progress,
+        student=user,
+        course=course,
+    )
     result["courseId"] = public_course if public_course else _id_value(
         enrollment.get("courseId", enrollment.get("course_id"))
     )
@@ -930,14 +944,79 @@ def _course_progress_fields(enrollment, progress):
     status_value = "completed" if progress["status"] == "completed" else enrollment.get("status")
     if status_value == "completed" and progress["status"] != "completed":
         status_value = "in-progress"
-    return {
+    fields = {
         "courseProgress": progress["percentage"],
         "status": status_value or "in-progress",
     }
+    if fields["status"] == "completed":
+        fields["completedAt"] = enrollment.get("completedAt") or datetime.now(timezone.utc)
+    return fields
 
 
-def _persist_course_progress(enrollment, progress):
+def _send_course_completion_email(student, course, enrollment, completed_at):
+    student_id = getattr(student, "id", None)
+    if isinstance(student, dict):
+        student_id = student.get("_id") or student.get("id")
+    course_id = _enrollment_course_id(enrollment)
+    if not student_id or not course_id:
+        logger.error("Course completion email could not be prepared because student or course identity is missing.")
+        return
+    try:
+        certificate = collection("certificates").find_one(
+            _combine(_user_query(student), _course_query(course_id))
+        )
+    except PyMongoError as exc:
+        logger.error(
+            "Course completion was saved, but certificate availability could not be checked (error type %s).",
+            type(exc).__name__,
+            extra={"student_id": str(student_id), "course_id": str(course_id)},
+        )
+        return
+    certificate_available = certificate is not None
+    certificate_url = (
+        f"{settings.FRONTEND_URL}/student/certificates"
+        if certificate_available
+        else None
+    )
+    try:
+        send_course_completed_email(
+            student=student,
+            course_name=course.get("title") or course.get("name") or "Course",
+            completed_at=completed_at,
+            certificate_available=certificate_available,
+            certificate_url=certificate_url,
+            event_key=f"course-completed:{student_id}:{course_id}",
+        )
+    except EmailVerificationConfigurationError as exc:
+        logger.error(
+            "Course completion was saved, but its email is not configured: %s",
+            str(exc),
+            extra={"student_id": str(student_id), "course_id": str(course_id)},
+        )
+    except EmailNotificationDeliveryError as exc:
+        logger.error(
+            "Course completion was saved, but its email was not accepted: %s",
+            str(exc),
+            extra={"student_id": str(student_id), "course_id": str(course_id)},
+        )
+    except PyMongoError as exc:
+        logger.error(
+            "Course completion was saved, but its email delivery record could not be saved (error type %s).",
+            type(exc).__name__,
+            extra={"student_id": str(student_id), "course_id": str(course_id)},
+        )
+
+
+def _persist_course_progress(
+    enrollment,
+    progress,
+    *,
+    student=None,
+    course=None,
+    notify_completion=True,
+):
     fields = _course_progress_fields(enrollment, progress)
+    was_completed = str(enrollment.get("status") or "").strip().lower() == "completed"
     if any(enrollment.get(key) != value for key, value in fields.items()):
         if enrollment.get("_id") is None:
             raise RuntimeError("The enrollment could not be updated with course progress.")
@@ -947,10 +1026,23 @@ def _persist_course_progress(enrollment, progress):
         )
         if isinstance(getattr(result, "matched_count", None), int) and result.matched_count == 0:
             raise RuntimeError("The enrollment could not be updated with course progress.")
+        if (
+            notify_completion
+            and not was_completed
+            and fields["status"] == "completed"
+            and student is not None
+            and course is not None
+        ):
+            _send_course_completion_email(
+                student,
+                course,
+                {**enrollment, **fields},
+                fields["completedAt"],
+            )
     return fields
 
 
-def refresh_course_progress(user_id, enrollment, course):
+def refresh_course_progress(user_id, enrollment, course, *, student=None):
     course_id = _enrollment_course_id(enrollment)
     quiz_attempts = _student_quiz_attempts(user_id, course_id) if course_id else []
     assignment_submissions = _student_submissions(user_id, course_id, course) if course_id else []
@@ -962,7 +1054,12 @@ def refresh_course_progress(user_id, enrollment, course):
     )
     return {
         **progress,
-        **_persist_course_progress(enrollment, progress),
+        **_persist_course_progress(
+            enrollment,
+            progress,
+            student=student,
+            course=course,
+        ),
     }
 
 
@@ -1178,6 +1275,17 @@ class EnrollmentProgressView(StudentAPIView):
             {"$set": updates},
             return_document=ReturnDocument.AFTER,
         )
+        if (
+            updated is not None
+            and str(enrollment.get("status") or "").strip().lower() != "completed"
+            and updates.get("status") == "completed"
+        ):
+            _send_course_completion_email(
+                request.user,
+                course,
+                updated,
+                updated.get("completedAt") or updates.get("completedAt"),
+            )
         updated = updated or {**enrollment, **updates}
         return Response({
             "maxPositionSeconds": updates.get(
@@ -1573,6 +1681,7 @@ class StudentLearningSummaryView(StudentAPIView):
                         request.user.id,
                         enrollment,
                         course,
+                        student=request.user,
                     )
                 except (AssignmentPolicyError, PyMongoError, RuntimeError):
                     logger.exception("Could not recalculate course progress for the learning summary.")
@@ -2089,7 +2198,12 @@ class StudentCourseResultsView(StudentAPIView):
                     "gradingStatus": 1,
                     "reviewStatus": 1,
                     "academicStatus": 1,
+                    "result": 1,
                     "passed": 1,
+                    "reviewComment": 1,
+                    "feedback": 1,
+                    "reviewedAt": 1,
+                    "reviewDate": 1,
                     "finalMarks": 1,
                     "marksObtained": 1,
                     "maximumMarks": 1,
@@ -2190,7 +2304,13 @@ class StudentCertificatesView(StudentAPIView):
                 )
                 course_progress = {
                     **progress,
-                    **_persist_course_progress(enrollment, progress),
+                    **_persist_course_progress(
+                        enrollment,
+                        progress,
+                        student=request.user,
+                        course=course,
+                        notify_completion=False,
+                    ),
                 }
             except (PyMongoError, RuntimeError):
                 logger.exception("Could not recalculate course progress for certificates.")
@@ -2299,6 +2419,19 @@ class StudentCertificatesView(StudentAPIView):
                         status=status.HTTP_503_SERVICE_UNAVAILABLE,
                     )
                 certificates_by_course[course_key] = raw_certificate
+            if (
+                str(enrollment.get("status") or "").strip().lower() != "completed"
+                and course_progress["status"] == "completed"
+            ):
+                _send_course_completion_email(
+                    request.user,
+                    course,
+                    {
+                        **enrollment,
+                        "completedAt": course_progress.get("completedAt"),
+                    },
+                    course_progress.get("completedAt"),
+                )
             certificate = _document(raw_certificate)
             if certificate is not None:
                 certificate.setdefault(
@@ -2935,7 +3068,12 @@ class StudentAssignmentSubmissionView(StudentAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            course_progress = refresh_course_progress(request.user.id, enrollment, course)
+            course_progress = refresh_course_progress(
+                request.user.id,
+                enrollment,
+                course,
+                student=request.user,
+            )
         except (PyMongoError, RuntimeError):
             logger.exception("Could not verify course progress before an assignment submission.")
             return Response(
@@ -3855,7 +3993,12 @@ class StudentQuizAttemptView(StudentAPIView):
                 },
             )
         try:
-            course_progress = refresh_course_progress(request.user.id, enrollment, course)
+            course_progress = refresh_course_progress(
+                request.user.id,
+                enrollment,
+                course,
+                student=request.user,
+            )
         except (PyMongoError, RuntimeError):
             logger.exception("Quiz was submitted but course progress could not be updated.")
             return Response(
@@ -4135,7 +4278,10 @@ class StudentAttentionCheckView(StudentAPIView):
             )
         if not not_answered and now > presented_at + timedelta(seconds=10):
             return Response(
-                {"message": _attention_check_message("window_ended", language)},
+                {
+                    "message": _attention_check_message("window_ended", language),
+                    "code": "window_ended",
+                },
                 status=status.HTTP_409_CONFLICT,
             )
         selected = request.data.get("selectedOptionIndices", [])

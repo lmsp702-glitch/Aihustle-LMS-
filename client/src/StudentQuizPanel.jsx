@@ -501,6 +501,12 @@ export default function StudentQuizPanel({
     if (saved && !timerSubmissionRequested.current) openQuestion(questionIndex + 1)
   }
 
+  async function saveAndSubmit() {
+    const saved = hasSavedCurrentSelection
+      || await saveAnswer(currentQuestion, currentSelection)
+    if (saved && !timerSubmissionRequested.current) await submitQuiz()
+  }
+
   useEffect(() => {
     timerSubmissionRequested.current = false
     setSecondsRemaining(null)
@@ -663,33 +669,22 @@ export default function StudentQuizPanel({
               Previous
             </button>
             <div className="student-quiz-running__actions-group">
-              {isFinalQuestion && (
+              {isFinalQuestion ? (
                 <button
                   type="button"
-                  className="student-button student-button--secondary"
-                  onClick={() => void saveAnswer(currentQuestion, currentSelection)}
+                  className="student-button"
+                  onClick={() => void saveAndSubmit()}
                   disabled={
                     submitting
                     || quizTimeExpired
                     || Boolean(savingQuestionId)
                     || Boolean(questionValidation.error)
                     || !currentSelection.length
-                    || hasSavedCurrentSelection
                   }
                 >
                   {savingQuestionId === currentQuestionKey
                     ? 'Saving…'
-                    : hasSavedCurrentSelection ? 'Saved' : 'Save Answer'}
-                </button>
-              )}
-              {isFinalQuestion ? (
-                <button
-                  type="button"
-                  className="student-button"
-                  onClick={() => void submitQuiz()}
-                  disabled={submitting || quizTimeExpired || Boolean(savingQuestionId) || Boolean(questionValidation.error)}
-                >
-                  {submitting ? 'Submitting…' : 'Submit Quiz'}
+                    : submitting ? 'Submitting…' : 'Save & Submit'}
                 </button>
               ) : hasUnsavedCurrentSelection ? (
                 <button

@@ -1,0 +1,13 @@
+{% extends "authentication/emails/base.html" %}
+{% block title %}Assignment review update | AIHustle{% endblock %}
+{% block content %}
+<h1 style="margin:0 0 18px;color:#063f40;font-size:26px;line-height:1.25;">Assignment review update</h1>
+<p style="margin:0 0 16px;font-size:16px;line-height:1.65;">Hello {{ student_name }}, your assignment <strong>{{ assignment_name }}</strong> in <strong>{{ course_name }}</strong> was reviewed and was not approved.</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 24px;border-left:4px solid #e8b52f;background:#f7f8f6;">
+  <tr><td style="padding:14px 16px;font-size:14px;line-height:1.7;"><strong>Marks:</strong> {{ marks }}<br><strong>Feedback:</strong> {{ feedback }}</td></tr>
+</table>
+<p style="margin:0 0 22px;font-size:15px;line-height:1.6;">Review the feedback and check your assignment status in AIHustle for the next steps.</p>
+<table role="presentation" cellspacing="0" cellpadding="0">
+  <tr><td bgcolor="#e8b52f" style="border-radius:6px;"><a href="{{ login_url }}" style="display:inline-block;padding:13px 22px;color:#073f40;text-decoration:none;font-weight:bold;font-size:15px;">Log in to AIHustle</a></td></tr>
+</table>
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "authentication/emails/base.html" %}
+{% block title %}Verify your email address | AIHustle LMS{% endblock %}
+{% block content %}
+<h1 style="margin:0 0 16px;color:#073f40;font-size:27px;line-height:1.25;">Verify Your Email Address</h1>
+<p style="margin:0 0 24px;color:#344b48;font-size:16px;line-height:1.65;">Welcome to AIHustle! Please verify your email address to complete your registration.</p>
+<table role="presentation" class="verification-card" width="100%" cellspacing="0" cellpadding="0" bgcolor="#fbf8ee" style="margin:0 0 20px;border:1px solid #eee5c9;border-radius:12px;background:#fbf8ee;">
+  <tr>
+    <td align="center" style="padding:22px 18px 24px;">
+      <p style="margin:0 0 10px;color:#63716c;font-size:11px;font-weight:bold;letter-spacing:1.4px;text-transform:uppercase;">Your verification code</p>
+      <p class="verification-code" style="margin:0;color:#073f40;font-family:'Courier New',Courier,monospace;font-size:36px;font-weight:bold;letter-spacing:9px;line-height:1.35;">{{ verification_code }}</p>
+    </td>
+  </tr>
+</table>
+<p style="margin:0 0 20px;color:#344b48;font-size:15px;line-height:1.6;">This code expires in <strong>10 minutes</strong>.</p>
+<p style="margin:0;color:#687873;font-size:13px;line-height:1.65;">If you did not create an AIHustle account, you can safely ignore this email.</p>
+{% endblock %}

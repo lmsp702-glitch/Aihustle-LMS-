@@ -10,7 +10,8 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
-from django.core.mail import BadHeaderError, send_mail
+from django.core.mail import BadHeaderError, EmailMultiAlternatives
+from django.template.loader import render_to_string
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from authentication.approval import (
@@ -246,27 +247,45 @@ def _google_username(users, email):
 
 
 def _validate_email_configuration():
-    if not settings.EMAIL_HOST or not settings.DEFAULT_FROM_EMAIL:
-        raise EmailVerificationConfigurationError(
-            "Email verification is not configured on the server."
+    missing = []
+    email_host = (settings.EMAIL_HOST or "").strip().lower()
+    email_host_user = getattr(settings, "EMAIL_HOST_USER", "").strip()
+    email_host_password = getattr(settings, "EMAIL_HOST_PASSWORD", "")
+    is_gmail = email_host in {"smtp.gmail.com", "smtp.googlemail.com"}
+    if not email_host:
+        missing.append("EMAIL_HOST (or GMAIL_USER and GMAIL_APP_PASSWORD)")
+    if not settings.DEFAULT_FROM_EMAIL:
+        missing.append("DEFAULT_FROM_EMAIL (or EMAIL_FROM)")
+    if is_gmail:
+        if not email_host_user:
+            missing.append("GMAIL_USER (or EMAIL_HOST_USER)")
+        if not email_host_password:
+            missing.append("GMAIL_APP_PASSWORD (or EMAIL_HOST_PASSWORD)")
+    elif bool(email_host_user) != bool(email_host_password):
+        missing.append(
+            "EMAIL_HOST_PASSWORD (or GMAIL_APP_PASSWORD)"
+            if email_host_user
+            else "EMAIL_HOST_USER (or GMAIL_USER)"
         )
+    if not 1 <= settings.EMAIL_PORT <= 65535:
+        missing.append("EMAIL_PORT (must be between 1 and 65535)")
     if settings.EMAIL_USE_TLS and settings.EMAIL_USE_SSL:
         raise EmailVerificationConfigurationError(
-            "Email server TLS settings are inconsistent."
+            "Email delivery settings are inconsistent: enable only one of "
+            "EMAIL_USE_TLS or EMAIL_USE_SSL."
         )
-    email_host = settings.EMAIL_HOST.strip().lower()
-    has_user = bool(getattr(settings, "EMAIL_HOST_USER", "").strip())
-    has_password = bool(getattr(settings, "EMAIL_HOST_PASSWORD", ""))
-    if has_user != has_password:
+    if missing:
         raise EmailVerificationConfigurationError(
-            "Email verification is not configured on the server."
+            "Email delivery configuration is incomplete. Configure: "
+            + ", ".join(dict.fromkeys(missing))
         )
-    if email_host in {"smtp.gmail.com", "smtp.googlemail.com"} and not (
-        has_user and has_password
-    ):
-        raise EmailVerificationConfigurationError(
-            "Email verification is not configured on the server."
-        )
+
+
+def _formatted_email_sender():
+    from_email = settings.DEFAULT_FROM_EMAIL.strip()
+    if "<" in from_email and ">" in from_email:
+        return from_email
+    return f"{settings.EMAIL_FROM_NAME.strip() or 'AIHustle LMS'} <{from_email}>"
 
 
 def send_registration_email_code(email):
@@ -314,16 +333,35 @@ def send_registration_email_code(email):
         upsert=True,
     )
     try:
-        sent_count = send_mail(
-            "Verify your aiHustle LMS email",
-            (
-                f"Your email verification code is {code}. "
-                "It expires in 10 minutes. If you did not request this, ignore this email."
+        message = EmailMultiAlternatives(
+            subject="Verify your email address | AIHustle LMS",
+            body=(
+                f"Welcome to AIHustle! Please verify your email address to complete "
+                f"your registration.\n\nYour verification code is {code}. "
+                "It expires in 10 minutes.\n\nIf you did not create an AIHustle "
+                "account, you can safely ignore this email.\n\n"
+                "© AIHustle LMS. All rights reserved."
             ),
-            settings.DEFAULT_FROM_EMAIL,
-            [normalized_email],
-            fail_silently=False,
+            from_email=_formatted_email_sender(),
+            to=[normalized_email],
+            reply_to=[settings.SUPPORT_EMAIL],
+            headers={
+                "Precedence": "transaction",
+                "X-Auto-Response-Suppress": "All",
+                "Auto-Submitted": "auto-generated",
+            },
         )
+        message.attach_alternative(
+            render_to_string(
+                "authentication/emails/email_verification.html",
+                {
+                    "logo_url": settings.AIHUSTLE_LOGO_URL,
+                    "verification_code": code,
+                },
+            ),
+            "text/html",
+        )
+        sent_count = message.send(fail_silently=False)
     except (OSError, smtplib.SMTPException, BadHeaderError) as exc:
         challenges.delete_one(
             {"email": normalized_email, "challenge_id": challenge_id}

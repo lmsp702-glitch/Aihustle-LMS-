@@ -22,7 +22,17 @@ import { clearStudentNotificationCache } from './student-notifications-cache.js'
 import { STUDENT_LEARNING_PROGRESS_UPDATED_EVENT } from './student-notifications-events.js'
 import { filterCoursesByCategory, getCourseCategoryNames, normalizeCourseCategory } from './course-categories.js'
 import { getCourseActivityProgress } from './student-course-progress.js'
-import { getCourseVideoLanguageVersion } from './course-video-language.js'
+import {
+  getStudentWelcomeGreeting,
+  recordStudentDashboardVisit,
+} from './student-welcome.js'
+import {
+  getCourseVideoLanguagePreference,
+  getCourseVideoLanguageVersion,
+  resolveCourseTranscriptLanguage,
+  resolveCourseVideoLanguage,
+  saveCourseVideoLanguagePreference,
+} from './course-video-language.js'
 import {
   alignTranscriptTextWithCues,
   findActiveTranscriptCueIndex,
@@ -57,6 +67,7 @@ const studentReferralCache = new Map()
 const studentReferralRequests = new Map()
 let studentDashboardCacheGeneration = 0
 let studentLearningCacheGeneration = 0
+const ASSIGNMENT_PASSING_MARKS = 75
 const LEGACY_ASSIGNMENT_PASSING_PERCENTAGE = 75
 const EMPTY_TRANSCRIPT_CUES = []
 const COURSE_CERTIFICATE_KEY = 'course-certificate'
@@ -1359,17 +1370,9 @@ function getCourseActivityDefinitions(course) {
 function getAssignmentAcademicResult(submission, assignment) {
   if (!submission) return null
   const isHustlerAssignment = Boolean(submission.attemptState || assignment?.attemptState)
-  if (!isHustlerAssignment && ['approved', 'rejected'].includes(String(submission.reviewStatus || '').toLowerCase())) return null
   const reviewStatus = String(submission.reviewStatus || '').toLowerCase()
-  const academicStatus = String(submission.academicStatus || '').toLowerCase()
-  const resultStatus = isHustlerAssignment
-    ? academicStatus === 'passed' || reviewStatus === 'approved'
-      ? 'Passed'
-      : academicStatus === 'failed' || reviewStatus === 'rejected'
-        ? 'Failed'
-        : ''
-    : ''
-  if (isHustlerAssignment && !resultStatus) return null
+  if (!isHustlerAssignment && ['approved', 'rejected'].includes(reviewStatus)) return null
+  if (isHustlerAssignment && !['approved', 'rejected'].includes(reviewStatus)) return null
   const marks = Number(
     isHustlerAssignment
       ? submission.finalMarks ?? submission.marksObtained
@@ -1399,7 +1402,7 @@ function getAssignmentAcademicResult(submission, assignment) {
   return {
     scorePercentage,
     status: isHustlerAssignment
-      ? resultStatus
+      ? marks >= ASSIGNMENT_PASSING_MARKS ? 'Passed' : 'Failed'
       : scorePercentage >= LEGACY_ASSIGNMENT_PASSING_PERCENTAGE ? 'Passed' : 'Failed',
   }
 }
@@ -1431,16 +1434,17 @@ function AssignmentAcademicBadge({ submission, assignment }) {
   const result = getAssignmentAcademicResult(submission, assignment)
   if (!result) return null
   const isPassed = result.status === 'Passed'
+  const label = isPassed ? 'PASS' : 'FAIL'
   return (
     <span
       className={`student-assignment-academic-result is-${isPassed ? 'passed' : 'failed'}`}
       role="status"
-      aria-label={`${result.status} · ${Math.round(result.scorePercentage)}%`}
+      aria-label={`${label} · ${Math.round(result.scorePercentage)}%`}
     >
       <span className="student-assignment-academic-result__icon" aria-hidden="true">
         {isPassed ? '✓' : '!'}
       </span>
-      {result.status}
+      {label}
     </span>
   )
 }
@@ -1468,12 +1472,14 @@ function getAssignmentStatusLabel(submission, status, assignment) {
   if (!isHustlerAssignment) {
     if (submission?.reviewStatus === 'approved') return 'Approved'
     if (submission?.reviewStatus === 'rejected') return 'Rejected'
+    if (submission?.reviewStatus === 'pending') return 'Pending'
     if (submission?.gradingStatus) return submission.gradingStatus
     if (status === 'graded') return 'Approved'
     return status === 'submitted' ? 'Submitted' : 'Pending'
   }
-  if (submission?.reviewStatus === 'approved') return 'Passed'
-  if (submission?.reviewStatus === 'rejected') return 'Failed'
+  if (submission?.reviewStatus === 'approved') return 'Approved'
+  if (submission?.reviewStatus === 'rejected') return 'Rejected'
+  if (submission?.reviewStatus === 'pending') return 'Pending'
   if (status === 'graded') return getAssignmentAcademicResult(submission)?.status || 'Reviewed'
   return status === 'submitted' ? 'Waiting for Admin review' : 'Not submitted'
 }
@@ -1482,11 +1488,13 @@ function getAssignmentWorkflowStatusLabel(submission) {
   if (!submission?.attemptState) {
     if (submission?.reviewStatus === 'approved') return 'Approved'
     if (submission?.reviewStatus === 'rejected') return 'Rejected'
+    if (submission?.reviewStatus === 'pending') return 'Pending'
     if (submission?.gradingStatus) return submission.gradingStatus
     return 'Submitted'
   }
-  if (submission?.reviewStatus === 'approved') return 'Passed'
-  if (submission?.reviewStatus === 'rejected') return 'Failed'
+  if (submission?.reviewStatus === 'approved') return 'Approved'
+  if (submission?.reviewStatus === 'rejected') return 'Rejected'
+  if (submission?.reviewStatus === 'pending') return 'Pending'
   return 'Waiting for Admin review'
 }
 
@@ -1595,13 +1603,14 @@ function getDashboardAssignmentStatus(entry) {
     if (!entry.submission) return { label: 'Pending', tone: 'pending' }
     if (reviewStatus === 'approved') return { label: 'Evaluated', tone: 'approved' }
     if (reviewStatus === 'rejected') return { label: 'Rejected', tone: 'rejected' }
-    if (reviewStatus === 'pending') return { label: 'Awaiting Review', tone: 'awaiting' }
+    if (reviewStatus === 'pending') return { label: 'Pending', tone: 'pending' }
     return { label: 'Submitted', tone: 'submitted' }
   }
   const reviewStatus = entry.submission?.reviewStatus
   if (!entry.submission) return { label: 'Not submitted', tone: 'pending' }
-  if (reviewStatus === 'approved') return { label: 'Passed', tone: 'passed' }
-  if (reviewStatus === 'rejected') return { label: 'Failed', tone: 'failed' }
+  if (reviewStatus === 'approved') return { label: 'Approved', tone: 'approved' }
+  if (reviewStatus === 'rejected') return { label: 'Rejected', tone: 'rejected' }
+  if (reviewStatus === 'pending') return { label: 'Pending', tone: 'pending' }
   return { label: 'Waiting for Admin review', tone: 'submitted' }
 }
 
@@ -2131,15 +2140,17 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
           ) : visibleAssignments.map((entry) => {
             const { assignment, submission, status } = entry
             const isHustlerAssignment = Boolean(assignment.attemptState || submission?.attemptState)
-            const failed = submission?.reviewStatus === 'rejected'
-            const passed = submission?.reviewStatus === 'approved'
-            const hasMarks = submission?.marksObtained !== null
-              && submission?.marksObtained !== undefined
-              && Number.isFinite(Number(submission.marksObtained))
+            const reviewStatus = String(submission?.reviewStatus || '').toLowerCase()
+            const failed = reviewStatus === 'rejected'
+            const passed = reviewStatus === 'approved'
+            const marks = submission?.finalMarks ?? submission?.marksObtained
+            const hasMarks = marks !== null
+              && marks !== undefined
+              && Number.isFinite(Number(marks))
             const statusLabel = getAssignmentStatusLabel(submission, status, assignment)
             const actionLabel = failed ? 'Resubmit' : status === 'graded' ? 'View Details' : status === 'submitted' ? 'View Submission' : 'View & Submit'
             const statusTone = isHustlerAssignment
-              ? passed ? 'passed' : failed ? 'failed' : status === 'submitted' ? 'submitted' : 'pending'
+              ? passed ? 'approved' : failed ? 'rejected' : reviewStatus === 'pending' ? 'pending' : status === 'submitted' ? 'submitted' : 'pending'
               : failed ? 'rejected' : status === 'graded' ? 'graded' : status
             return (
               <article className="student-assignment-item" key={entry.key}>
@@ -2165,7 +2176,7 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
                 </span>
                 {status === 'graded' && hasMarks ? (
                   <span className="student-assignment-item__score">
-                    Score: {submission.marksObtained} / {assignment.points ?? assignment.maximumMarks ?? '—'}
+                    Score: {marks} / {submission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? '—'}
                   </span>
                 ) : <span className="student-assignment-item__score-placeholder" aria-hidden="true" />}
                 <button
@@ -2548,18 +2559,35 @@ function StudentResultsPage({ onLogout }) {
             {activeTab === 'assignments' && (
               allAssignments.length
                 ? <table className="student-results__table">
-                    <thead><tr><th>Assignment</th><th>Course</th><th>Grading status</th><th>Score</th><th>Result</th><th>Submitted</th><th /></tr></thead>
-                    <tbody>{allAssignments.map((assignment) => (
-                      <tr key={assignment._id}>
-                        <td>{assignment.assignmentTitle}</td>
-                        <td>{assignment.courseName}</td>
-                        <td><span className={`student-results__status is-${assignment.gradingStatus === 'AI Graded' || assignment.gradingStatus === 'Re-evaluation Requested' || assignment.gradingStatus === 'Human Review' || assignment.gradingStatus === 'Final Result' ? 'evaluated' : assignment.gradingStatus === 'AI Grading Failed' ? 'not-started' : 'in-progress'}`}>{getAssignmentWorkflowStatusLabel(assignment)}</span></td>
-                        <td>{Number.isFinite(assignment.finalMarks) ? assignment.finalMarks : Number.isFinite(assignment.marksObtained) ? assignment.marksObtained : '—'} / {assignment.aiEvaluation?.maximumMarks ?? assignment.assignment?.points ?? assignment.assignment?.maximumMarks ?? '—'}</td>
-                        <td><AssignmentAcademicBadge submission={assignment} assignment={assignment.assignment} /></td>
-                        <td>{formatResultDate(assignment.submittedAt)}</td>
-                        <td><button className="student-results__details" type="button" onClick={() => openCourse(assignment.courseId)}>Open Course <Icon name="arrow" size={15} /></button></td>
-                      </tr>
-                    ))}</tbody>
+                    <thead><tr><th>Assignment</th><th>Course</th><th>Review status</th><th>Score</th><th>Result</th><th>Feedback</th><th>Submitted</th><th /></tr></thead>
+                    <tbody>{allAssignments.map((assignment) => {
+                      const reviewTone = assignment.reviewStatus === 'approved'
+                        ? 'completed'
+                        : assignment.reviewStatus === 'rejected'
+                          ? 'rejected'
+                          : assignment.reviewStatus === 'pending'
+                            ? 'pending'
+                            : assignment.gradingStatus === 'AI Graded'
+                              || assignment.gradingStatus === 'Re-evaluation Requested'
+                              || assignment.gradingStatus === 'Human Review'
+                              || assignment.gradingStatus === 'Final Result'
+                              ? 'evaluated'
+                              : assignment.gradingStatus === 'AI Grading Failed'
+                                ? 'not-started'
+                                : 'in-progress'
+                      return (
+                        <tr key={assignment._id}>
+                          <td>{assignment.assignmentTitle}</td>
+                          <td>{assignment.courseName}</td>
+                          <td><span className={`student-results__status is-${reviewTone}`}>{getAssignmentWorkflowStatusLabel(assignment)}</span></td>
+                          <td>{Number.isFinite(assignment.finalMarks) ? assignment.finalMarks : Number.isFinite(assignment.marksObtained) ? assignment.marksObtained : '—'} / {assignment.maximumMarks ?? assignment.aiEvaluation?.maximumMarks ?? assignment.assignment?.points ?? assignment.assignment?.maximumMarks ?? '—'}</td>
+                          <td><AssignmentAcademicBadge submission={assignment} assignment={assignment.assignment} /></td>
+                          <td>{assignment.reviewComment || assignment.feedback || '—'}</td>
+                          <td>{formatResultDate(assignment.submittedAt)}</td>
+                          <td><button className="student-results__details" type="button" onClick={() => openCourse(assignment.courseId)}>Open Course <Icon name="arrow" size={15} /></button></td>
+                        </tr>
+                      )
+                    })}</tbody>
                   </table>
                 : <p className="student-results__empty">Assignment submissions will appear here when you submit work.</p>
             )}
@@ -2962,16 +2990,15 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
   }
 
   function getSubmissionStatusLabel(submission) {
+    if (submission.reviewStatus === 'approved') return 'Approved'
+    if (submission.reviewStatus === 'rejected') return 'Rejected'
+    if (submission.reviewStatus === 'pending') return 'Pending review'
     if (!attemptState.deadlineAt) {
-      if (submission.reviewStatus === 'approved') return 'Approved'
-      if (submission.reviewStatus === 'rejected') return 'Rejected'
       if (submission.gradingStatus) return submission.gradingStatus
       return submission.status === 'submitted'
         ? 'Submitted — Awaiting Admin Review'
         : 'Awaiting Admin Review'
     }
-    if (submission.reviewStatus === 'approved') return 'Passed'
-    if (submission.reviewStatus === 'rejected') return 'Failed'
     return 'Submitted — Waiting for Admin review'
   }
 
@@ -3037,14 +3064,19 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
           <h2>{assignment.title}</h2>
           <span className="student-course-assignment-view__badge"><Icon name="clipboardCheck" size={13} />Assignment</span>
           {latestSubmission && (
-            <span className={`student-course-assignment-view__status ${attemptState.deadlineAt
-              ? `is-${latestSubmission.reviewStatus === 'approved' ? 'passed' : latestSubmission.reviewStatus === 'rejected' ? 'failed' : 'submitted'}`
-              : `is-${latestSubmission.gradingStatus || latestSubmission.reviewStatus === 'approved' || getAssignmentAcademicResult(latestSubmission, assignment) ? 'evaluated' : latestSubmission.reviewStatus || 'pending'}`}`}>
-              {attemptState.deadlineAt && (
-                <Icon name={latestSubmission.reviewStatus === 'approved' ? 'check' : latestSubmission.reviewStatus === 'rejected' ? 'circleX' : 'clock'} size={12} />
-              )}
-              {getSubmissionStatusLabel(latestSubmission)}
-            </span>
+            <>
+              <span className={`student-course-assignment-view__status ${latestSubmission.reviewStatus
+                ? `is-${latestSubmission.reviewStatus === 'pending' ? 'submitted' : latestSubmission.reviewStatus}`
+                : latestSubmission.gradingStatus || getAssignmentAcademicResult(latestSubmission, assignment)
+                  ? 'is-evaluated'
+                  : 'is-submitted'}`}>
+                <Icon
+                  name={latestSubmission.reviewStatus === 'approved' ? 'check' : latestSubmission.reviewStatus === 'rejected' ? 'circleX' : 'clock'}
+                  size={12}
+                />
+                Review: {getSubmissionStatusLabel(latestSubmission)}
+              </span>
+            </>
           )}
           {latestSubmission && <AssignmentAcademicBadge submission={latestSubmission} assignment={assignment} />}
         </header>
@@ -3229,8 +3261,11 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
             )}
           {(latestSubmission.gradingStatus === 'Final Result' || latestSubmission.gradingStatus === 'Admin Reviewed') && (
             <div className="student-assignment-evaluation__final">
-              <strong>Admin review: {latestSubmission.reviewStatus || 'Reviewed'} · {latestSubmission.finalMarks ?? latestSubmission.marksObtained} / {latestSubmission.maximumMarks ?? assignment.points}</strong>
+              <strong>Review status: {getSubmissionStatusLabel(latestSubmission)} · Marks: {latestSubmission.finalMarks ?? latestSubmission.marksObtained} / {latestSubmission.maximumMarks ?? assignment.points ?? 100}</strong>
               <AssignmentAcademicBadge submission={latestSubmission} assignment={assignment} />
+              {(latestSubmission.reviewedAt || latestSubmission.reviewDate) && (
+                <span>Reviewed: {formatResultDate(latestSubmission.reviewedAt || latestSubmission.reviewDate)}</span>
+              )}
               {latestSubmission.humanEvaluation?.criteria?.map((criterion, index) => (
                 <div key={`human-${criterion.name}-${index}`}>
                   <strong>{criterion.name}: {criterion.marks} / {criterion.maximumMarks}</strong>
@@ -3243,8 +3278,9 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
           )}
           {!latestSubmission.gradingStatus && (
             <>
-              {latestSubmission.marksObtained !== null && latestSubmission.marksObtained !== undefined
-                && <span>Score: {latestSubmission.marksObtained} / {assignment.points ?? assignment.maximumMarks ?? '—'}</span>}
+              {(latestSubmission.finalMarks ?? latestSubmission.marksObtained) !== null
+                && (latestSubmission.finalMarks ?? latestSubmission.marksObtained) !== undefined
+                && <span>Marks: {latestSubmission.finalMarks ?? latestSubmission.marksObtained} / {latestSubmission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? 100}</span>}
               {(latestSubmission.reviewComment || latestSubmission.feedback)
                 && <p>{latestSubmission.reviewComment || latestSubmission.feedback}</p>}
             </>
@@ -3352,12 +3388,14 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
 
 function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLearningDataChanged }) {
   const { assignment, submission, status } = entry
-  const isRejected = submission?.reviewStatus === 'rejected'
-  const feedback = submission?.finalFeedback || submission?.aiEvaluation?.overallFeedback || submission?.reviewComment || submission?.feedback
-  const hasScore = submission?.marksObtained !== null
-    && submission?.marksObtained !== undefined
-    && Number.isFinite(Number(submission.marksObtained))
-  const maximumMarks = assignment.points ?? assignment.maximumMarks
+  const reviewStatus = String(submission?.reviewStatus || '').toLowerCase()
+  const isRejected = reviewStatus === 'rejected'
+  const feedback = submission?.reviewComment || submission?.feedback || submission?.finalFeedback || submission?.aiEvaluation?.overallFeedback
+  const marks = submission?.finalMarks ?? submission?.marksObtained
+  const hasScore = marks !== null
+    && marks !== undefined
+    && Number.isFinite(Number(marks))
+  const maximumMarks = submission?.maximumMarks ?? assignment.points ?? assignment.maximumMarks
   const academicResult = getAssignmentAcademicResult(submission, assignment)
   const reviewTone = academicResult?.status === 'Failed'
     ? 'failed'
@@ -3381,12 +3419,15 @@ function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLear
         </header>
         {submission && (
           <div className={`student-assignment-dialog__review is-${reviewTone}`}>
-            <strong>{isRejected ? 'Rejected — resubmission required' : getAssignmentStatusLabel(submission, status)}</strong>
+            <strong>Review status: {getAssignmentStatusLabel(submission, status, assignment)}{isRejected ? ' — resubmission required' : ''}</strong>
             <AssignmentAcademicBadge submission={submission} assignment={assignment} />
             {hasScore && status === 'graded' && !submission.aiEvaluation && (
-              <span>Score: {submission.finalMarks ?? submission.marksObtained}{maximumMarks !== undefined ? ` / ${maximumMarks}` : ''}</span>
+              <span>Marks: {marks} / {maximumMarks ?? 100}</span>
             )}
-            {feedback && !submission.aiEvaluation && <p>{feedback}</p>}
+            {(submission.reviewedAt || submission.reviewDate) && (
+              <span>Reviewed: {formatResultDate(submission.reviewedAt || submission.reviewDate)}</span>
+            )}
+            {feedback && (!submission.aiEvaluation || submission.reviewComment || submission.feedback) && <p>{feedback}</p>}
           </div>
         )}
         <StudentAssignmentPanel
@@ -4282,7 +4323,10 @@ function StudentCourseLearning({
   const [lessonInfoTab, setLessonInfoTab] = useState('overview')
   const [videoOpenSequence, setVideoOpenSequence] = useState(0)
   const [transcriptPlayback, setTranscriptPlayback] = useState({ lessonKey: '', cueIndex: -1 })
-  const [selectedVideoLanguage, setSelectedVideoLanguage] = useState('en')
+  const [selectedVideoLanguage, setSelectedVideoLanguage] = useState(
+    () => getCourseVideoLanguagePreference(course._id),
+  )
+  const [videoLanguagePreferenceError, setVideoLanguagePreferenceError] = useState('')
   const attentionCheckCopy = getAttentionCheckCopy(selectedVideoLanguage)
   const [transcriptSearch, setTranscriptSearch] = useState('')
   const [expandedModules, setExpandedModules] = useState(() => new Set(
@@ -4368,13 +4412,17 @@ function StudentCourseLearning({
   const activeVideoKey = activeEntry
     ? `${String(course._id || '')}:${String(activeEntry.lesson?._id || activeEntry.lessonKey || '')}`
     : ''
-  const activeVideoLanguageVersion = getCourseVideoLanguageVersion(
+  const activeVideoLanguage = resolveCourseVideoLanguage(
     activeEntry?.lesson,
     selectedVideoLanguage,
   )
+  const activeVideoLanguageVersion = getCourseVideoLanguageVersion(
+    activeEntry?.lesson,
+    activeVideoLanguage,
+  )
   const activeVideoUrl = activeVideoLanguageVersion.videoUrl || ''
   const videoSourceKey = activeVideoUrl
-    ? `${activeVideoKey}:${selectedVideoLanguage}:${activeVideoUrl}:${videoOpenSequence}`
+    ? `${activeVideoKey}:${activeVideoLanguage}:${activeVideoUrl}:${videoOpenSequence}`
     : ''
   useEffect(() => {
     setIsVideoSettingsMenuOpen(false)
@@ -4384,21 +4432,31 @@ function StudentCourseLearning({
   }, [videoSourceKey])
 
   const videoMediaFailed = Boolean(videoSourceKey && failedVideoSourceKey === videoSourceKey)
-  const savedTranscriptCues = Array.isArray(activeVideoLanguageVersion.transcriptCues)
-    ? activeVideoLanguageVersion.transcriptCues
+  const activeTranscriptLanguage = resolveCourseTranscriptLanguage(
+    activeEntry?.lesson,
+    selectedVideoLanguage,
+    activeVideoLanguage,
+  )
+  const activeTranscriptLanguageVersion = getCourseVideoLanguageVersion(
+    activeEntry?.lesson,
+    activeTranscriptLanguage,
+  )
+  const transcriptLanguageLabel = VIDEO_LANGUAGE_LABELS[activeTranscriptLanguage || selectedVideoLanguage]
+  const savedTranscriptCues = Array.isArray(activeTranscriptLanguageVersion.transcriptCues)
+    ? activeTranscriptLanguageVersion.transcriptCues
     : EMPTY_TRANSCRIPT_CUES
-  const subtitleCues = Array.isArray(activeVideoLanguageVersion.subtitleCues)
-    ? activeVideoLanguageVersion.subtitleCues
+  const subtitleCues = Array.isArray(activeTranscriptLanguageVersion.subtitleCues)
+    ? activeTranscriptLanguageVersion.subtitleCues
     : EMPTY_TRANSCRIPT_CUES
-  const transcriptText = typeof activeVideoLanguageVersion.transcriptText === 'string'
-    ? activeVideoLanguageVersion.transcriptText
+  const transcriptText = typeof activeTranscriptLanguageVersion.transcriptText === 'string'
+    ? activeTranscriptLanguageVersion.transcriptText
     : ''
   const transcriptCues = useMemo(() => (
     savedTranscriptCues.length
       ? savedTranscriptCues
       : alignTranscriptTextWithCues(transcriptText, subtitleCues)
   ), [savedTranscriptCues, subtitleCues, transcriptText])
-  const configuredTranscriptStartOffset = Number(activeVideoLanguageVersion.transcriptStartOffsetSeconds)
+  const configuredTranscriptStartOffset = Number(activeTranscriptLanguageVersion.transcriptStartOffsetSeconds)
   const transcriptStartOffsetSeconds = Number.isFinite(configuredTranscriptStartOffset)
     && Math.abs(configuredTranscriptStartOffset) <= 43200
     ? configuredTranscriptStartOffset
@@ -4414,16 +4472,19 @@ function StudentCourseLearning({
     .map((block) => block.trim())
     .filter((block) => block && block.toLocaleLowerCase().includes(transcriptSearch.trim().toLocaleLowerCase()))
   const activeTranscriptCueIndex = transcriptPlayback.lessonKey === activeVideoKey
-    && transcriptPlayback.language === selectedVideoLanguage
+    && transcriptPlayback.language === activeTranscriptLanguage
     ? transcriptPlayback.cueIndex
     : findActiveTranscriptCueIndex(transcriptCues, 0, effectiveTranscriptStartOffsetSeconds)
   useEffect(() => {
     pendingVideoLanguageSwitchRef.current = null
-    setSelectedVideoLanguage('en')
     setTranscriptSearch('')
     setIsVideoSettingsMenuOpen(false)
     setIsVideoLanguageOptionsOpen(false)
   }, [activeVideoKey])
+  useEffect(() => {
+    setSelectedVideoLanguage(getCourseVideoLanguagePreference(course._id))
+    setVideoLanguagePreferenceError('')
+  }, [course._id])
   const activeContentItem = allContentItems.find((item) => item._learningKey === activeContentItemId)
   const showCourseCertificate = course.generateCertificate !== false
   const hasCurrentCourseCertificate = String(courseCertificate?.courseId || '') === String(course._id || '')
@@ -4610,22 +4671,31 @@ function StudentCourseLearning({
       setIsVideoLanguageOptionsOpen(false)
       return
     }
+    const nextVideoLanguage = resolveCourseVideoLanguage(activeEntry?.lesson, language)
     const video = videoPlayerRef.current
     const previousSwitch = pendingVideoLanguageSwitchRef.current
-    if (video && activeVideoUrl) {
+    if (video && activeVideoUrl && nextVideoLanguage && nextVideoLanguage !== activeVideoLanguage) {
       const positionSeconds = Number(video.currentTime) || 0
       saveLessonPlaybackPosition(activeEntry, positionSeconds, true, !video.paused)
       pendingVideoLanguageSwitchRef.current = {
         lessonKey: activeVideoKey,
-        language,
+        language: nextVideoLanguage,
         positionSeconds,
         wasPlaying: !video.paused,
       }
-    } else if (previousSwitch?.lessonKey === activeVideoKey) {
-      pendingVideoLanguageSwitchRef.current = { ...previousSwitch, language }
+    } else if (
+      previousSwitch?.lessonKey === activeVideoKey
+      && nextVideoLanguage
+      && nextVideoLanguage !== activeVideoLanguage
+    ) {
+      pendingVideoLanguageSwitchRef.current = { ...previousSwitch, language: nextVideoLanguage }
     } else {
       pendingVideoLanguageSwitchRef.current = null
     }
+    const preferenceSaved = saveCourseVideoLanguagePreference(course._id, language)
+    setVideoLanguagePreferenceError(preferenceSaved
+      ? ''
+      : 'Your language preference could not be saved and may reset when you refresh.')
     setSelectedVideoLanguage(language)
     setFailedVideoSourceKey('')
     setIsVideoSettingsMenuOpen(false)
@@ -4641,10 +4711,10 @@ function StudentCourseLearning({
     )
     setTranscriptPlayback((current) => (
       current.lessonKey === activeVideoKey
-        && current.language === selectedVideoLanguage
+        && current.language === activeTranscriptLanguage
         && current.cueIndex === cueIndex
         ? current
-        : { lessonKey: activeVideoKey, language: selectedVideoLanguage, cueIndex }
+        : { lessonKey: activeVideoKey, language: activeTranscriptLanguage, cueIndex }
     ))
   }
 
@@ -5013,7 +5083,7 @@ function StudentCourseLearning({
     const playback = video?.play()
     if (playback && typeof playback.catch === 'function') {
       playback.catch(() => setAttentionCheckPlaybackError(
-        selectedVideoLanguage === 'fr'
+        activeVideoLanguage === 'fr'
           ? 'La lecture n’a pas pu reprendre. Appuyez sur Lecture dans les commandes vidéo.'
           : 'Playback could not resume. Press play on the video controls.',
       ))
@@ -5061,6 +5131,21 @@ function StudentCourseLearning({
               void finalizeAttentionCheck([], true)
             }
           }, 100)
+          return
+        }
+        if (!notAnswered && response.status === 409 && result.code === 'window_ended') {
+          attentionResponseFinalizationRef.current = ''
+          setAttentionCheckSecondsRemaining(0)
+          setAttentionCheckAnswer([])
+          setAttentionCheckError('')
+          window.setTimeout(() => {
+            if (
+              attentionCheckChallenge?.responseId === responseId
+              && attentionResponseFinalizationRef.current !== responseId
+            ) {
+              void finalizeAttentionCheck([], true)
+            }
+          }, 0)
           return
         }
         throw new Error(result.message || attentionCheckCopy.responseError)
@@ -5353,8 +5438,8 @@ function StudentCourseLearning({
   function getAssignmentReviewStatus(assignment) {
     const submission = getLatestAssignmentSubmission(assignment?._id)
     if (!submission) return 'not-submitted'
-    if (submission.reviewStatus === 'approved') return 'passed'
-    if (submission.reviewStatus === 'rejected') return 'failed'
+    if (submission.reviewStatus === 'approved') return 'approved'
+    if (submission.reviewStatus === 'rejected') return 'rejected'
     if (submission.reviewStatus === 'pending') return 'pending'
     const academicResult = getAssignmentAcademicResult(submission, assignment)
     if (academicResult) return academicResult.status.toLowerCase()
@@ -5364,9 +5449,17 @@ function StudentCourseLearning({
     return 'submitted'
   }
 
+  function getAssignmentHasPassed(assignment) {
+    const submission = getLatestAssignmentSubmission(assignment?._id)
+    return submission?.reviewStatus === 'approved'
+      && getAssignmentAcademicResult(submission, assignment)?.status === 'Passed'
+  }
+
   function getAssignmentSidebarLabel(status) {
-    if (status === 'passed') return 'Passed'
-    if (status === 'failed') return 'Failed'
+    if (status === 'approved') return 'Approved'
+    if (status === 'rejected') return 'Rejected'
+    if (status === 'passed') return 'PASS'
+    if (status === 'failed') return 'FAIL'
     if (status === 'pending') return 'Waiting for Admin review'
     if (status === 'submitted') return 'Submitted'
     return 'Assignment'
@@ -5561,7 +5654,7 @@ function StudentCourseLearning({
     const lessonId = String(entry?.lesson?._id || '')
     const pendingSwitch = pendingVideoLanguageSwitchRef.current
     const restoringLanguage = pendingSwitch?.lessonKey === activeVideoKey
-      && pendingSwitch.language === selectedVideoLanguage
+      && pendingSwitch.language === activeVideoLanguage
     video.currentTime = restoringLanguage
       ? Math.min(pendingSwitch.positionSeconds, Math.max(0, video.duration || pendingSwitch.positionSeconds))
       : 0
@@ -6010,10 +6103,11 @@ function StudentCourseLearning({
                       const assignmentReviewStatus = item.type === 'assignment'
                         ? getAssignmentReviewStatus(item)
                         : ''
-                      const assignmentPassed = assignmentReviewStatus === 'passed'
+                      const assignmentPassed = item.type === 'assignment' && getAssignmentHasPassed(item)
                       const assignmentAwaitingReview = assignmentReviewStatus === 'pending'
                       const assignmentRejected = assignmentReviewStatus === 'rejected'
-                      const assignmentFailed = assignmentReviewStatus === 'failed'
+                      const assignmentFailed = item.type === 'assignment'
+                        && getAssignmentAcademicResult(getLatestAssignmentSubmission(item._id), item)?.status === 'Failed'
                       const isCompleted = (item.type === 'video-lesson' && completedLessonIds.has(String(item._id)))
                         || quizPassed
                         || assignmentPassed
@@ -6084,10 +6178,11 @@ function StudentCourseLearning({
                   const assignmentReviewStatus = item.type === 'assignment'
                     ? getAssignmentReviewStatus(item)
                     : ''
-                  const assignmentPassed = assignmentReviewStatus === 'passed'
+                  const assignmentPassed = item.type === 'assignment' && getAssignmentHasPassed(item)
                   const assignmentAwaitingReview = assignmentReviewStatus === 'pending'
                   const assignmentRejected = assignmentReviewStatus === 'rejected'
-                  const assignmentFailed = assignmentReviewStatus === 'failed'
+                  const assignmentFailed = item.type === 'assignment'
+                    && getAssignmentAcademicResult(getLatestAssignmentSubmission(item._id), item)?.status === 'Failed'
                   const isCompleted = quizPassed || assignmentPassed
                   const isLocked = !isCourseItemAccessible(item)
                   const itemIconClassName = [
@@ -6284,7 +6379,7 @@ function StudentCourseLearning({
                       </div>
                       : activeEntry
                         ? <div className="student-course-learning__no-video">
-                          No {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} video has been uploaded for this lesson.
+                          No video is available in English or French for this lesson.
                         </div>
                         : <div className="student-course-learning__no-video">Select a lesson to view its video.</div>}
                 {videoMediaFailed && (
@@ -6405,7 +6500,13 @@ function StudentCourseLearning({
                 {attentionCheckChallenge && (
                   <form className="student-course-learning__attention-overlay student-course-learning__attention-overlay--question" onSubmit={submitAttentionAnswer} role="dialog" aria-modal="true" aria-labelledby="student-attention-question">
                     <h3 id="student-attention-question">{attentionCheckChallenge.question.prompt}</h3>
-                    <p role="timer" aria-live="off">{attentionCheckCopy.remaining(attentionCheckSecondsRemaining)}</p>
+                    {attentionCheckSecondsRemaining > 0
+                      ? <p role="timer" aria-live="off">
+                        {attentionCheckCopy.remaining(attentionCheckSecondsRemaining)}
+                      </p>
+                      : <p className="student-course-learning__attention-expired" role="status">
+                        {attentionCheckLoading ? attentionCheckCopy.recording : attentionCheckCopy.expired}
+                      </p>}
                     <div className="student-course-learning__attention-options">
                       {attentionCheckChallenge.question.options.map((option, index) => {
                         const multiSelect = attentionCheckChallenge.question.type === 'multiple-select'
@@ -6429,9 +6530,11 @@ function StudentCourseLearning({
                       })}
                     </div>
                     {attentionCheckError && <p role="alert">{attentionCheckError}</p>}
-                    <button type="submit" disabled={attentionCheckLoading || !attentionCheckAnswer.length || attentionCheckSecondsRemaining <= 0}>
-                      {attentionCheckLoading ? attentionCheckCopy.recording : attentionCheckCopy.submit}
-                    </button>
+                    {attentionCheckSecondsRemaining > 0 && (
+                      <button type="submit" disabled={attentionCheckLoading || !attentionCheckAnswer.length}>
+                        {attentionCheckLoading ? attentionCheckCopy.recording : attentionCheckCopy.submit}
+                      </button>
+                    )}
                   </form>
                 )}
                 {attentionCheckError && !attentionCheckChallenge && !attentionCheckLoading && (
@@ -6449,6 +6552,32 @@ function StudentCourseLearning({
                 )}
               </div>
             )}
+            {showVideoPlayer && activeVideoUrl && (
+              <>
+                {(selectedVideoLanguage !== activeVideoLanguage
+                  || selectedVideoLanguage !== activeTranscriptLanguage) && (
+                  <p className="student-course-learning__language-notice" role="status">
+                    {selectedVideoLanguage !== activeVideoLanguage && (
+                      <span>
+                        {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} audio is unavailable for this lesson. Playing {VIDEO_LANGUAGE_LABELS[activeVideoLanguage]} audio.
+                      </span>
+                    )}
+                    {selectedVideoLanguage !== activeTranscriptLanguage && (
+                      <span>
+                        {activeTranscriptLanguage
+                          ? `${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript/subtitles are unavailable. Showing the ${VIDEO_LANGUAGE_LABELS[activeTranscriptLanguage]} transcript.`
+                          : `${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript/subtitles are unavailable for this lesson.`}
+                      </span>
+                    )}
+                  </p>
+                )}
+                {videoLanguagePreferenceError && (
+                  <p className="student-course-learning__language-notice" role="alert">
+                    {videoLanguagePreferenceError}
+                  </p>
+                )}
+              </>
+            )}
             {showVideoPlayer && attentionCheckConfigurationError && (
               <p className="student-course-learning__attention-warning" role="alert">
                 {attentionCheckConfigurationError} The video can still be watched, but attention checks could not be scheduled. Please contact an administrator.
@@ -6460,11 +6589,11 @@ function StudentCourseLearning({
                 <button type="button" onClick={() => {
                   setAttentionCheckPlaybackError('')
                   videoPlayerRef.current?.play()?.catch(() => setAttentionCheckPlaybackError(
-                    selectedVideoLanguage === 'fr'
+                    activeVideoLanguage === 'fr'
                       ? 'La lecture n’a pas pu reprendre. Appuyez sur Lecture dans les commandes vidéo.'
                       : 'Playback could not resume. Press play on the video controls.',
                   ))
-                }}>{selectedVideoLanguage === 'fr' ? 'Reprendre la vidéo' : 'Resume video'}</button>
+                }}>{activeVideoLanguage === 'fr' ? 'Reprendre la vidéo' : 'Resume video'}</button>
               </p>
             )}
             {showVideoPlayer && autoplayBlockedLessonId === String(activeEntry?.lesson?._id || activeEntry?.lessonKey || '') && (
@@ -6582,19 +6711,19 @@ function StudentCourseLearning({
                     <input
                       className="student-course-learning__transcript-search"
                       type="search"
-                      aria-label={`Search ${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript`}
-                      placeholder={`Search ${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript`}
+                      aria-label={`Search ${transcriptLanguageLabel} transcript`}
+                      placeholder={`Search ${transcriptLanguageLabel} transcript`}
                       value={transcriptSearch}
                       onChange={(event) => setTranscriptSearch(event.target.value)}
                     />
                     {!subtitleCues.length && (
                       <p className="student-course-learning__transcript-empty" role="status">
-                        Subtitles are unavailable in {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}.
+                        Subtitles are unavailable in {transcriptLanguageLabel}.
                       </p>
                     )}
                     {transcriptCues.length ? lessonInfoTab === 'transcript' ? (
                       <div
-                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
+                        key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         ref={transcriptScriptRef}
                         className="student-course-learning__transcript-script"
                         aria-label="Video transcript"
@@ -6622,7 +6751,7 @@ function StudentCourseLearning({
                       </div>
                     ) : (
                       <ol
-                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
+                        key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         ref={transcriptCueListRef}
                         className="student-course-learning__transcript-cues"
                         aria-label="Video transcript"
@@ -6651,7 +6780,7 @@ function StudentCourseLearning({
                       </ol>
                     ) : transcriptText ? (
                       <div
-                        key={`${activeVideoKey}:${selectedVideoLanguage}`}
+                        key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         className="student-course-learning__transcript-script"
                         aria-label="Video transcript"
                       >
@@ -6660,7 +6789,7 @@ function StudentCourseLearning({
                           : <p className="student-course-learning__transcript-empty">No transcript matches your search.</p>}
                       </div>
                     ) : <p className="student-course-learning__transcript-empty">
-                      Transcript not available in {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}.
+                      Transcript not available in {transcriptLanguageLabel}.
                     </p>}
                   </section>
                 </div>
@@ -6697,7 +6826,7 @@ function StudentCourseLearning({
                       onLogout={onLogout}
                       onContinueLearning={continueLearning}
                       showHeader
-                      canSubmit={getAssignmentReviewStatus(activeContentItem) !== 'passed'}
+                      canSubmit={!getAssignmentHasPassed(activeContentItem)}
                     />
                   ) : activeEntry?.lesson ? (
                     <section className="student-course-learning__lesson">
@@ -8408,6 +8537,9 @@ function StudentDashboard({
   onSetTheme,
   onAccountUpdated,
 }) {
+  const studentWelcomeId = String(
+    user?.id || user?._id || user?.email?.trim().toLowerCase() || '',
+  )
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const sidebarTimerRef = useRef(null)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
@@ -8421,6 +8553,10 @@ function StudentDashboard({
   const [learningSummaryLoading, setLearningSummaryLoading] = useState(true)
   const [learningSummaryError, setLearningSummaryError] = useState('')
   const [learningSummaryRefresh, setLearningSummaryRefresh] = useState(0)
+  const [welcomeGreeting, setWelcomeGreeting] = useState(
+    () => getStudentWelcomeGreeting(studentWelcomeId),
+  )
+  const welcomeGreetingUserRef = useRef('')
   const location = useLocation()
   const navigate = useNavigate()
   const visibleNavigation = user?.studentType === 'independent'
@@ -8459,6 +8595,15 @@ function StudentDashboard({
     ? user.fullName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
     : 'S'
   const completionPercentage = learningSummary.completionPercentage
+
+  useEffect(() => {
+    if (loading || !studentWelcomeId || welcomeGreetingUserRef.current === studentWelcomeId) {
+      return
+    }
+    welcomeGreetingUserRef.current = studentWelcomeId
+    setWelcomeGreeting(getStudentWelcomeGreeting(studentWelcomeId))
+    recordStudentDashboardVisit(studentWelcomeId)
+  }, [loading, studentWelcomeId])
 
   useEffect(() => {
     if (!profileMenuOpen) return undefined
@@ -8758,7 +8903,7 @@ function StudentDashboard({
               <section className="student-welcome">
                 <div className="student-welcome__copy">
                   <span className="student-eyebrow"><span /> YOUR LEARNING SPACE</span>
-                  <h1>Welcome back, {firstName}!</h1>
+                  <h1>{welcomeGreeting}, {firstName}!</h1>
                   <p>Continue learning, achieve your goals and track your progress.</p>
                   <span className="student-welcome__today"><Icon name="spark" size={16} /> A little progress adds up.</span>
                 </div>

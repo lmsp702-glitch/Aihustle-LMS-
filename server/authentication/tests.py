@@ -462,24 +462,50 @@ class AuthenticationTests(SimpleTestCase):
         collection.return_value.update_one.assert_not_called()
         collection.return_value.insert_one.assert_not_called()
 
-    @override_settings(EMAIL_HOST="smtp.example.com", DEFAULT_FROM_EMAIL="lms@example.com")
-    @patch("authentication.services.send_mail", return_value=1)
+    @override_settings(
+        EMAIL_HOST="smtp.example.com",
+        DEFAULT_FROM_EMAIL="lms@example.com",
+        EMAIL_FROM_NAME="AIHustle LMS",
+        SUPPORT_EMAIL="support@example.com",
+    )
+    @patch("authentication.services.EmailMultiAlternatives")
     @patch("authentication.services.collection")
-    def test_email_verification_code_is_hashed_and_sent(
-        self, collection, send_mail
-    ):
+    def test_email_verification_code_is_hashed_and_sent(self, collection, email_class):
         users, challenges = collection.side_effect = (MagicMock(), MagicMock())
         users.find_one.return_value = None
         challenges.find_one.return_value = None
+        email_class.return_value.send.return_value = 1
 
         retry_after = send_registration_email_code("Learner@Example.com")
 
         stored_challenge = challenges.update_one.call_args.args[1]["$set"]
-        sent_code = re.search(r"\b(\d{6})\b", send_mail.call_args.args[1]).group(1)
+        plain_body = email_class.call_args.kwargs["body"]
+        html_body = email_class.return_value.attach_alternative.call_args.args[0]
+        sent_code = re.search(r"\b(\d{6})\b", plain_body).group(1)
         self.assertEqual(retry_after, 60)
         self.assertEqual(stored_challenge["email"], "learner@example.com")
         self.assertNotEqual(stored_challenge["code_hash"], sent_code)
         self.assertTrue(check_password(sent_code, stored_challenge["code_hash"]))
+        self.assertIn(sent_code, html_body)
+        self.assertEqual(email_class.return_value.attach_alternative.call_args.args[1], "text/html")
+        self.assertIn("expires in 10 minutes", plain_body)
+        self.assertNotIn("<a ", html_body)
+        self.assertEqual(
+            email_class.call_args.kwargs["from_email"],
+            "AIHustle LMS <lms@example.com>",
+        )
+        self.assertEqual(
+            email_class.call_args.kwargs["reply_to"],
+            ["support@example.com"],
+        )
+        self.assertEqual(
+            email_class.call_args.kwargs["headers"]["Precedence"],
+            "transaction",
+        )
+        self.assertEqual(
+            email_class.call_args.kwargs["headers"]["Auto-Submitted"],
+            "auto-generated",
+        )
 
     @patch("authentication.services.collection")
     def test_email_verification_returns_one_time_registration_token(self, collection):
@@ -1047,10 +1073,8 @@ class AuthenticationTests(SimpleTestCase):
         )
 
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(
-            response.json()["message"],
-            "Email verification is not configured on the server.",
-        )
+        self.assertIn("EMAIL_HOST", response.json()["message"])
+        self.assertIn("DEFAULT_FROM_EMAIL", response.json()["message"])
 
     @override_settings(
         EMAIL_HOST="smtp.gmail.com",
@@ -1070,17 +1094,17 @@ class AuthenticationTests(SimpleTestCase):
         EMAIL_USE_TLS=True,
         EMAIL_USE_SSL=False,
     )
-    @patch(
-        "authentication.services.send_mail",
-        side_effect=smtplib.SMTPAuthenticationError(535, b"Invalid credentials"),
-    )
+    @patch("authentication.services.EmailMultiAlternatives")
     @patch("authentication.services.collection")
     def test_registration_email_send_handles_smtp_failure_gracefully(
-        self, collection, send_mail
+        self, collection, email_class
     ):
         users, challenges = collection.side_effect = (MagicMock(), MagicMock())
         users.find_one.return_value = None
         challenges.find_one.return_value = None
+        email_class.return_value.send.side_effect = smtplib.SMTPAuthenticationError(
+            535, b"Invalid credentials"
+        )
 
         response = self.client.post(
             "/api/auth/registration/email/send",
@@ -1103,15 +1127,16 @@ class AuthenticationTests(SimpleTestCase):
         EMAIL_USE_TLS=True,
         EMAIL_USE_SSL=False,
     )
-    @patch("authentication.services.send_mail", return_value=1)
+    @patch("authentication.services.EmailMultiAlternatives")
     @patch("authentication.services.collection")
     def test_registration_email_resend_enforces_cooldown_and_resets_attempts(
-        self, collection, send_mail
+        self, collection, email_class
     ):
         now = datetime.now(timezone.utc)
         users, challenges = collection.side_effect = (MagicMock(), MagicMock())
         users.find_one.return_value = None
         challenges.find_one.return_value = {"sent_at": now - timedelta(seconds=20)}
+        email_class.return_value.send.return_value = 1
 
         response = self.client.post(
             "/api/auth/registration/email/send",
@@ -1121,7 +1146,7 @@ class AuthenticationTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 429)
         self.assertGreaterEqual(response.json()["retryAfterSeconds"], 1)
-        send_mail.assert_not_called()
+        email_class.assert_not_called()
 
         users2, challenges2 = collection.side_effect = (MagicMock(), MagicMock())
         users2.find_one.return_value = None
@@ -1134,7 +1159,7 @@ class AuthenticationTests(SimpleTestCase):
         self.assertEqual(retry_after, 60)
         stored = challenges2.update_one.call_args.args[1]["$set"]
         self.assertEqual(stored["attempts"], 0)
-        send_mail.assert_called_once()
+        email_class.assert_called_once()
 
     @patch("authentication.services.collection")
     def test_registration_email_verify_rejects_expired_and_invalid_codes(self, collection):
@@ -1215,8 +1240,9 @@ class AuthenticationTests(SimpleTestCase):
         EMAIL_HOST_PASSWORD="app-password",
         DEFAULT_FROM_EMAIL="sender@gmail.com",
     )
-    @patch("authentication.services.send_mail", return_value=1)
-    def test_complete_email_verification_and_registration_flow(self, send_mail):
+    @patch("authentication.services.EmailMultiAlternatives")
+    def test_complete_email_verification_and_registration_flow(self, email_class):
+        email_class.return_value.send.return_value = 1
         users_store = {}
         challenges_store = {}
 
@@ -1313,7 +1339,10 @@ class AuthenticationTests(SimpleTestCase):
             )
             self.assertEqual(send_response.status_code, 200)
             self.assertEqual(send_response.json()["retryAfterSeconds"], 60)
-            sent_code = re.search(r"\b(\d{6})\b", send_mail.call_args.args[1]).group(1)
+            sent_code = re.search(
+                r"\b(\d{6})\b",
+                email_class.call_args.kwargs["body"],
+            ).group(1)
 
             bad_verify = self.client.post(
                 "/api/auth/registration/email/verify",

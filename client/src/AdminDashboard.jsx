@@ -1,24 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { CollegesManagement, EnrollmentManagement } from './AdminDataViews.jsx'
-import AdminCourseManagement from './AdminCourseManagement.jsx'
-import AdminAssignmentReviews from './AdminAssignmentReviews.jsx'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
-import IndependentStudentApprovals from './IndependentStudentApprovals.jsx'
-import AdminProgressReports from './AdminProgressReports.jsx'
-import AdminFeedback from './AdminFeedback.jsx'
+import { readStudentFile } from './student-file.js'
 import AdminSupport from './AdminSupport.jsx'
 import NotificationFeed from './NotificationFeed.jsx'
-import AdminSettingsPage from './AdminSettingsPage.jsx'
 import AdminProfilePage from './AdminProfilePage.jsx'
-import { readStudentFile } from './student-file.js'
 import {
   ADMIN_SIDEBAR_AUTO_CLOSE_MS,
   createSidebarAutoCloseController,
 } from './admin-sidebar-timer.js'
 import './AdminDashboard.css'
 import './AdminPageConsistency.css'
+
+const MemoizedCollegesManagement = React.memo(React.lazy(() => (
+  import('./AdminDataViews.jsx').then((module) => ({ default: module.CollegesManagement }))
+)))
+const MemoizedEnrollmentManagement = React.memo(React.lazy(() => (
+  import('./AdminDataViews.jsx').then((module) => ({ default: module.EnrollmentManagement }))
+)))
+const MemoizedAdminCourseManagement = React.memo(React.lazy(() => import('./AdminCourseManagement.jsx')))
+const MemoizedAdminAssignmentReviews = React.memo(React.lazy(() => import('./AdminAssignmentReviews.jsx')))
+const MemoizedIndependentStudentApprovals = React.memo(React.lazy(() => import('./IndependentStudentApprovals.jsx')))
+const MemoizedAdminProgressReports = React.memo(React.lazy(() => import('./AdminProgressReports.jsx')))
+const MemoizedAdminFeedback = React.memo(React.lazy(() => import('./AdminFeedback.jsx')))
+const MemoizedAdminSupport = React.memo(AdminSupport)
+const MemoizedNotificationFeed = React.memo(NotificationFeed)
+const MemoizedAdminSettingsPage = React.memo(React.lazy(() => import('./AdminSettingsPage.jsx')))
+const MemoizedAdminProfilePage = React.memo(AdminProfilePage)
+
+function AdminSectionFallback() {
+  return <div className="admin-loading" role="status">Loading admin section…</div>
+}
 
 const navigation = [
   { id: 'overview', label: 'Overview', group: 'WORKSPACE', icon: '◫' },
@@ -430,7 +443,7 @@ function CourseCompletionChart({ courseCompletion }) {
   )
 }
 
-function RegistrationsTable({ users, emptyMessage }) {
+const RegistrationsTable = React.memo(function RegistrationsTable({ users, emptyMessage }) {
   if (!users.length) {
     return <EmptyState title="No registrations yet">{emptyMessage}</EmptyState>
   }
@@ -455,9 +468,9 @@ function RegistrationsTable({ users, emptyMessage }) {
       </table>
     </div>
   )
-}
+})
 
-function StudentManagementTable({ students, onViewDetails, onViewCodes }) {
+const StudentManagementTable = React.memo(function StudentManagementTable({ students, onViewDetails, onViewCodes }) {
   if (!students.length) {
     return (
       <EmptyState title="No students found">
@@ -515,9 +528,9 @@ function StudentManagementTable({ students, onViewDetails, onViewCodes }) {
       </table>
     </div>
   )
-}
+})
 
-function CourseRegistrationsTable({ courses }) {
+const CourseRegistrationsTable = React.memo(function CourseRegistrationsTable({ courses }) {
   if (!courses.length) {
     return <EmptyState title="No course registrations yet">Created courses will appear here when available.</EmptyState>
   }
@@ -538,7 +551,7 @@ function CourseRegistrationsTable({ courses }) {
       </table>
     </div>
   )
-}
+})
 
 function AdminDashboard({
   user,
@@ -1359,11 +1372,11 @@ function AdminDashboard({
     return () => controller.abort()
   }, [onLogout, selectedStudent, studentDetailsRetry])
 
-  function openStudentDetails(student) {
+  const openStudentDetails = useCallback((student) => {
     setSelectedStudent(student)
-  }
+  }, [])
 
-  async function openStudentReferralCodes(student) {
+  const openStudentReferralCodes = useCallback(async (student) => {
     const requestId = ++referralCodesRequestRef.current
     setReferralCodesStudent(student)
     setReferralCodes([])
@@ -1396,7 +1409,7 @@ function AdminDashboard({
     } finally {
       if (requestId === referralCodesRequestRef.current) setReferralCodesLoading(false)
     }
-  }
+  }, [onLogout])
 
   useEffect(() => {
     if (!reportOpen || reportType !== 'student' || selectedReportStudent) {
@@ -1948,7 +1961,7 @@ function AdminDashboard({
     }
   }
 
-  function selectView(view) {
+  const selectView = useCallback((view) => {
     if (view === 'logout') {
       setProfileOpen(false)
       onLogout()
@@ -1984,7 +1997,18 @@ function AdminDashboard({
       setStudentPage(1)
       setStudentActionMessage('')
     }
-  }
+  }, [navigate, onLogout])
+
+  const handleStudentDetailsOpened = useCallback(() => {
+    setApprovalStudentIdToOpen('')
+  }, [])
+  const handleOpenApprovals = useCallback((studentId) => {
+    setApprovalStudentIdToOpen(typeof studentId === 'string' ? studentId : '')
+    selectView('independent-approvals')
+  }, [selectView])
+  const handleProfileBack = useCallback(() => {
+    selectView('overview')
+  }, [selectView])
 
   function handleMyProfileClick(event) {
     if (event) {
@@ -2890,66 +2914,80 @@ function AdminDashboard({
 
           {visitedViews.has('colleges') && (
             <div hidden={activeView !== 'colleges'}>
-              <CollegesManagement onLogout={onLogout} />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedCollegesManagement onLogout={onLogout} />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('courses') && (
             <div hidden={activeView !== 'courses'}>
-              <AdminCourseManagement onLogout={onLogout} />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedAdminCourseManagement onLogout={onLogout} />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('assignment-reviews') && (
             <div hidden={activeView !== 'assignment-reviews'}>
-              <AdminAssignmentReviews
-                onLogout={onLogout}
-              />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedAdminAssignmentReviews onLogout={onLogout} />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('enrollments') && (
             <div hidden={activeView !== 'enrollments'}>
-              <EnrollmentManagement onLogout={onLogout} />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedEnrollmentManagement onLogout={onLogout} />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('independent-approvals') && (
             <div hidden={activeView !== 'independent-approvals'}>
-              <IndependentStudentApprovals
-                onLogout={onLogout}
-                studentIdToOpen={approvalStudentIdToOpen}
-                onStudentDetailsOpened={() => setApprovalStudentIdToOpen('')}
-              />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedIndependentStudentApprovals
+                  onLogout={onLogout}
+                  studentIdToOpen={approvalStudentIdToOpen}
+                  onStudentDetailsOpened={handleStudentDetailsOpened}
+                />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('complaints') && (
             <div hidden={activeView !== 'complaints'}>
-              <AdminSupport
-                user={user}
-                onLogout={onLogout}
-                isDark={isDark}
-                embedded
-                initialTab={
-                  location.pathname.startsWith('/admin/support') &&
-                  new URLSearchParams(location.search).get('tab') === 'tickets'
-                    ? 'tickets'
-                    : 'complaints'
-                }
-              />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedAdminSupport
+                  user={user}
+                  onLogout={onLogout}
+                  isDark={isDark}
+                  embedded
+                  initialTab={
+                    location.pathname.startsWith('/admin/support') &&
+                    new URLSearchParams(location.search).get('tab') === 'tickets'
+                      ? 'tickets'
+                      : 'complaints'
+                  }
+                />
+              </React.Suspense>
             </div>
           )}
           {visitedViews.has('feedback') && (
             <div hidden={activeView !== 'feedback'}>
-              <AdminFeedback />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedAdminFeedback />
+              </React.Suspense>
             </div>
           )}
 
           {visitedViews.has('profile') && (
             <div hidden={activeView !== 'profile'}>
-              <AdminProfilePage
-                user={user}
-                onAccountUpdated={onAccountUpdated}
-                onLogout={onLogout}
-                isDark={isDark}
-                onBack={() => selectView('overview')}
-              />
+              <React.Suspense fallback={<AdminSectionFallback />}>
+                <MemoizedAdminProfilePage
+                  user={user}
+                  onAccountUpdated={onAccountUpdated}
+                  onLogout={onLogout}
+                  isDark={isDark}
+                  onBack={handleProfileBack}
+                />
+              </React.Suspense>
             </div>
           )}
 
@@ -2963,7 +3001,9 @@ function AdminDashboard({
                 </div>
               </section>
               <section className="admin-panel admin-view-panel">
-                <AdminProgressReports onLogout={onLogout} />
+                <React.Suspense fallback={<AdminSectionFallback />}>
+                  <MemoizedAdminProgressReports onLogout={onLogout} />
+                </React.Suspense>
               </section>
             </div>
           )}
@@ -2977,14 +3017,13 @@ function AdminDashboard({
                 </div>
               </section>
               <section className="admin-panel admin-view-panel">
-                <NotificationFeed
-                  role="main_admin"
-                  onLogout={onLogout}
-                  onOpenApprovals={(studentId) => {
-                    setApprovalStudentIdToOpen(typeof studentId === 'string' ? studentId : '')
-                    selectView('independent-approvals')
-                  }}
-                />
+                <React.Suspense fallback={<AdminSectionFallback />}>
+                  <MemoizedNotificationFeed
+                    role="main_admin"
+                    onLogout={onLogout}
+                    onOpenApprovals={handleOpenApprovals}
+                  />
+                </React.Suspense>
               </section>
             </div>
           )}
@@ -2998,13 +3037,15 @@ function AdminDashboard({
                 </div>
               </section>
               <section className="admin-panel admin-view-panel">
-                <AdminSettingsPage
-                  user={user}
-                  onAccountUpdated={onAccountUpdated}
-                  themePreference={themePreference}
-                  onSetTheme={onSetTheme}
-                  onLogout={onLogout}
-                />
+                <React.Suspense fallback={<AdminSectionFallback />}>
+                  <MemoizedAdminSettingsPage
+                    user={user}
+                    onAccountUpdated={onAccountUpdated}
+                    themePreference={themePreference}
+                    onSetTheme={onSetTheme}
+                    onLogout={onLogout}
+                  />
+                </React.Suspense>
               </section>
             </div>
           )}

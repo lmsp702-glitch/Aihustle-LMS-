@@ -34,10 +34,28 @@ class SubmissionListView(GenericAPIView):
         approval_error = hustler_access_error(request.user)
         if approval_error:
             return Response({"detail": approval_error}, status=status.HTTP_403_FORBIDDEN)
+        protected_fields = {
+            "status",
+            "grade",
+            "feedback",
+            "marks",
+            "marksObtained",
+            "finalMarks",
+            "reviewStatus",
+            "reviewComment",
+            "approvalStatus",
+            "decision",
+        }
+        if request.user.role == "student" and protected_fields.intersection(request.data):
+            return Response(
+                {"detail": "Only a Main Admin can update assignment review status, marks, or feedback."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = SubmissionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         document = serializer.validated_data
         document["student_id"] = request.user.id
+        document["status"] = "submitted"
         document["created_at"] = datetime.now(timezone.utc)
         result = collection("submissions").insert_one(document)
         document["_id"] = result.inserted_id

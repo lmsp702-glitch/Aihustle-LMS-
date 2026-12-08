@@ -1,38 +1,29 @@
 import math
 
 
+ASSIGNMENT_MAXIMUM_MARKS = 100
+ASSIGNMENT_PASSING_MARKS = 75
+
+
 def assignment_submission_is_passed(submission):
     review_status = str(submission.get("reviewStatus") or "").strip().lower()
     if review_status != "approved":
         return False
-    if str(submission.get("status") or "").strip().lower() in {"rejected", "failed"}:
-        return False
-    if submission.get("passed") is False:
-        return False
-
-    academic_status = str(submission.get("academicStatus") or "").strip().lower()
-    if academic_status and academic_status != "passed":
-        return False
-    if submission.get("passed") is not True and academic_status != "passed":
-        return False
 
     marks = submission.get("finalMarks", submission.get("marksObtained"))
-    passing_marks = submission.get("passingMarks", submission.get("passing_marks"))
-    if marks is not None and passing_marks is not None:
+    if marks is not None:
         try:
             marks = float(marks)
-            passing_marks = float(passing_marks)
         except (TypeError, ValueError):
             return False
-        if (
-            not math.isfinite(marks)
-            or not math.isfinite(passing_marks)
-            or marks < 0
-            or passing_marks <= 0
-            or marks < passing_marks
-        ):
+        if not math.isfinite(marks) or not 0 <= marks <= ASSIGNMENT_MAXIMUM_MARKS:
             return False
-    return True
+        return marks >= ASSIGNMENT_PASSING_MARKS
+
+    academic_status = str(submission.get("academicStatus") or "").strip().lower()
+    if academic_status:
+        return academic_status == "passed"
+    return submission.get("passed") is True
 
 
 def calculate_course_progress(activities, enrollment, quiz_attempts, assignment_submissions):

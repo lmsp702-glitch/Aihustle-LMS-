@@ -2864,13 +2864,19 @@ class HustlerApprovalApiTests(SimpleTestCase):
         self.assertNotIn("password_hash", response.content.decode())
 
     @patch("admin_api.approval_views.collection")
-    def test_admin_can_approve_pending_hustler(self, collection):
+    @patch(
+        "admin_api.approval_views.send_account_approved_email",
+        return_value={"status": "sent", "sent": True},
+    )
+    def test_admin_can_approve_pending_hustler(self, send_email, collection):
         student_id = ObjectId()
         users = collection.return_value
         users.find_one_and_update.return_value = {
             "_id": student_id,
             "accountType": "external",
             "role": "student",
+            "fullName": "External Learner",
+            "email": "learner@example.com",
             "approvalStatus": "approved",
         }
 
@@ -2883,12 +2889,33 @@ class HustlerApprovalApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("approved", response.json()["message"])
+        self.assertEqual(response.json()["emailNotificationStatus"], "sent")
+        send_email.assert_called_once()
+        self.assertEqual(send_email.call_args.kwargs["student"]["email"], "learner@example.com")
         criteria = users.find_one_and_update.call_args.args[0]
         self.assertEqual(criteria["approvalStatus"]["$nin"], ["approved", "rejected"])
         update = users.find_one_and_update.call_args.args[1]["$set"]
         self.assertEqual(update["approvalStatus"], "approved")
         self.assertEqual(update["status"], "approved")
         self.assertEqual(update["approvedBy"], str(self.admin_id))
+
+    @patch("admin_api.approval_views.collection")
+    @patch("admin_api.approval_views.send_account_approved_email")
+    def test_repeated_account_approval_does_not_send_another_email(self, send_email, collection):
+        student_id = ObjectId()
+        users = collection.return_value
+        users.find_one_and_update.return_value = None
+        users.find_one.return_value = {"_id": student_id}
+
+        response = self._request(
+            "patch",
+            f"/api/admin/independent-students/{student_id}/approval",
+            {"decision": "approve"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 409)
+        send_email.assert_not_called()
 
     @patch("admin_api.approval_views.collection")
     def test_admin_can_reject_pending_hustler_with_reason(self, collection):
@@ -3662,7 +3689,7 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(review["fileName"], "python_assignment.pdf")
         self.assertEqual(review["status"], "submitted")
         self.assertEqual(review["maximumMarks"], 100)
-        self.assertEqual(review["passingMarks"], 70)
+        self.assertEqual(review["passingMarks"], 75)
         self.assertEqual(review["studentType"], "hustler")
         self.assertEqual(response.json()["summary"], {
             "totalSubmissions": 3,
@@ -3689,11 +3716,20 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["reviews"][0]["maximumMarks"], 100)
-        self.assertEqual(response.json()["reviews"][0]["passingMarks"], 70)
+        self.assertEqual(response.json()["reviews"][0]["passingMarks"], 75)
 
+    @patch(
+        "admin_api.assignment_review_views.send_assignment_review_email",
+        return_value={"status": "sent", "sent": True},
+    )
     @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 100})
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_can_save_manual_marks_feedback_and_decision(self, collection, refresh_course_progress):
+    def test_admin_can_save_manual_marks_feedback_and_decision(
+        self,
+        collection,
+        refresh_course_progress,
+        send_email,
+    ):
         submissions, _policies, policy, stored = self._review_database(collection)
 
         response = self._request(
@@ -3701,7 +3737,7 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
             f"/api/admin/assignment-reviews/{self.submission_id}",
             {
                 "decision": "approved",
-                "marks": 70,
+                "marks": 75,
                 "feedback": "Clear and correct solution.",
             },
             format="json",
@@ -3709,9 +3745,13 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["review"]["status"], "approved")
-        self.assertEqual(response.json()["review"]["marks"], 70)
+        self.assertEqual(response.json()["review"]["marks"], 75)
+        self.assertEqual(response.json()["review"]["result"], "PASS")
         self.assertEqual(response.json()["review"]["feedback"], "Clear and correct solution.")
         self.assertEqual(response.json()["courseProgress"], 100)
+        self.assertEqual(response.json()["emailNotificationStatus"], "sent")
+        send_email.assert_called_once()
+        self.assertEqual(send_email.call_args.kwargs["decision"], "approved")
         stored_update = submissions.find_one_and_update.call_args.args[1]["$set"]
         self.assertEqual(stored_update["reviewedBy"], str(self.admin_id))
         self.assertEqual(stored_update["gradingStatus"], "Admin Reviewed")
@@ -3726,8 +3766,13 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
             str(self.student_id),
             self.enrollment,
             self.course,
+            student=self.student,
         )
 
+    @patch(
+        "admin_api.assignment_review_views.send_assignment_review_email",
+        return_value={"status": "sent", "sent": True},
+    )
     @patch("admin_api.assignment_review_views.create_student_notification")
     @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
     @patch("admin_api.assignment_review_views.collection")
@@ -3736,6 +3781,7 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         collection,
         _refresh_course_progress,
         create_notification,
+        send_email,
     ):
         self._review_database(collection)
 
@@ -3756,10 +3802,21 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(notification["notification_type"], "assignment_rejected")
         self.assertIn("Please correct the calculation output.", notification["message"])
         self.assertIn(str(self.submission_id), notification["event_key"])
+        send_email.assert_called_once()
+        self.assertEqual(send_email.call_args.kwargs["decision"], "rejected")
 
+    @patch(
+        "admin_api.assignment_review_views.send_assignment_review_email",
+        return_value={"status": "sent", "sent": True},
+    )
     @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_can_reject_submission_and_save_marks_and_feedback(self, collection, refresh_course_progress):
+    def test_admin_can_reject_submission_and_save_marks_and_feedback(
+        self,
+        collection,
+        refresh_course_progress,
+        send_email,
+    ):
         submissions, _policies, policy, stored = self._review_database(collection)
 
         response = self._request(
@@ -3774,6 +3831,8 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         )
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["emailNotificationStatus"], "sent")
+        send_email.assert_called_once()
         self.assertEqual(response.json()["review"]["status"], "rejected")
         self.assertEqual(response.json()["review"]["marks"], 42)
         self.assertEqual(
@@ -3786,6 +3845,30 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(policy["failedAttempts"], 1)
         self.assertFalse(policy["hasPassed"])
         self.assertIsNone(policy["lockoutUntil"])
+
+    def test_student_cannot_review_assignment_through_admin_api(self):
+        student = {
+            **self.student,
+            "is_active": True,
+            "status": "approved",
+            "approvalStatus": "approved",
+        }
+        self.admin_document = student
+        token = jwt.encode(
+            {"sub": str(self.student_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        response = self._request(
+            "put",
+            f"/api/admin/assignment-reviews/{self.submission_id}",
+            {"decision": "approved", "marks": 100, "feedback": "Looks good."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
 
     @patch("admin_api.assignment_review_views.urllib.request.urlopen")
     @patch(
@@ -3846,59 +3929,73 @@ class AdminAssignmentReviewApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         submissions.find_one_and_update.assert_not_called()
 
+    @patch(
+        "admin_api.assignment_review_views.send_assignment_review_email",
+        return_value={"status": "sent", "sent": True},
+    )
+    @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
     @patch("admin_api.assignment_review_views.collection")
-    def test_admin_decision_must_match_configured_passing_marks(self, collection):
-        submissions, _policies, policy, _stored = self._review_database(collection)
+    def test_approved_marks_calculate_pass_fail_at_fixed_boundaries(
+        self,
+        collection,
+        _refresh_course_progress,
+        _send_email,
+    ):
+        for marks, expected_result in ((100, "PASS"), (75, "PASS"), (74, "FAIL"), (0, "FAIL")):
+            with self.subTest(marks=marks):
+                self.submission_id = ObjectId()
+                self.submission["_id"] = self.submission_id
+                submissions, _policies, _policy, stored = self._review_database(collection)
+
+                response = self._request(
+                    "put",
+                    f"/api/admin/assignment-reviews/{self.submission_id}",
+                    {"decision": "approved", "marks": marks, "feedback": "Reviewed."},
+                    format="json",
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["review"]["status"], "approved")
+                self.assertEqual(response.json()["review"]["result"], expected_result)
+                update = submissions.find_one_and_update.call_args.args[1]["$set"]
+                self.assertEqual(update["academicStatus"], "Passed" if expected_result == "PASS" else "Failed")
+                self.assertEqual(update["result"], expected_result)
+                self.assertEqual(update["passed"], expected_result == "PASS")
+                self.assertEqual(update["maximumMarks"], 100)
+                self.assertEqual(update["passingMarks"], 75)
+                self.assertEqual(stored["reviewStatus"], "approved")
+
+    @patch(
+        "admin_api.assignment_review_views.send_assignment_review_email",
+        return_value={"status": "sent", "sent": True},
+    )
+    @patch("admin_api.assignment_review_views.refresh_course_progress", return_value={"percentage": 0})
+    @patch("admin_api.assignment_review_views.collection")
+    def test_reject_is_separate_from_academic_result(
+        self,
+        collection,
+        _refresh_course_progress,
+        _send_email,
+    ):
+        submissions, _policies, _policy, stored = self._review_database(collection)
 
         response = self._request(
             "put",
             f"/api/admin/assignment-reviews/{self.submission_id}",
-            {"decision": "approved", "marks": 69, "feedback": "Just below passing."},
+            {"decision": "rejected", "marks": 80, "feedback": "Please revise."},
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("passing mark of 70", response.json()["message"])
-        submissions.find_one_and_update.assert_not_called()
-        self.assertEqual(policy["attemptsUsed"], 0)
-
-    @patch("admin_api.assignment_review_views.collection")
-    def test_admin_requires_passing_marks_to_be_configured(self, collection):
-        self.course["modules"][0]["contentItems"][0].pop("passingMarks")
-        submissions = MagicMock(find_one=MagicMock(return_value=self.submission))
-        collection.side_effect = lambda name: (
-            submissions if name == "submissions" else self._collection_side_effect(name)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["review"]["status"], "rejected")
+        self.assertEqual(response.json()["review"]["result"], "PASS")
+        self.assertEqual(
+            submissions.find_one_and_update.call_args.args[1]["$set"]["reviewStatus"],
+            "rejected",
         )
-
-        response = self._request(
-            "put",
-            f"/api/admin/assignment-reviews/{self.submission_id}",
-            {"decision": "approved", "marks": 87, "feedback": "Review"},
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Configure valid passing marks", response.json()["message"])
-        submissions.find_one_and_update.assert_not_called()
-
-    @patch("admin_api.assignment_review_views.collection")
-    def test_admin_rejects_passing_marks_above_total_marks(self, collection):
-        self.course["modules"][0]["contentItems"][0]["passingMarks"] = 101
-        submissions = MagicMock(find_one=MagicMock(return_value=self.submission))
-        collection.side_effect = lambda name: (
-            submissions if name == "submissions" else self._collection_side_effect(name)
-        )
-
-        response = self._request(
-            "put",
-            f"/api/admin/assignment-reviews/{self.submission_id}",
-            {"decision": "approved", "marks": 100, "feedback": "Reviewed."},
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("Configure valid passing marks", response.json()["message"])
-        submissions.find_one_and_update.assert_not_called()
+        self.assertEqual(stored["academicStatus"], "Passed")
+        self.assertEqual(stored["result"], "PASS")
+        self.assertTrue(stored["passed"])
 
 
 class AdminSettingsApiTests(SimpleTestCase):

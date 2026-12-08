@@ -150,26 +150,20 @@ function AssignmentReviewDialog({ review, onLogout, onClose, onSave, saving }) {
   const [fileBusy, setFileBusy] = useState('')
   const reviewed = ['approved', 'rejected'].includes(String(review.status).toLowerCase())
   const numericMarks = marks === '' ? Number.NaN : Number(marks)
-  const totalMarks = Number(review.maximumMarks)
-  const passingMarks = Number(review.passingMarks)
-  const totalMarksAreValid = Number.isFinite(totalMarks) && totalMarks > 0
-  const passingMarksAreValid = totalMarksAreValid
-    && Number.isFinite(passingMarks)
-    && passingMarks > 0
-    && passingMarks <= totalMarks
+  const totalMarks = 100
+  const passingMarks = 75
   const marksAreValid = Number.isFinite(numericMarks)
     && numericMarks >= 0
-    && totalMarksAreValid
     && numericMarks <= totalMarks
-  const canApprove = marksAreValid && passingMarksAreValid && numericMarks >= passingMarks
-  const canReject = marksAreValid && passingMarksAreValid && numericMarks < passingMarks
-  const canSave = decision === 'approved' ? canApprove : decision === 'rejected' && canReject
+  const canApprove = marksAreValid
+  const canReject = marksAreValid
+  const canSave = marksAreValid && ['approved', 'rejected'].includes(decision)
 
   async function submitReview(event) {
     event.preventDefault()
     setError('')
     if (!canSave) {
-      setError('Enter valid marks, choose the matching decision, and provide feedback before saving.')
+      setError('Enter marks from 0 to 100 and choose Approve or Reject before saving.')
       return
     }
     try {
@@ -228,8 +222,8 @@ function AssignmentReviewDialog({ review, onLogout, onClose, onSave, saving }) {
               <div><dt>Submitted</dt><dd>{formatDateTime(review.submittedAt)}</dd></div>
               <div><dt>File</dt><dd>{review.fileName || 'Filename unavailable'}</dd></div>
               <div><dt>Attempt</dt><dd>{review.attemptNumber ? `${review.attemptNumber} of 3` : 'Not available'}</dd></div>
-              <div><dt>Total marks</dt><dd>{Number.isFinite(totalMarks) ? totalMarks : 'Not configured'}</dd></div>
-              <div><dt>Passing marks</dt><dd>{passingMarksAreValid ? passingMarks : 'Not configured'}</dd></div>
+              <div><dt>Total marks</dt><dd>{totalMarks}</dd></div>
+              <div><dt>Passing marks</dt><dd>{passingMarks}</dd></div>
             </dl>
             <div className="admin-review-file-actions">
               <button type="button" className="admin-button admin-button--secondary" onClick={() => handleFileAction('view')} disabled={Boolean(fileBusy)}>
@@ -246,7 +240,7 @@ function AssignmentReviewDialog({ review, onLogout, onClose, onSave, saving }) {
               <h3>Review result</h3>
               <dl className="admin-review-detail-grid">
                 <div><dt>Status</dt><dd><StatusBadge status={review.status} /></dd></div>
-                <div><dt>Marks awarded</dt><dd>{review.marks ?? '—'} / {review.maximumMarks}</dd></div>
+                <div><dt>Marks awarded</dt><dd>{review.marks ?? '—'} / {totalMarks}</dd></div>
                 <div><dt>Reviewed on</dt><dd>{formatDateTime(review.reviewedAt)}</dd></div>
               </dl>
               <p className="admin-review-feedback-summary">{review.feedback || 'No feedback was recorded.'}</p>
@@ -255,11 +249,11 @@ function AssignmentReviewDialog({ review, onLogout, onClose, onSave, saving }) {
             <form className="admin-review-form" onSubmit={submitReview}>
               <h3>Evaluate submission</h3>
               <label>
-                Marks awarded (out of {totalMarksAreValid ? totalMarks : '—'})
+                Marks awarded (out of {totalMarks})
                 <input
                   type="number"
                   min="0"
-                  max={review.maximumMarks}
+                  max={totalMarks}
                   step="any"
                   required
                   value={marks}
@@ -269,9 +263,9 @@ function AssignmentReviewDialog({ review, onLogout, onClose, onSave, saving }) {
                   }}
                 />
               </label>
-              {!passingMarksAreValid && (
-                <p className="admin-review-inline-error">
-                  Configure passing marks above zero and no higher than total marks in Course Management before reviewing.
+              {marksAreValid && (
+                <p className="admin-review-mark-result">
+                  Academic result: {numericMarks >= passingMarks ? 'PASS' : 'FAIL'}
                 </p>
               )}
               <label>
