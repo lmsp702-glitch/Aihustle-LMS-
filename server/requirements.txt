@@ -7,6 +7,7 @@ django-cors-headers==4.9.0
 djangorestframework==3.18.3
 dnspython==2.9.2
 drf-spectacular==0.30.0
+google-genai==2.34.0
 inflection==0.5.1
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
