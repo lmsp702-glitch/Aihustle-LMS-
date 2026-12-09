@@ -36,8 +36,9 @@
 
 .pending-approval__brand {
   display: flex;
-  height: 38px;
-  align-items: center;
+  height: 48px;
+  flex-direction: column;
+  align-items: flex-start;
   margin: 0 8px 26px;
 }
 
@@ -47,6 +48,18 @@
   max-height: 36px;
   object-fit: contain;
   object-position: left center;
+}
+
+.pending-approval__tagline {
+  align-self: flex-start;
+  margin-top: 5px;
+  padding-left: 2px;
+  color: #111111;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.18em;
+  white-space: nowrap;
 }
 
 .pending-approval__nav-label {
@@ -882,6 +895,10 @@
     width: 120px;
     max-width: none;
     object-position: left;
+  }
+
+  .pending-approval__tagline {
+    display: none;
   }
 
   .pending-approval__nav-label,

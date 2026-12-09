@@ -115,6 +115,7 @@ export default function PendingApprovalDashboard({
           setActiveSection('dashboard')
         }}>
           <img src="/logo.png" alt="aiHustle" />
+          <span className="pending-approval__tagline">LEARN. BUILD. LEAD.</span>
         </a>
         <p className="pending-approval__nav-label">LEARNING SPACE</p>
         <nav className="pending-approval__nav" aria-label="Pending Hustler navigation">

@@ -8755,6 +8755,7 @@ function StudentDashboard({
         {sidebarOpen && (
           <Link className="student-sidebar__brand" to="/student/dashboard" aria-label="aiHustle home">
             <img src="/logo.png" alt="aiHustle" className="student-brand__image" />
+            <span className="student-sidebar__tagline">LEARN. BUILD. LEAD.</span>
           </Link>
         )}
         <p className="student-sidebar__label">LEARNING SPACE</p>
