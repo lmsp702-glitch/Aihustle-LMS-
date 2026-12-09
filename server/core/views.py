@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+from django.http import JsonResponse
+from django.views.decorators.http import require_GET
 from pymongo.errors import PyMongoError
 from drf_spectacular.utils import extend_schema
 from pymongo import ReturnDocument
@@ -12,6 +14,18 @@ from authentication.approval import hustler_access_error
 from core.mongo import parse_object_id, serialize_document
 from core.mongodb import check_mongo_connection, collection
 from core.serializers import HealthSerializer
+
+
+@require_GET
+def backend_root(request):
+    return JsonResponse(
+        {
+            "status": "success",
+            "message": "aiHustle LMS Backend is running",
+            "health": "/api/health/",
+            "docs": "/api/docs/",
+        }
+    )
 
 
 class HealthCheckView(GenericAPIView):

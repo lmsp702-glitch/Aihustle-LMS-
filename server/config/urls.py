@@ -4,10 +4,11 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 
-from core.views import HealthCheckView
+from core.views import HealthCheckView, backend_root
 from support.feedback_views import StudentFeedbackListCreateView
 
 urlpatterns = [
+    path("", backend_root, name="backend-root"),
     path("api/health/", HealthCheckView.as_view(), name="health"),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path(

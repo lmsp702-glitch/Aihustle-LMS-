@@ -888,6 +888,20 @@ class HealthCheckTests(SimpleTestCase):
     def setUp(self):
         self.client = APIClient()
 
+    def test_backend_root_returns_status_json(self):
+        response = self.client.get("/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "status": "success",
+                "message": "aiHustle LMS Backend is running",
+                "health": "/api/health/",
+                "docs": "/api/docs/",
+            },
+        )
+
     @patch("core.views.check_mongo_connection")
     def test_health_returns_json_when_mongo_is_available(self, check_mongo):
         response = self.client.get(
