@@ -182,7 +182,10 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
 }
 
-CORS_ALLOWED_ORIGINS = ["http://localhost:5173"]
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "https://aihustle-lms.vercel.app",
+]
 CORS_ALLOWED_ORIGINS.extend(
     origin.strip()
     for origin in _frontend_origins
