@@ -24,8 +24,11 @@ import { filterCoursesByCategory, getCourseCategoryNames, normalizeCourseCategor
 import { getCourseActivityProgress } from './student-course-progress.js'
 import {
   getStudentWelcomeGreeting,
+  isReturningStudentVisit,
   recordStudentDashboardVisit,
 } from './student-welcome.js'
+import { StudentLanguageProvider, useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import StudentLanguageSelector from './StudentLanguageSelector.jsx'
 import {
   getCourseVideoLanguagePreference,
   getCourseVideoLanguageVersion,
@@ -201,33 +204,33 @@ export function clearStudentDashboardCaches() {
 }
 
 const navigation = [
-  { label: 'Dashboard', icon: 'grid', path: '/student/dashboard' },
-  { label: 'My Courses', icon: 'book', path: '/student/courses' },
-  { label: 'Assignments', icon: 'check', path: '/student/assignments' },
-  { label: 'Grades & Results', icon: 'chart', path: '/student/results' },
-  { label: 'Learning Resources', icon: 'folder', path: '/student/resources' },
-  { label: 'Certificates', icon: 'award', path: '/student/certificates' },
-  { label: 'My Referrals', icon: 'users', path: '/student/referrals' },
-  { label: 'Settings', icon: 'settings', path: '/student/settings' },
-  { label: 'Help Center', icon: 'help', path: '/student/help' },
+  { key: 'nav.dashboard', icon: 'grid', path: '/student/dashboard' },
+  { key: 'nav.courses', icon: 'book', path: '/student/courses' },
+  { key: 'nav.assignments', icon: 'check', path: '/student/assignments' },
+  { key: 'nav.results', icon: 'chart', path: '/student/results' },
+  { key: 'nav.resources', icon: 'folder', path: '/student/resources' },
+  { key: 'nav.certificates', icon: 'award', path: '/student/certificates' },
+  { key: 'nav.referrals', icon: 'users', path: '/student/referrals' },
+  { key: 'nav.settings', icon: 'settings', path: '/student/settings' },
+  { key: 'nav.help', icon: 'help', path: '/student/help' },
 ]
 
 const secondaryPages = {
-  '/student/announcements': { label: 'Notifications', icon: 'bell' },
-  '/student/updates': { label: 'Updates', icon: 'bell' },
-  '/student/purchases': { label: 'My Purchases', icon: 'bookOpen' },
-  '/student/achievements': { label: 'My Achievements', icon: 'award' },
-  '/student/learning-activity': { label: 'Learning Streak', icon: 'chartNoAxesCombined' },
-  '/student/study-companion': { label: 'AI Study Companion', icon: 'spark' },
-  '/student/profile': { label: 'My Profile', icon: 'userRound' },
-  '/student/resources': { label: 'Learning Resources', icon: 'folderOpen' },
+  '/student/announcements': { key: 'nav.notifications', icon: 'bell' },
+  '/student/updates': { key: 'nav.updates', icon: 'bell' },
+  '/student/purchases': { key: 'nav.purchases', icon: 'bookOpen' },
+  '/student/achievements': { key: 'nav.achievements', icon: 'award' },
+  '/student/learning-activity': { key: 'nav.learningActivity', icon: 'chartNoAxesCombined' },
+  '/student/study-companion': { key: 'nav.studyCompanion', icon: 'spark' },
+  '/student/profile': { key: 'nav.profile', icon: 'userRound' },
+  '/student/resources': { key: 'nav.resources', icon: 'folderOpen' },
 }
 
 const stats = [
-  { label: 'Enrolled courses', value: 'enrolledCourses', caption: 'courses in your learning plan', icon: 'book', tone: 'gold' },
-  { label: 'Pending assignments', value: 'pendingAssignments', caption: 'assignments awaiting submission', icon: 'check', tone: 'peach' },
-  { label: 'Completed courses', value: 'completedCourses', caption: 'courses with every lesson complete', icon: 'award', tone: 'mint' },
-  { label: 'Learning streak', value: 'learningStreak', caption: 'consecutive active days', icon: 'spark', tone: 'blue' },
+  { labelKey: 'stats.enrolledCourses', value: 'enrolledCourses', captionKey: 'stats.enrolledCaption', icon: 'book', tone: 'gold' },
+  { labelKey: 'stats.pendingAssignments', value: 'pendingAssignments', captionKey: 'stats.pendingCaption', icon: 'check', tone: 'peach' },
+  { labelKey: 'stats.completedCourses', value: 'completedCourses', captionKey: 'stats.completedCaption', icon: 'award', tone: 'mint' },
+  { labelKey: 'stats.learningStreak', value: 'learningStreak', captionKey: 'stats.streakCaption', icon: 'spark', tone: 'blue' },
 ]
 
 const emptyLearningSummary = {
@@ -243,20 +246,20 @@ const emptyLearningSummary = {
 }
 
 const categories = [
-  { label: 'Digital Marketing', icon: 'chart' },
-  { label: 'Python', icon: 'code' },
-  { label: 'Prompt Engineering', icon: 'spark' },
-  { label: 'UI/UX Design', icon: 'pen' },
-  { label: 'Full Stack Development', icon: 'laptop' },
-  { label: 'Web Development', icon: 'laptop' },
+  { value: 'Digital Marketing', icon: 'chart' },
+  { value: 'Python', icon: 'code' },
+  { value: 'Prompt Engineering', icon: 'spark' },
+  { value: 'UI/UX Design', icon: 'pen' },
+  { value: 'Full Stack Development', icon: 'laptop' },
+  { value: 'Web Development', icon: 'laptop' },
 ]
 
 const tools = [
-  { title: 'Grades & Results', description: 'View your quiz and assignment scores.', icon: 'chart', id: 'student-grades', path: '/student/results' },
-  { title: 'Learning Resources', description: 'Access course notes and learning materials.', icon: 'folder', id: 'student-resources', path: '/student/resources' },
-  { title: 'Certificates', description: 'View and download your earned certificates.', icon: 'award', id: 'student-certificates', path: '/student/certificates' },
-  { title: 'My Profile', description: 'Review your personal and academic details.', icon: 'user', id: 'student-profile', path: '/student/profile' },
-  { title: 'Settings', description: 'Manage your account and preferences.', icon: 'settings', id: 'student-settings', path: '/student/settings' },
+  { titleKey: 'homeSections.toolGradesTitle', descriptionKey: 'homeSections.toolGradesDescription', icon: 'chart', id: 'student-grades', path: '/student/results' },
+  { titleKey: 'homeSections.toolResourcesTitle', descriptionKey: 'homeSections.toolResourcesDescription', icon: 'folder', id: 'student-resources', path: '/student/resources' },
+  { titleKey: 'homeSections.toolCertificatesTitle', descriptionKey: 'homeSections.toolCertificatesDescription', icon: 'award', id: 'student-certificates', path: '/student/certificates' },
+  { titleKey: 'homeSections.toolProfileTitle', descriptionKey: 'homeSections.toolProfileDescription', icon: 'user', id: 'student-profile', path: '/student/profile' },
+  { titleKey: 'homeSections.toolSettingsTitle', descriptionKey: 'homeSections.toolSettingsDescription', icon: 'settings', id: 'student-settings', path: '/student/settings' },
 ]
 
 function Icon({ name, size = 19 }) {
@@ -408,6 +411,7 @@ function StudentRoutePage({ title, children, to, showHeading = false, className 
 }
 
 function StudentCertificatesPage({ onLogout }) {
+  const { t, formatDate } = useStudentLanguage()
   const navigate = useNavigate()
   const initialCache = studentCertificateCache.get(getStudentCertificateCacheKey())
   const [courses, setCourses] = useState(initialCache?.certificates || null)
@@ -424,11 +428,11 @@ function StudentCertificatesPage({ onLogout }) {
       auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
     } catch {
       onLogout()
-      throw new Error('Your saved student session is invalid. Please sign in again.')
+      throw new Error(t('common.sessionInvalid'))
     }
     if (typeof auth?.token !== 'string') {
       onLogout()
-      throw new Error('Your session has ended. Please sign in again.')
+      throw new Error(t('common.sessionEnded'))
     }
     const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
       headers: { Authorization: `Bearer ${auth.token}` },
@@ -436,9 +440,9 @@ function StudentCertificatesPage({ onLogout }) {
     const result = await response.json().catch(() => ({}))
     if (isInvalidSessionResponse(response, result)) {
       onLogout()
-      throw new Error('Your session has ended. Please sign in again.')
+      throw new Error(t('common.sessionEnded'))
     }
-    if (!response.ok) throw new Error(result.message || 'The certificate request could not be completed.')
+    if (!response.ok) throw new Error(result.message || t('certificates.requestError'))
     return result
   }
 
@@ -465,7 +469,7 @@ function StudentCertificatesPage({ onLogout }) {
       if (!request) {
         request = studentRequest('/certificates').then((result) => {
           if (!Array.isArray(result.certificates)) {
-            throw new Error('The server returned invalid certificate data.')
+            throw new Error(t('certificates.invalidDataError'))
           }
           if (cacheKey) {
             studentCertificateCache.set(cacheKey, {
@@ -479,7 +483,7 @@ function StudentCertificatesPage({ onLogout }) {
       }
       setCourses(await request)
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Certificates could not be loaded.')
+      setError(loadError instanceof Error ? loadError.message : t('certificates.loadError'))
     } finally {
       if (!hasCachedData) setIsLoading(false)
       if (cacheKey && studentCertificateRequests.get(cacheKey) === request) {
@@ -504,11 +508,11 @@ function StudentCertificatesPage({ onLogout }) {
         auth = JSON.parse(sessionStorage.getItem('lms.auth') || 'null')
       } catch {
         onLogout()
-        throw new Error('Your saved student session is invalid. Please sign in again.')
+        throw new Error(t('common.sessionInvalid'))
       }
       if (typeof auth?.token !== 'string') {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t('common.sessionEnded'))
       }
       const response = await fetchWithAuth(
         `${API_BASE_URL}/certificates/${encodeURIComponent(certificate.id)}/pdf${download ? '?download=true' : ''}`,
@@ -519,9 +523,9 @@ function StudentCertificatesPage({ onLogout }) {
       const result = response.ok ? null : await response.json().catch(() => ({}))
       if (isInvalidSessionResponse(response, result)) {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t('common.sessionEnded'))
       }
-      if (!response.ok) throw new Error(result?.message || 'The certificate PDF could not be opened.')
+      if (!response.ok) throw new Error(result?.message || t('certificates.pdfOpenError'))
 
       const objectUrl = URL.createObjectURL(await response.blob())
       if (download) {
@@ -538,7 +542,7 @@ function StudentCertificatesPage({ onLogout }) {
         setPreview(certificate)
       }
     } catch (certificateError) {
-      setError(certificateError instanceof Error ? certificateError.message : 'The certificate PDF could not be opened.')
+      setError(certificateError instanceof Error ? certificateError.message : t('certificates.pdfOpenError'))
     } finally {
       setActiveCertificate('')
     }
@@ -580,21 +584,21 @@ function StudentCertificatesPage({ onLogout }) {
 
   function getRequirementStatus(requirement) {
     if (requirement.type === 'assignment') {
-      return requirement.status === 'awaiting-review' ? 'Awaiting Admin review'
-        : requirement.status === 'resubmit' ? 'Resubmit required' : 'Not submitted'
+      return requirement.status === 'awaiting-review' ? t('certificates.statuses.awaitingReview')
+        : requirement.status === 'resubmit' ? t('certificates.statuses.resubmitRequired') : t('certificates.statuses.notSubmitted')
     }
-    if (requirement.type === 'quiz') return 'Pass required'
-    if (requirement.type === 'profile') return 'Update profile'
-    if (requirement.type === 'course') return 'Admin setup required'
-    return 'Not completed'
+    if (requirement.type === 'quiz') return t('certificates.statuses.passRequired')
+    if (requirement.type === 'profile') return t('certificates.statuses.updateProfile')
+    if (requirement.type === 'course') return t('certificates.statuses.adminSetupRequired')
+    return t('certificates.statuses.notCompleted')
   }
 
   return (
-    <StudentRoutePage title="Certificates" className="student-certificates-page">
+    <StudentRoutePage title={t('certificates.title')} className="student-certificates-page">
       <header className="student-certificates__hero">
         <div className="student-certificates__hero-copy">
-          <h1>Certificates</h1>
-          <p>Your course completion certificates, all in one place.</p>
+          <h1>{t('certificates.title')}</h1>
+          <p>{t('certificates.subtitle')}</p>
           <span aria-hidden="true" />
         </div>
         <div className="student-certificates__hero-art" aria-hidden="true">
@@ -604,11 +608,11 @@ function StudentCertificatesPage({ onLogout }) {
           <span className="student-certificates__leaf student-certificates__leaf--two" />
         </div>
       </header>
-      <section className="student-certificates__summary" aria-label="Certificate summary">
+      <section className="student-certificates__summary" aria-label={t('certificates.summaryAria')}>
         {[
-          { label: 'Certificates Earned', count: earnedCourses.length, icon: 'award', tone: 'gold' },
-          { label: 'In Progress', count: inProgressCourses.length, icon: 'bookOpen', tone: 'green' },
-          { label: 'Total Courses', count: certificateCourses.length, icon: 'spark', tone: 'amber' },
+          { label: t('certificates.certificatesEarned'), count: earnedCourses.length, icon: 'award', tone: 'gold' },
+          { label: t('certificates.inProgress'), count: inProgressCourses.length, icon: 'bookOpen', tone: 'green' },
+          { label: t('certificates.totalCourses'), count: certificateCourses.length, icon: 'spark', tone: 'amber' },
         ].map((stat) => (
           <div className="student-certificates__summary-card" key={stat.label}>
             <span className={`student-certificates__summary-icon is-${stat.tone}`}><Icon name={stat.icon} size={25} /></span>
@@ -627,25 +631,25 @@ function StudentCertificatesPage({ onLogout }) {
       </section>
       {error && <p className="student-certificates__error" role="alert">{error}</p>}
       {hasCertificateData && certificateCourses.length === 0
-        ? <EmptyState icon="award" title="No enrolled courses yet" description="Certificate status will appear here after you enroll in a course." />
+        ? <EmptyState icon="award" title={t('courses.noEnrolledTitle')} description={t('courses.noEnrolledDescription')} />
         : <div className="student-certificates__columns" aria-busy={!hasCertificateData && isLoading}>
             <section className="student-certificates__panel student-certificates__panel--earned" aria-labelledby="student-certificates-earned-title">
               <header className="student-certificates__panel-heading">
                 <span className="student-certificates__panel-icon"><Icon name="award" size={34} /></span>
-                <div><h2 id="student-certificates-earned-title">Earned Certificates</h2><p>Courses you have successfully completed.</p></div>
+                <div><h2 id="student-certificates-earned-title">{t('certificates.earnedTitle')}</h2><p>{t('certificates.earnedSubtitle')}</p></div>
                 {hasCertificateData
-                  ? <span className="student-certificates__count">{earnedCourses.length} {earnedCourses.length === 1 ? 'Certificate' : 'Certificates'}</span>
+                  ? <span className="student-certificates__count">{earnedCourses.length} {earnedCourses.length === 1 ? t('certificates.certificateSingular') : t('certificates.certificatePlural')}</span>
                   : isLoading
                     ? <span className="student-certificates__count student-certificates__count-skeleton" aria-hidden="true"><i className="student-certificates__skeleton-shape" /></span>
-                    : <span className="student-certificates__count">Unavailable</span>}
+                    : <span className="student-certificates__count">{t('common.unavailable')}</span>}
               </header>
               <div className="student-certificates__earned-list">
                 <label className="student-certificates__earned-search">
                   <span aria-hidden="true"><Icon name="search" size={16} /></span>
                   <input
                     type="search"
-                    aria-label="Search earned certificates by course name"
-                    placeholder="Search by course name"
+                    aria-label={t('certificates.searchAria')}
+                    placeholder={t('certificates.searchPlaceholder')}
                     value={earnedSearch}
                     onChange={(event) => setEarnedSearch(event.target.value)}
                   />
@@ -653,17 +657,17 @@ function StudentCertificatesPage({ onLogout }) {
                 {!hasCertificateData && isLoading
                   ? [0, 1].map((skeleton) => <EarnedCertificateSkeleton key={skeleton} />)
                   : !hasCertificateData
-                    ? <p className="student-certificates__panel-empty">Certificate data could not be loaded.</p>
+                    ? <p className="student-certificates__panel-empty">{t('certificates.unavailableMessage')}</p>
                     : matchingEarnedCourses.length ? matchingEarnedCourses.map((course) => (
                   <article className="student-certificates__earned-item" key={course.courseId}>
                     <div className="student-certificates__certificate-art" aria-hidden="true">
-                      <small>aiHustle</small><strong>Certificate</strong><span>of Completion</span><Icon name="award" size={22} />
+                      <small>{t('certificates.artBrand')}</small><strong>{t('certificates.artTitle')}</strong><span>{t('certificates.artSubtitle')}</span><Icon name="award" size={22} />
                     </div>
                     <div className="student-certificates__earned-copy">
                       <h3>{course.courseName}</h3>
-                      <span className="student-certificates__completed"><Icon name="check" size={13} />Completed</span>
-                      <p><Icon name="clock" size={14} />Completed on {new Date(course.certificate.completedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                      <p><Icon name="clipboardCheck" size={14} />Certificate ID: {course.certificate.certificateId}</p>
+                      <span className="student-certificates__completed"><Icon name="check" size={13} />{t('certificates.completedBadge')}</span>
+                      <p><Icon name="clock" size={14} />{t('certificates.completedOn', { date: formatDate(course.certificate.completedAt, { day: 'numeric', month: 'short', year: 'numeric' }) })}</p>
+                      <p><Icon name="clipboardCheck" size={14} />{t('certificates.certificateId', { id: course.certificate.certificateId })}</p>
                     </div>
                     <div className="student-certificates__earned-actions">
                       <button
@@ -672,7 +676,7 @@ function StudentCertificatesPage({ onLogout }) {
                         disabled={activeCertificate === course.certificate.id}
                         onClick={() => openCertificate(course.certificate, false)}
                       >
-                        <Icon name="search" size={15} />Preview
+                        <Icon name="search" size={15} />{t('certificates.preview')}
                       </button>
                       <button
                         type="button"
@@ -680,30 +684,30 @@ function StudentCertificatesPage({ onLogout }) {
                         disabled={activeCertificate === course.certificate.id}
                         onClick={() => openCertificate(course.certificate, true)}
                       >
-                        <Icon name="arrow" size={15} />Download PDF
+                        <Icon name="arrow" size={15} />{t('certificates.downloadPdf')}
                       </button>
                     </div>
                   </article>
                 )) : earnedSearch.trim()
-                  ? <p className="student-certificates__panel-empty">No certificates found</p>
-                  : <p className="student-certificates__panel-empty">Completed courses will appear here once certificates are earned.</p>}
+                  ? <p className="student-certificates__panel-empty">{t('certificates.noSearchMatches')}</p>
+                  : <p className="student-certificates__panel-empty">{t('certificates.emptyEarned')}</p>}
               </div>
             </section>
             <section className="student-certificates__panel student-certificates__panel--progress" aria-labelledby="student-certificates-progress-title">
               <header className="student-certificates__panel-heading">
                 <span className="student-certificates__panel-icon"><Icon name="clock" size={34} /></span>
-                <div><h2 id="student-certificates-progress-title">In Progress</h2><p>Complete the remaining activities to earn your certificate.</p></div>
+                <div><h2 id="student-certificates-progress-title">{t('certificates.inProgressTitle')}</h2><p>{t('certificates.inProgressSubtitle')}</p></div>
                 {hasCertificateData
-                  ? <span className="student-certificates__count">{inProgressCourses.length} {inProgressCourses.length === 1 ? 'Course' : 'Courses'}</span>
+                  ? <span className="student-certificates__count">{inProgressCourses.length} {inProgressCourses.length === 1 ? t('certificates.courseSingular') : t('certificates.coursePlural')}</span>
                   : isLoading
                     ? <span className="student-certificates__count student-certificates__count-skeleton" aria-hidden="true"><i className="student-certificates__skeleton-shape" /></span>
-                    : <span className="student-certificates__count">Unavailable</span>}
+                    : <span className="student-certificates__count">{t('common.unavailable')}</span>}
               </header>
               <div className="student-certificates__progress-list">
                 {!hasCertificateData && isLoading
                   ? [0, 1].map((skeleton) => <InProgressCertificateSkeleton key={skeleton} />)
                   : !hasCertificateData
-                    ? <p className="student-certificates__panel-empty">Certificate data could not be loaded.</p>
+                    ? <p className="student-certificates__panel-empty">{t('certificates.unavailableMessage')}</p>
                     : inProgressCourses.length ? inProgressCourses.map((course) => {
                   const percentage = Math.max(0, Math.min(100, Number(course.progress?.percentage) || 0))
                   const pendingRequirements = course.pendingRequirements || []
@@ -723,7 +727,7 @@ function StudentCertificatesPage({ onLogout }) {
                         <div className="student-certificates__course-progress-copy">
                           <h3>{course.courseName}</h3>
                           <div className="student-certificates__progress-meter">
-                            <span role="progressbar" aria-label={`${course.courseName} completion`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
+                            <span role="progressbar" aria-label={t('certificates.completionAria', { course: course.courseName })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
                               <i style={{ width: `${percentage}%` }} />
                             </span>
                             <strong>{percentage}%</strong>
@@ -733,15 +737,15 @@ function StudentCertificatesPage({ onLogout }) {
                           className="student-certificates__course-arrow"
                           type="button"
                           aria-label={firstIncomplete
-                            ? `Continue ${course.courseName}: ${firstIncomplete.title}`
-                            : `Open ${course.courseName}`}
+                            ? t('certificates.continueCourseAria', { course: course.courseName, title: firstIncomplete.title })
+                            : t('certificates.openCourseAria', { course: course.courseName })}
                           onClick={() => continueCourse(course, pendingRequirements)}
                         >
                           <Icon name="arrow" size={17} />
                         </button>
                       </div>
                       <div className="student-certificates__remaining">
-                        <strong>Remaining requirement:</strong>
+                        <strong>{t('certificates.remainingRequirement')}</strong>
                         {pendingRequirements.length ? (
                           <ul>
                             {pendingRequirements.slice(0, 2).map((requirement, index) => (
@@ -752,21 +756,26 @@ function StudentCertificatesPage({ onLogout }) {
                               </li>
                             ))}
                           </ul>
-                        ) : <p>Course requirements are being checked.</p>}
-                        {pendingRequirements.length > 2 && <small className="student-certificates__more-requirements">+{pendingRequirements.length - 2} more requirements</small>}
-                        <span className="student-certificates__task-count">{pendingRequirements.length} {pendingRequirements.length === 1 ? 'task' : 'tasks'} required</span>
+                        ) : <p>{t('courseLearning.requirementsBeingChecked')}</p>}
+                        {pendingRequirements.length > 2 && <small className="student-certificates__more-requirements">{t('certificates.moreRequirements', { count: pendingRequirements.length - 2 })}</small>}
+                        <span className="student-certificates__task-count">
+                          {t('certificates.tasksRequired', {
+                            count: pendingRequirements.length,
+                            unit: pendingRequirements.length === 1 ? t('certificates.taskSingular') : t('certificates.taskPlural'),
+                          })}
+                        </span>
                       </div>
                     </article>
                   )
-                }) : <p className="student-certificates__panel-empty">All enrolled courses have earned certificates.</p>}
+                }) : <p className="student-certificates__panel-empty">{t('certificates.allEarned')}</p>}
               </div>
             </section>
           </div>}
       {preview && previewUrlRef.current && (
-        <div className="student-certificate-preview" role="dialog" aria-modal="true" aria-label={`Certificate preview for ${preview.courseName}`}>
+        <div className="student-certificate-preview" role="dialog" aria-modal="true" aria-label={t('certificates.previewAria', { course: preview.courseName })}>
           <div className="student-certificate-preview__panel">
-            <header><strong>{preview.courseName}</strong><button type="button" onClick={closePreview} aria-label="Close certificate preview">×</button></header>
-            <iframe title={`Certificate for ${preview.courseName}`} src={`${previewUrlRef.current}#view=Fit`} />
+            <header><strong>{preview.courseName}</strong><button type="button" onClick={closePreview} aria-label={t('certificates.closePreviewAria')}>×</button></header>
+            <iframe title={t('certificates.iframeTitle', { course: preview.courseName })} src={`${previewUrlRef.current}#view=Fit`} />
           </div>
         </div>
       )}
@@ -1407,34 +1416,38 @@ function getAssignmentAcademicResult(submission, assignment) {
   }
 }
 
-function formatAssignmentTimeRemaining(attemptState, now = Date.now()) {
+function formatAssignmentTimeRemaining(attemptState, now = Date.now(), t) {
   const deadlineAt = new Date(attemptState?.deadlineAt || '').getTime()
   if (!Number.isFinite(deadlineAt)) return ''
   const remainingMs = deadlineAt - now
-  if (remainingMs <= 0) return 'Deadline passed'
+  if (remainingMs <= 0) return t ? t('assignments.deadlinePassed') : 'Deadline passed'
   const totalMinutes = Math.floor(remainingMs / 60_000)
   const days = Math.floor(totalMinutes / 1440)
   const hours = Math.floor((totalMinutes % 1440) / 60)
   const minutes = totalMinutes % 60
-  if (days > 0) return `${days}d ${hours}h remaining`
-  if (hours > 0) return `${hours}h ${minutes}m remaining`
-  return `${minutes}m remaining`
+  if (days > 0) return t ? t('assignments.remainingDaysHours', { days, hours }) : `${days}d ${hours}h remaining`
+  if (hours > 0) return t ? t('assignments.remainingHoursMinutes', { hours, minutes }) : `${hours}h ${minutes}m remaining`
+  return t ? t('assignments.remainingMinutes', { minutes }) : `${minutes}m remaining`
 }
 
-function formatAssignmentDeadline(attemptState, fallbackDueDate, now = Date.now()) {
+function formatAssignmentDeadline(attemptState, fallbackDueDate, now = Date.now(), t, formatDate) {
   if (!attemptState?.deadlineAt) {
-    return fallbackDueDate ? `Due: ${formatResultDate(fallbackDueDate)}` : 'No due date'
+    return fallbackDueDate
+      ? (t ? t('assignments.dueWithDate', { date: formatResultDate(fallbackDueDate, formatDate) }) : `Due: ${formatResultDate(fallbackDueDate, formatDate)}`)
+      : (t ? t('assignments.noDueDate') : 'No due date')
   }
   const deadline = new Date(attemptState.deadlineAt)
-  if (Number.isNaN(deadline.getTime())) return 'Deadline unavailable'
-  return `${deadline.toLocaleDateString()} · ${formatAssignmentTimeRemaining(attemptState, now)}`
+  if (Number.isNaN(deadline.getTime())) return t ? t('assignments.deadlineUnavailable') : 'Deadline unavailable'
+  const formattedDeadline = formatDate ? formatDate(deadline) : deadline.toLocaleDateString()
+  return `${formattedDeadline} · ${formatAssignmentTimeRemaining(attemptState, now, t)}`
 }
 
 function AssignmentAcademicBadge({ submission, assignment }) {
+  const { t } = useStudentLanguage()
   const result = getAssignmentAcademicResult(submission, assignment)
   if (!result) return null
   const isPassed = result.status === 'Passed'
-  const label = isPassed ? 'PASS' : 'FAIL'
+  const label = isPassed ? t('assignments.pass') : t('assignments.fail')
   return (
     <span
       className={`student-assignment-academic-result is-${isPassed ? 'passed' : 'failed'}`}
@@ -1467,35 +1480,49 @@ function getAssignmentRecordStatus(submission) {
   return 'pending'
 }
 
-function getAssignmentStatusLabel(submission, status, assignment) {
-  const isHustlerAssignment = Boolean(submission?.attemptState || assignment?.attemptState)
-  if (!isHustlerAssignment) {
-    if (submission?.reviewStatus === 'approved') return 'Approved'
-    if (submission?.reviewStatus === 'rejected') return 'Rejected'
-    if (submission?.reviewStatus === 'pending') return 'Pending'
-    if (submission?.gradingStatus) return submission.gradingStatus
-    if (status === 'graded') return 'Approved'
-    return status === 'submitted' ? 'Submitted' : 'Pending'
-  }
-  if (submission?.reviewStatus === 'approved') return 'Approved'
-  if (submission?.reviewStatus === 'rejected') return 'Rejected'
-  if (submission?.reviewStatus === 'pending') return 'Pending'
-  if (status === 'graded') return getAssignmentAcademicResult(submission)?.status || 'Reviewed'
-  return status === 'submitted' ? 'Waiting for Admin review' : 'Not submitted'
+function translateGradingStatus(gradingStatus, t) {
+  if (!gradingStatus) return ''
+  return t ? t(`assignments.gradingStatuses.${gradingStatus}`, undefined, gradingStatus) : gradingStatus
 }
 
-function getAssignmentWorkflowStatusLabel(submission) {
-  if (!submission?.attemptState) {
-    if (submission?.reviewStatus === 'approved') return 'Approved'
-    if (submission?.reviewStatus === 'rejected') return 'Rejected'
-    if (submission?.reviewStatus === 'pending') return 'Pending'
-    if (submission?.gradingStatus) return submission.gradingStatus
-    return 'Submitted'
+function getAssignmentStatusLabel(submission, status, assignment, t) {
+  const isHustlerAssignment = Boolean(submission?.attemptState || assignment?.attemptState)
+  if (!isHustlerAssignment) {
+    if (submission?.reviewStatus === 'approved') return t ? t('assignments.approved') : 'Approved'
+    if (submission?.reviewStatus === 'rejected') return t ? t('assignments.rejected') : 'Rejected'
+    if (submission?.reviewStatus === 'pending') return t ? t('assignments.pending') : 'Pending'
+    if (submission?.gradingStatus) return translateGradingStatus(submission.gradingStatus, t)
+    if (status === 'graded') return t ? t('assignments.approved') : 'Approved'
+    return status === 'submitted'
+      ? (t ? t('assignments.submitted') : 'Submitted')
+      : (t ? t('assignments.pending') : 'Pending')
   }
-  if (submission?.reviewStatus === 'approved') return 'Approved'
-  if (submission?.reviewStatus === 'rejected') return 'Rejected'
-  if (submission?.reviewStatus === 'pending') return 'Pending'
-  return 'Waiting for Admin review'
+  if (submission?.reviewStatus === 'approved') return t ? t('assignments.approved') : 'Approved'
+  if (submission?.reviewStatus === 'rejected') return t ? t('assignments.rejected') : 'Rejected'
+  if (submission?.reviewStatus === 'pending') return t ? t('assignments.pending') : 'Pending'
+  if (status === 'graded') {
+    const academic = getAssignmentAcademicResult(submission)?.status
+    if (academic === 'Passed') return t ? t('assignments.passed') : 'Passed'
+    if (academic === 'Failed') return t ? t('assignments.failed') : 'Failed'
+    return t ? t('assignments.reviewed') : 'Reviewed'
+  }
+  return status === 'submitted'
+    ? (t ? t('assignments.waitingForAdminReview') : 'Waiting for Admin review')
+    : (t ? t('assignments.notSubmitted') : 'Not submitted')
+}
+
+function getAssignmentWorkflowStatusLabel(submission, t) {
+  if (!submission?.attemptState) {
+    if (submission?.reviewStatus === 'approved') return t ? t('assignments.approved') : 'Approved'
+    if (submission?.reviewStatus === 'rejected') return t ? t('assignments.rejected') : 'Rejected'
+    if (submission?.reviewStatus === 'pending') return t ? t('assignments.pending') : 'Pending'
+    if (submission?.gradingStatus) return translateGradingStatus(submission.gradingStatus, t)
+    return t ? t('assignments.submitted') : 'Submitted'
+  }
+  if (submission?.reviewStatus === 'approved') return t ? t('assignments.approved') : 'Approved'
+  if (submission?.reviewStatus === 'rejected') return t ? t('assignments.rejected') : 'Rejected'
+  if (submission?.reviewStatus === 'pending') return t ? t('assignments.pending') : 'Pending'
+  return t ? t('assignments.waitingForAdminReview') : 'Waiting for Admin review'
 }
 
 function getLatestEnrollmentsByCourse(enrollments) {
@@ -1587,34 +1614,35 @@ function getCachedStudentAssignmentRows() {
   return createStudentAssignmentRows(courseResults)
 }
 
-function getDashboardAssignmentStatus(entry) {
+function getDashboardAssignmentStatus(entry, t) {
   if (!entry.assignment?.attemptState && !entry.submission?.attemptState) {
     const gradingStatus = entry.submission?.gradingStatus
     const academicResult = getAssignmentAcademicResult(entry.submission, entry.assignment)
-    if (!gradingStatus && academicResult) return { label: 'Evaluated', tone: 'evaluated' }
+    if (!gradingStatus && academicResult) return { label: t ? t('assignments.evaluated') : 'Evaluated', tone: 'evaluated' }
     if (gradingStatus) {
       if (['AI Graded', 'Re-evaluation Requested', 'Human Review', 'Final Result'].includes(gradingStatus)) {
-        return { label: gradingStatus, tone: 'evaluated' }
+        return { label: translateGradingStatus(gradingStatus, t), tone: 'evaluated' }
       }
-      if (gradingStatus === 'AI Grading Failed') return { label: gradingStatus, tone: 'rejected' }
-      return { label: gradingStatus, tone: 'submitted' }
+      if (gradingStatus === 'AI Grading Failed') return { label: translateGradingStatus(gradingStatus, t), tone: 'rejected' }
+      return { label: translateGradingStatus(gradingStatus, t), tone: 'submitted' }
     }
     const reviewStatus = entry.submission?.reviewStatus
-    if (!entry.submission) return { label: 'Pending', tone: 'pending' }
-    if (reviewStatus === 'approved') return { label: 'Evaluated', tone: 'approved' }
-    if (reviewStatus === 'rejected') return { label: 'Rejected', tone: 'rejected' }
-    if (reviewStatus === 'pending') return { label: 'Pending', tone: 'pending' }
-    return { label: 'Submitted', tone: 'submitted' }
+    if (!entry.submission) return { label: t ? t('assignments.pending') : 'Pending', tone: 'pending' }
+    if (reviewStatus === 'approved') return { label: t ? t('assignments.evaluated') : 'Evaluated', tone: 'approved' }
+    if (reviewStatus === 'rejected') return { label: t ? t('assignments.rejected') : 'Rejected', tone: 'rejected' }
+    if (reviewStatus === 'pending') return { label: t ? t('assignments.pending') : 'Pending', tone: 'pending' }
+    return { label: t ? t('assignments.submitted') : 'Submitted', tone: 'submitted' }
   }
   const reviewStatus = entry.submission?.reviewStatus
-  if (!entry.submission) return { label: 'Not submitted', tone: 'pending' }
-  if (reviewStatus === 'approved') return { label: 'Approved', tone: 'approved' }
-  if (reviewStatus === 'rejected') return { label: 'Rejected', tone: 'rejected' }
-  if (reviewStatus === 'pending') return { label: 'Pending', tone: 'pending' }
-  return { label: 'Waiting for Admin review', tone: 'submitted' }
+  if (!entry.submission) return { label: t ? t('assignments.notSubmitted') : 'Not submitted', tone: 'pending' }
+  if (reviewStatus === 'approved') return { label: t ? t('assignments.approved') : 'Approved', tone: 'approved' }
+  if (reviewStatus === 'rejected') return { label: t ? t('assignments.rejected') : 'Rejected', tone: 'rejected' }
+  if (reviewStatus === 'pending') return { label: t ? t('assignments.pending') : 'Pending', tone: 'pending' }
+  return { label: t ? t('assignments.waitingForAdminReview') : 'Waiting for Admin review', tone: 'submitted' }
 }
 
 function StudentDashboardUpcomingAssignments({ onLogout }) {
+  const { t, formatDate } = useStudentLanguage()
   const cachedAssignments = getCachedStudentAssignmentRows()
   const [assignments, setAssignments] = useState(cachedAssignments || [])
   const [hasAssignmentData, setHasAssignmentData] = useState(cachedAssignments !== null)
@@ -1635,7 +1663,7 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
         }
       } catch (loadError) {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Assignments could not be loaded.')
+          setError(loadError instanceof Error ? loadError.message : t('assignments.loadError'))
         }
       } finally {
         if (active) setLoading(false)
@@ -1643,12 +1671,12 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
     }
     void loadAssignments()
     return () => { active = false }
-  }, [onLogout, retry])
+  }, [onLogout, retry, t])
 
   const visibleAssignments = [...assignments]
     .sort((left, right) => {
       const priority = (entry) => {
-        const status = getDashboardAssignmentStatus(entry).tone
+        const status = getDashboardAssignmentStatus(entry, t).tone
         return status === 'passed' ? 2 : status === 'submitted' ? 1 : 0
       }
       const priorityDifference = priority(left) - priority(right)
@@ -1676,17 +1704,17 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
       ) : !hasAssignmentData && error ? null : assignments.length === 0 ? (
         <EmptyState
           icon="check"
-          title="No assignments yet"
-          description="Assignments from your enrolled courses will appear here."
+          title={t('assignments.noAssignmentsYetTitle')}
+          description={t('assignments.noAssignmentsYetDescription')}
         />
       ) : visibleAssignments.map((entry) => {
-        const status = getDashboardAssignmentStatus(entry)
-        const dueDateLabel = formatAssignmentDeadline(entry.assignment.attemptState, entry.assignment.dueDate)
+        const status = getDashboardAssignmentStatus(entry, t)
+        const dueDateLabel = formatAssignmentDeadline(entry.assignment.attemptState, entry.assignment.dueDate, Date.now(), t, formatDate)
         return (
           <Link className="student-dashboard-assignment" key={entry.key} to="/student/assignments">
             <span className="student-dashboard-assignment__icon"><Icon name="file" size={18} /></span>
             <span className="student-dashboard-assignment__copy">
-              <strong>{entry.assignment.title || 'Assignment'}</strong>
+              <strong>{entry.assignment.title || t('common.assignment')}</strong>
               <span>{entry.courseName}</span>
               <small>{dueDateLabel}</small>
               <AssignmentAcademicBadge submission={entry.submission} assignment={entry.assignment} />
@@ -1702,7 +1730,7 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
       })}
       {hasAssignmentData && assignments.length > 3 && (
         <Link className="student-dashboard-assignment-list__more" to="/student/assignments">
-          View all assignments <Icon name="arrow" size={15} />
+          {t('assignments.viewAllAssignments')} <Icon name="arrow" size={15} />
         </Link>
       )}
       {!hasAssignmentData && error && (
@@ -1711,7 +1739,7 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
           type="button"
           onClick={() => setRetry((current) => current + 1)}
         >
-          Try again
+          {t('common.tryAgain')}
         </button>
       )}
     </div>
@@ -1719,6 +1747,7 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
 }
 
 function StudentResourcesPage({ onLogout }) {
+  const { t } = useStudentLanguage()
   const navigate = useNavigate()
   const [initialRecommendationCache] = useState(getCachedStudentRecommendations)
   const [recommendations, setRecommendations] = useState(initialRecommendationCache?.data.recommendations || [])
@@ -1754,7 +1783,7 @@ function StudentResourcesPage({ onLogout }) {
       })
       .catch((error) => {
         if (active && error?.name !== 'AbortError') {
-          setRecommendationsError(error instanceof Error ? error.message : 'Course recommendations could not be loaded.')
+          setRecommendationsError(error instanceof Error ? error.message : t('resources.loadError'))
         }
       })
       .finally(() => {
@@ -1766,7 +1795,7 @@ function StudentResourcesPage({ onLogout }) {
     return () => {
       active = false
     }
-  }, [onLogout, recommendationsRetryCount])
+  }, [onLogout, recommendationsRetryCount, t])
 
   useEffect(() => {
     const refreshLearningData = () => {
@@ -1794,27 +1823,27 @@ function StudentResourcesPage({ onLogout }) {
   }, [])
 
   const noRecommendationsMessage = !recommendationSummary
-    ? 'Recommendations are not available right now.'
+    ? t('resources.unavailableRightNow')
     : recommendationSummary.availableCourseCount === 0
-      ? 'There are no courses currently available. Check back when new courses are published.'
-      : 'No additional published courses are currently available to recommend.'
+      ? t('resources.noCoursesPublished')
+      : t('resources.noAdditionalCourses')
 
   return (
     <div className="student-resource-library">
       <header className="student-resource-library__intro">
-        <p className="student-resource-library__eyebrow">YOUR LEARNING LIBRARY</p>
-        <h1>Learning Resources</h1>
-        <p>Explore courses selected to help you take your next learning step.</p>
+        <p className="student-resource-library__eyebrow">{t('resources.eyebrow')}</p>
+        <h1>{t('resources.title')}</h1>
+        <p>{t('resources.subtitle')}</p>
       </header>
 
       <section className="student-resource-library__section" aria-labelledby="student-recommended-courses-title">
         <header className="student-resource-library__section-heading">
           <div>
-            <h2 id="student-recommended-courses-title">Recommended Courses</h2>
-            <p>Discover courses selected from the learning catalog for your next step.</p>
+            <h2 id="student-recommended-courses-title">{t('resources.recommendedHeading')}</h2>
+            <p>{t('resources.recommendedSubtitle')}</p>
           </div>
         </header>
-        <div className="student-recommendations" aria-label="Recommended Courses">
+        <div className="student-recommendations" aria-label={t('resources.recommendedAria')}>
           {recommendationsError && (
             <div className="student-resource-library__error" role="alert">
               <span>{recommendationsError}</span>
@@ -1826,15 +1855,15 @@ function StudentResourcesPage({ onLogout }) {
                   setRecommendationsRetryCount((count) => count + 1)
                 }}
               >
-                Try again
+                {t('common.tryAgain')}
               </button>
             </div>
           )}
           {recommendationsRefreshing && (
-            <p className="student-recommendations__state" role="status" aria-busy="true">Updating recommendations…</p>
+            <p className="student-recommendations__state" role="status" aria-busy="true">{t('resources.updating')}</p>
           )}
           {recommendationsLoading ? (
-            <div className="student-recommendations__grid" role="status" aria-label="Loading recommended courses" aria-busy="true">
+            <div className="student-recommendations__grid" role="status" aria-label={t('resources.loadingAria')} aria-busy="true">
               {[0, 1, 2].map((item) => (
                 <article className="student-resource-recommendation-card student-resource-recommendation-card--skeleton" key={item} aria-hidden="true">
                   <span className="student-page-skeleton student-resource-recommendation-card__skeleton-thumbnail" />
@@ -1853,14 +1882,20 @@ function StudentResourcesPage({ onLogout }) {
                 const benefits = getCourseFieldValues(course, ['practicalBenefits', 'benefits'])
                 const learningObjectives = getCourseFieldValues(course, ['learningObjectives', 'learningOutcomes'])
                 const thumbnailUrl = course.thumbnailUrl || course.thumbnail_url
-                const title = course.title || course.name || 'Course'
+                const title = course.title || course.name || t('common.course')
+                const categoryDisplay = course.category
+                  ? t(`categories.items.${course.category}`, undefined, course.category)
+                  : ''
+                const difficultyDisplay = course.difficulty
+                  ? t(`courses.difficulties.${course.difficulty}`, undefined, course.difficulty)
+                  : ''
                 return (
                   <article className="student-resource-recommendation-card" key={course.id}>
                     {thumbnailUrl ? (
                       <img
                         className="student-resource-recommendation-card__thumbnail"
                         src={thumbnailUrl}
-                        alt={`${title} course thumbnail`}
+                        alt={t('courses.thumbnailAlt', { title })}
                       />
                     ) : (
                       <div className="student-resource-recommendation-card__thumbnail student-resource-recommendation-card__thumbnail--fallback" aria-hidden="true">
@@ -1868,42 +1903,41 @@ function StudentResourcesPage({ onLogout }) {
                       </div>
                     )}
                     <div className="student-resource-recommendation-card__topline">
-                      <span>Recommended</span>
-                      <span>{[course.category, course.difficulty].filter(Boolean).join(' · ')}</span>
+                      <span>{t('resources.recommendedBadge')}</span>
+                      <span>{[categoryDisplay, difficultyDisplay].filter(Boolean).join(' · ')}</span>
                     </div>
                     <h3>{title}</h3>
                     {course.description && <p className="student-resource-recommendation-card__description">{course.description}</p>}
                     <p className="student-resource-recommendation-card__duration">
-                      Estimated duration: {course.estimatedDurationMinutes > 0
-                        ? course.estimatedDurationMinutes >= 60
-                          ? `${Math.floor(course.estimatedDurationMinutes / 60)} hr${course.estimatedDurationMinutes >= 120 ? 's' : ''}${course.estimatedDurationMinutes % 60 ? ` ${course.estimatedDurationMinutes % 60} min` : ''}`
-                          : `${course.estimatedDurationMinutes} min`
-                        : 'Not listed by the course'}
+                      {t('resources.estimatedDuration')}{' '}
+                      {course.estimatedDurationMinutes > 0
+                        ? formatCourseDuration(course.estimatedDurationMinutes, t)
+                        : t('resources.notListedByCourse')}
                     </p>
                     <div className="student-resource-recommendation-card__connection">
-                      <strong>Why this course is recommended</strong>
-                      <p>{course.why || 'Recommendation details are not available for this course.'}</p>
+                      <strong>{t('resources.whyRecommended')}</strong>
+                      <p>{course.why || t('resources.whyUnavailable')}</p>
                     </div>
                     {learningObjectives.length > 0 && (
                       <section>
-                        <h4>What you can learn</h4>
+                        <h4>{t('resources.whatYouCanLearn')}</h4>
                         <ul>{learningObjectives.map((objective) => <li key={objective}>{objective}</li>)}</ul>
                       </section>
                     )}
                     <section>
-                      <h4>Skills you can gain</h4>
+                      <h4>{t('resources.skillsYouCanGain')}</h4>
                       {skills.length ? (
                         <div className="student-resource-recommendation-card__skills">
                           {skills.map((skill) => <span className="student-resource-recommendation-card__skill" key={skill}>{skill}</span>)}
                         </div>
-                      ) : <p>Course skills have not been listed yet.</p>}
+                      ) : <p>{t('resources.skillsNotListed')}</p>}
                     </section>
                     <section>
-                      <h4>Benefits and practical applications</h4>
+                      <h4>{t('resources.benefitsHeading')}</h4>
                       {benefits.length > 0 ? (
                         <ul>{benefits.map((benefit) => <li key={benefit}>{benefit}</li>)}</ul>
                       ) : (
-                        <p>Benefits and practical applications have not been listed by the course.</p>
+                        <p>{t('resources.benefitsNotListed')}</p>
                       )}
                     </section>
                     <button
@@ -1911,7 +1945,7 @@ function StudentResourcesPage({ onLogout }) {
                       className="student-resource-recommendation-card__explore"
                       onClick={() => navigate(`/student/course/${encodeURIComponent(course.id)}`)}
                     >
-                      Explore Course
+                      {t('resources.exploreCourse')}
                     </button>
                   </article>
                 )
@@ -1928,6 +1962,7 @@ function StudentResourcesPage({ onLogout }) {
 }
 
 function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
+  const { t, formatDate } = useStudentLanguage()
   const [initialAssignments] = useState(getCachedStudentAssignmentRows)
   const [assignments, setAssignments] = useState(initialAssignments || [])
   const [hasAssignmentData, setHasAssignmentData] = useState(initialAssignments !== null)
@@ -1955,7 +1990,7 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
           hasAssignmentDataRef.current = true
         }
       } catch (loadError) {
-        if (active) setError(loadError instanceof Error ? loadError.message : 'Assignments could not be loaded.')
+        if (active) setError(loadError instanceof Error ? loadError.message : t('assignments.loadError'))
       } finally {
         if (active) {
           setIsLoading(false)
@@ -1964,7 +1999,7 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
     }
     void loadAssignments()
     return () => { active = false }
-  }, [onLogout, refreshToken])
+  }, [onLogout, refreshToken, t])
 
   useEffect(() => {
     const refresh = () => {
@@ -2028,20 +2063,20 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
   }
 
   const filters = [
-    { key: 'all', label: hasAssignmentData ? `All Assignments (${counts.all})` : 'All Assignments' },
-    { key: 'pending', label: hasAssignmentData ? `Pending (${counts.pending})` : 'Pending' },
-    { key: 'submitted', label: hasAssignmentData ? `Awaiting Review (${counts.submitted})` : 'Awaiting Review' },
-    { key: 'graded', label: hasAssignmentData ? `Graded (${counts.graded})` : 'Graded' },
+    { key: 'all', label: hasAssignmentData ? t('assignments.allAssignmentsCount', { count: counts.all }) : t('assignments.allAssignments') },
+    { key: 'pending', label: hasAssignmentData ? t('assignments.pendingCount', { count: counts.pending }) : t('assignments.pending') },
+    { key: 'submitted', label: hasAssignmentData ? t('assignments.awaitingReviewCount', { count: counts.submitted }) : t('assignments.awaitingReview') },
+    { key: 'graded', label: hasAssignmentData ? t('assignments.gradedCount', { count: counts.graded }) : t('assignments.graded') },
   ]
 
   return (
-    <StudentRoutePage eyebrow="STAY ON TRACK" title="Assignments" className="student-assignments-page">
+    <StudentRoutePage eyebrow={t('assignments.stayOnTrackEyebrow')} title={t('assignments.pageTitle')} className="student-assignments-page">
       <div className="student-assignments">
         <header className="student-assignments__header">
           <div className="student-assignments__heading">
-            <span className="student-assignments__eyebrow">Stay on Track</span>
-            <h1>Your Assignments</h1>
-            <p>View, submit, and track your course assignments.</p>
+            <span className="student-assignments__eyebrow">{t('assignments.stayOnTrack')}</span>
+            <h1>{t('assignments.yourAssignments')}</h1>
+            <p>{t('assignments.subtitle')}</p>
           </div>
           <svg className="student-assignments__illustration" viewBox="0 0 300 160" aria-hidden="true">
             <path d="M232 147c0 0 18-54-14-90 11-12 14-21 13-35l-26-2-27 17-14 36-15 12 14 31 69-2Z" fill="#AAD0B6" opacity="0.7"/>
@@ -2065,12 +2100,12 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
           </svg>
         </header>
 
-        <div className="student-assignments__stats" aria-label="Assignment summary">
+        <div className="student-assignments__stats" aria-label={t('assignments.summaryAria')}>
           {[
-            { label: 'Total Assignments', value: counts.all, icon: 'check' },
-            { label: 'Pending', value: counts.pending, icon: 'clock', tone: 'amber' },
-            { label: 'Awaiting Review', value: counts.submitted, icon: 'check', tone: 'green' },
-            { label: 'Graded', value: counts.graded, icon: 'award', tone: 'purple' },
+            { label: t('assignments.totalAssignments'), value: counts.all, icon: 'check' },
+            { label: t('assignments.pending'), value: counts.pending, icon: 'clock', tone: 'amber' },
+            { label: t('assignments.awaitingReview'), value: counts.submitted, icon: 'check', tone: 'green' },
+            { label: t('assignments.graded'), value: counts.graded, icon: 'award', tone: 'purple' },
           ].map((stat) => (
             <article className="student-assignments__stat" key={stat.label}>
               <span className={`student-assignments__stat-icon${stat.tone ? ` student-assignments__stat-icon--${stat.tone}` : ''}`}>
@@ -2091,7 +2126,7 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
         {error && <p className="student-assignments__error" role="alert">{error}</p>}
 
         <div className="student-assignments__toolbar">
-          <div className="student-assignments__tabs" role="tablist" aria-label="Assignment filters">
+          <div className="student-assignments__tabs" role="tablist" aria-label={t('assignments.filtersAria')}>
             {filters.map((filter) => (
               <button
                 type="button"
@@ -2106,15 +2141,15 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
             ))}
           </div>
           <label className="student-assignments__filter">
-            <select aria-label="Filter by course" value={selectedCourseId} onChange={(event) => setSelectedCourseId(event.target.value)}>
-              <option value="all">All Courses</option>
+            <select aria-label={t('assignments.filterByCourseAria')} value={selectedCourseId} onChange={(event) => setSelectedCourseId(event.target.value)}>
+              <option value="all">{t('assignments.allCourses')}</option>
               {courses.map(([courseId, courseName]) => <option value={courseId} key={courseId}>{courseName}</option>)}
             </select>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.5 10 12.5 15 7.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
           </label>
         </div>
 
-        <div className="student-assignments__list" aria-label="Assignments list" aria-busy={isLoading}>
+        <div className="student-assignments__list" aria-label={t('assignments.listAria')} aria-busy={isLoading}>
           {isLoading ? (
             [0, 1, 2].map((item) => (
               <article className="student-assignment-item student-assignment-item--skeleton" key={item} aria-hidden="true">
@@ -2134,8 +2169,8 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
           ) : !hasAssignmentData ? null : visibleAssignments.length === 0 ? (
             <p className="student-assignments__empty">
               {assignments.length === 0
-                ? 'Assignments from your enrolled courses will appear here.'
-                : 'No assignments match these filters.'}
+                ? t('assignments.noAssignmentsYetDescription')
+                : t('assignments.noMatchingFilters')}
             </p>
           ) : visibleAssignments.map((entry) => {
             const { assignment, submission, status } = entry
@@ -2147,8 +2182,14 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
             const hasMarks = marks !== null
               && marks !== undefined
               && Number.isFinite(Number(marks))
-            const statusLabel = getAssignmentStatusLabel(submission, status, assignment)
-            const actionLabel = failed ? 'Resubmit' : status === 'graded' ? 'View Details' : status === 'submitted' ? 'View Submission' : 'View & Submit'
+            const statusLabel = getAssignmentStatusLabel(submission, status, assignment, t)
+            const actionLabel = failed
+              ? t('assignments.resubmitAction')
+              : status === 'graded'
+                ? t('assignments.viewDetailsAction')
+                : status === 'submitted'
+                  ? t('assignments.viewSubmissionAction')
+                  : t('assignments.viewAndSubmitAction')
             const statusTone = isHustlerAssignment
               ? passed ? 'approved' : failed ? 'rejected' : reviewStatus === 'pending' ? 'pending' : status === 'submitted' ? 'submitted' : 'pending'
               : failed ? 'rejected' : status === 'graded' ? 'graded' : status
@@ -2157,13 +2198,13 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
                 <div className="student-assignment-item__meta">
                   <span className="student-assignment-item__icon"><Icon name="book" size={16} /></span>
                   <div>
-                    <h2>{assignment.title || 'Assignment'}</h2>
+                    <h2>{assignment.title || t('common.assignment')}</h2>
                     <p>{entry.courseName}</p>
                   </div>
                 </div>
                 <div className="student-assignment-item__due">
                   <Icon name="clock" size={14} />
-                  <span>{formatAssignmentDeadline(assignment.attemptState, assignment.dueDate)}</span>
+                  <span>{formatAssignmentDeadline(assignment.attemptState, assignment.dueDate, Date.now(), t, formatDate)}</span>
                 </div>
                 <span className="student-assignment-item__status-stack">
                   <span className={`student-assignment-item__status is-${statusTone}`}>
@@ -2176,7 +2217,10 @@ function StudentAssignmentsPage({ onLogout, onLearningDataChanged }) {
                 </span>
                 {status === 'graded' && hasMarks ? (
                   <span className="student-assignment-item__score">
-                    Score: {marks} / {submission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? '—'}
+                    {t('assignments.scoreLabel', {
+                      marks,
+                      max: submission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? '—',
+                    })}
                   </span>
                 ) : <span className="student-assignment-item__score-placeholder" aria-hidden="true" />}
                 <button
@@ -2217,11 +2261,12 @@ function getAttemptScore(attempt) {
     : null
 }
 
-function formatResultDate(value) {
+function formatResultDate(value, formatDate) {
   const date = value ? new Date(value) : null
-  return date && Number.isFinite(date.getTime())
-    ? date.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
-    : '—'
+  if (!date || !Number.isFinite(date.getTime())) return '—'
+  return formatDate
+    ? formatDate(date, { month: 'short', day: '2-digit', year: 'numeric' })
+    : date.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
 }
 
 function getCachedStudentResults() {
@@ -2253,9 +2298,9 @@ function getCachedStudentResults() {
   }
 }
 
-function StudentResultsTableSkeleton() {
+function StudentResultsTableSkeleton({ ariaLabel = 'Loading results' }) {
   return (
-    <div className="student-results__table-wrap student-results__skeleton-wrap" role="status" aria-label="Loading results" aria-busy="true">
+    <div className="student-results__table-wrap student-results__skeleton-wrap" role="status" aria-label={ariaLabel} aria-busy="true">
       <table className="student-results__table" aria-hidden="true">
         <thead><tr>{[0, 1, 2, 3, 4, 5].map((cell) => <th key={cell}><span className="student-page-skeleton student-results__skeleton-heading" /></th>)}</tr></thead>
         <tbody>{[0, 1, 2].map((row) => (
@@ -2269,6 +2314,7 @@ function StudentResultsTableSkeleton() {
 }
 
 function StudentResultsPage({ onLogout }) {
+  const { t, formatDate } = useStudentLanguage()
   const navigate = useNavigate()
   const [progressRefresh, setProgressRefresh] = useState(0)
   const [initialResults] = useState(getCachedStudentResults)
@@ -2462,29 +2508,29 @@ function StudentResultsPage({ onLogout }) {
         <div className="student-results__heading">
           <span className="student-results__hero-icon"><Icon name="award" size={27} /></span>
           <div>
-            <h1>Your Grades &amp; Results</h1>
-            <p>Track your performance and view your results</p>
+            <h1>{t('results.title')}</h1>
+            <p>{t('results.subtitle')}</p>
           </div>
         </div>
         <label className="student-results__filter">
-          <span className="sr-only">Filter results by course</span>
+          <span className="sr-only">{t('results.filterByCourseSr')}</span>
           <select value={selectedCourseId} onChange={(event) => setSelectedCourseId(event.target.value)}>
-            <option value="all">All Courses</option>
+            <option value="all">{t('results.allCourses')}</option>
             {courseRows.map((course) => <option key={course.courseId} value={course.courseId}>{course.course.title}</option>)}
           </select>
         </label>
       </header>
 
-      <section className="student-results__summary" aria-label="Learning results summary">
+      <section className="student-results__summary" aria-label={t('results.summaryAria')}>
         <button className="student-results__summary-card is-blue" type="button" onClick={() => navigate('/student/courses')}>
           <span className="student-results__summary-icon"><Icon name="bookOpen" size={25} /></span>
-          <span><strong>{hasResultsData ? courseRows.length : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>Enrolled Courses</small></span>
+          <span><strong>{hasResultsData ? courseRows.length : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>{t('results.enrolledCourses')}</small></span>
         </button>
         <article className="student-results__summary-card is-green">
           <span className="student-results__summary-icon"><Icon name="check" size={23} /></span>
           <span>
             <strong>{hasResultsData ? `${overallProgress}%` : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong>
-            <small>Overall Progress</small>
+            <small>{t('results.overallProgress')}</small>
             <i>{hasResultsData || loading
               ? <b className={!hasResultsData ? 'student-page-skeleton' : ''} style={{ width: hasResultsData ? `${overallProgress}%` : '100%' }} />
               : null}</i>
@@ -2492,21 +2538,21 @@ function StudentResultsPage({ onLogout }) {
         </article>
         <article className="student-results__summary-card is-purple">
           <span className="student-results__summary-icon"><Icon name="spark" size={23} /></span>
-          <span><strong>{hasResultsData ? (averageScore === null ? '—' : `${averageScore}%`) : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>Average Score</small></span>
+          <span><strong>{hasResultsData ? (averageScore === null ? '—' : `${averageScore}%`) : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>{t('results.averageScore')}</small></span>
         </article>
         <button className="student-results__summary-card is-orange" type="button" onClick={() => navigate('/student/certificates')}>
           <span className="student-results__summary-icon"><Icon name="award" size={25} /></span>
-          <span><strong>{hasCertificatesData ? earnedCertificates.length : certificatesLoading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>Certificates Earned</small></span>
+          <span><strong>{hasCertificatesData ? earnedCertificates.length : certificatesLoading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong><small>{t('results.certificatesEarned')}</small></span>
         </button>
       </section>
 
       <section className="student-results__content">
-        <nav className="student-results__tabs" aria-label="Results categories">
+        <nav className="student-results__tabs" aria-label={t('results.categoriesAria')}>
           {[
-            ['courses', 'Course Results'],
-            ['assignments', 'Assignments'],
-            ['quizzes', 'Quizzes'],
-            ['certificates', 'Certificates'],
+            ['courses', t('results.tabCourses')],
+            ['assignments', t('results.tabAssignments')],
+            ['quizzes', t('results.tabQuizzes')],
+            ['certificates', t('results.tabCertificates')],
           ].map(([tab, label]) => (
             <button
               key={tab}
@@ -2520,12 +2566,12 @@ function StudentResultsPage({ onLogout }) {
           ))}
         </nav>
         {error && <p className="student-results__error" role="alert">{error}</p>}
-        {loading && !hasResultsData ? <StudentResultsTableSkeleton /> : hasResultsData ? (
+        {loading && !hasResultsData ? <StudentResultsTableSkeleton ariaLabel={t('results.loadingAria')} /> : hasResultsData ? (
           <div className="student-results__table-wrap">
             {activeTab === 'courses' && (
               visibleCourses.length
                 ? <table className="student-results__table">
-                    <thead><tr><th>Course</th><th>Progress</th><th>Average Score</th><th>Status</th><th>Last Attempt</th><th><span className="sr-only">Course actions</span></th></tr></thead>
+                    <thead><tr><th>{t('results.colCourse')}</th><th>{t('results.colProgress')}</th><th>{t('results.colAverageScore')}</th><th>{t('results.colStatus')}</th><th>{t('results.colLastAttempt')}</th><th><span className="sr-only">{t('results.colCourseActions')}</span></th></tr></thead>
                     <tbody>{visibleCourses.map((course) => (
                       <tr key={course.courseId}>
                         <td>
@@ -2535,31 +2581,31 @@ function StudentResultsPage({ onLogout }) {
                                 ? <img src={course.course.thumbnailUrl} alt="" />
                                 : <Icon name="bookOpen" size={21} />}
                             </span>
-                            <button type="button" onClick={() => openCourse(course.courseId)}>{course.course.title || 'Course'}</button>
+                            <button type="button" onClick={() => openCourse(course.courseId)}>{course.course.title || t('common.course')}</button>
                           </div>
                         </td>
                         <td>
                           <div className="student-results__progress">
                             <span>
                               <small>{course.progress}%</small>
-                              <small>{course.completedActivityCount} of {course.totalActivityCount} activities</small>
+                              <small>{t('courses.activitiesCount', { completed: course.completedActivityCount, total: course.totalActivityCount })}</small>
                             </span>
                             <i><b className={course.status === 'completed' ? 'is-completed' : ''} style={{ width: `${course.progress}%` }} /></i>
                           </div>
                         </td>
                         <td><strong className="student-results__score">{course.averageScore === null ? '—' : `${course.averageScore}%`}</strong></td>
-                        <td><span className={`student-results__status is-${course.status}`}><Icon name={course.status === 'completed' ? 'check' : 'clock'} size={14} />{course.status === 'completed' ? 'Completed' : course.status === 'not-started' ? 'Not Started' : 'In Progress'}</span></td>
-                        <td>{formatResultDate(course.lastAttempt)}</td>
-                        <td><button className="student-results__details" type="button" onClick={() => openCourse(course.courseId)}>View Details <Icon name="arrow" size={15} /></button></td>
+                        <td><span className={`student-results__status is-${course.status}`}><Icon name={course.status === 'completed' ? 'check' : 'clock'} size={14} />{course.status === 'completed' ? t('courses.completed') : course.status === 'not-started' ? t('courses.notStarted') : t('courses.inProgress')}</span></td>
+                        <td>{formatResultDate(course.lastAttempt, formatDate)}</td>
+                        <td><button className="student-results__details" type="button" onClick={() => openCourse(course.courseId)}>{t('common.viewDetails')} <Icon name="arrow" size={15} /></button></td>
                       </tr>
                     ))}</tbody>
                   </table>
-                : <p className="student-results__empty">No enrolled courses to show yet.</p>
+                : <p className="student-results__empty">{t('results.noCoursesEmpty')}</p>
             )}
             {activeTab === 'assignments' && (
               allAssignments.length
                 ? <table className="student-results__table">
-                    <thead><tr><th>Assignment</th><th>Course</th><th>Review status</th><th>Score</th><th>Result</th><th>Feedback</th><th>Submitted</th><th /></tr></thead>
+                    <thead><tr><th>{t('results.colAssignment')}</th><th>{t('results.colCourse')}</th><th>{t('results.colReviewStatus')}</th><th>{t('results.colScore')}</th><th>{t('results.colResult')}</th><th>{t('results.colFeedback')}</th><th>{t('results.colSubmitted')}</th><th /></tr></thead>
                     <tbody>{allAssignments.map((assignment) => {
                       const reviewTone = assignment.reviewStatus === 'approved'
                         ? 'completed'
@@ -2579,53 +2625,53 @@ function StudentResultsPage({ onLogout }) {
                         <tr key={assignment._id}>
                           <td>{assignment.assignmentTitle}</td>
                           <td>{assignment.courseName}</td>
-                          <td><span className={`student-results__status is-${reviewTone}`}>{getAssignmentWorkflowStatusLabel(assignment)}</span></td>
+                          <td><span className={`student-results__status is-${reviewTone}`}>{getAssignmentWorkflowStatusLabel(assignment, t)}</span></td>
                           <td>{Number.isFinite(assignment.finalMarks) ? assignment.finalMarks : Number.isFinite(assignment.marksObtained) ? assignment.marksObtained : '—'} / {assignment.maximumMarks ?? assignment.aiEvaluation?.maximumMarks ?? assignment.assignment?.points ?? assignment.assignment?.maximumMarks ?? '—'}</td>
                           <td><AssignmentAcademicBadge submission={assignment} assignment={assignment.assignment} /></td>
                           <td>{assignment.reviewComment || assignment.feedback || '—'}</td>
-                          <td>{formatResultDate(assignment.submittedAt)}</td>
-                          <td><button className="student-results__details" type="button" onClick={() => openCourse(assignment.courseId)}>Open Course <Icon name="arrow" size={15} /></button></td>
+                          <td>{formatResultDate(assignment.submittedAt, formatDate)}</td>
+                          <td><button className="student-results__details" type="button" onClick={() => openCourse(assignment.courseId)}>{t('results.openCourse')} <Icon name="arrow" size={15} /></button></td>
                         </tr>
                       )
                     })}</tbody>
                   </table>
-                : <p className="student-results__empty">Assignment submissions will appear here when you submit work.</p>
+                : <p className="student-results__empty">{t('results.noAssignmentsEmpty')}</p>
             )}
             {activeTab === 'quizzes' && (
               allQuizAttempts.length
                 ? <table className="student-results__table">
-                    <thead><tr><th>Quiz</th><th>Course</th><th>Score</th><th>Status</th><th>Attempt Date</th><th /></tr></thead>
+                    <thead><tr><th>{t('results.colQuiz')}</th><th>{t('results.colCourse')}</th><th>{t('results.colScore')}</th><th>{t('results.colStatus')}</th><th>{t('results.colAttemptDate')}</th><th /></tr></thead>
                     <tbody>{allQuizAttempts.map((attempt) => (
                       <tr key={attempt._id}>
                         <td>{attempt.quizTitle}</td>
                         <td>{attempt.courseName}</td>
                         <td>{attempt.score === null ? '—' : `${Math.round(attempt.score)}%`}</td>
-                        <td><span className={`student-results__status is-${attempt.passed ? 'completed' : 'in-progress'}`}>{attempt.passed ? 'Passed' : 'Failed'}</span></td>
-                        <td>{formatResultDate(attempt.submittedAt || attempt.createdAt)}</td>
-                        <td><button className="student-results__details" type="button" onClick={() => openCourse(attempt.courseId)}>Open Course <Icon name="arrow" size={15} /></button></td>
+                        <td><span className={`student-results__status is-${attempt.passed ? 'completed' : 'in-progress'}`}>{attempt.passed ? t('quiz.passed') : t('quiz.failed')}</span></td>
+                        <td>{formatResultDate(attempt.submittedAt || attempt.createdAt, formatDate)}</td>
+                        <td><button className="student-results__details" type="button" onClick={() => openCourse(attempt.courseId)}>{t('results.openCourse')} <Icon name="arrow" size={15} /></button></td>
                       </tr>
                     ))}</tbody>
                   </table>
-                : <p className="student-results__empty">Quiz attempts will appear here after you complete a quiz.</p>
+                : <p className="student-results__empty">{t('results.noQuizzesEmpty')}</p>
             )}
             {activeTab === 'certificates' && (
               !hasCertificatesData
                 ? certificatesLoading
-                  ? <StudentResultsTableSkeleton />
+                  ? <StudentResultsTableSkeleton ariaLabel={t('results.loadingAria')} />
                   : <p className="student-results__empty" role={certificatesError ? 'alert' : undefined}>
-                    {certificatesError || 'Certificate data is unavailable.'}
+                    {certificatesError || t('results.certificatesUnavailable')}
                   </p>
                 : earnedCertificates.length
                 ? <div className="student-results__certificates">
                     {earnedCertificates.map((entry) => (
                       <button key={entry.courseId} type="button" onClick={() => navigate('/student/certificates')}>
                         <span className="student-results__certificate-icon"><Icon name="award" size={21} /></span>
-                        <span><strong>{entry.courseName}</strong><small>Certificate earned · {formatResultDate(entry.certificate.completedAt)}</small></span>
+                        <span><strong>{entry.courseName}</strong><small>{t('results.certificateEarnedOn', { date: formatResultDate(entry.certificate.completedAt, formatDate) })}</small></span>
                         <Icon name="arrow" size={17} />
                       </button>
                     ))}
                   </div>
-                : <p className="student-results__empty">Earned certificates will appear here.</p>
+                : <p className="student-results__empty">{t('results.noCertificatesEmpty')}</p>
             )}
           </div>
         ) : null}
@@ -2633,29 +2679,29 @@ function StudentResultsPage({ onLogout }) {
 
       <div className="student-results__lower">
         <section className="student-results__panel" aria-labelledby="student-results-performance-title">
-          <h2 id="student-results-performance-title"><Icon name="chart" size={17} />Performance Overview</h2>
+          <h2 id="student-results-performance-title"><Icon name="chart" size={17} />{t('results.performanceOverview')}</h2>
           <div className="student-results__performance">
             <div
               className={`student-results__donut${hasResultsData ? '' : ' is-loading'}`}
               role="img"
-              aria-label={hasResultsData ? `${overallProgress}% overall progress` : loading ? 'Overall progress loading' : 'Overall progress unavailable'}
+              aria-label={hasResultsData ? t('results.overallProgressAria', { percentage: overallProgress }) : loading ? t('results.overallProgressLoading') : t('results.overallProgressUnavailable')}
               style={{ '--student-results-progress': `${overallProgress}%` }}
             >
               <span>
                 <strong>{hasResultsData ? `${overallProgress}%` : loading ? <span className="student-page-skeleton student-results__summary-skeleton" /> : '—'}</strong>
-                <small>Overall Progress</small>
+                <small>{t('results.overallProgress')}</small>
               </span>
             </div>
             <ul>
-              <li><i className="is-completed" />Completed<strong>{hasResultsData ? completedCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
-              <li><i className="is-progress" />In Progress<strong>{hasResultsData ? inProgressCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
-              <li><i className="is-not-started" />Not Started<strong>{hasResultsData ? notStartedCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
+              <li><i className="is-completed" />{t('courses.completed')}<strong>{hasResultsData ? completedCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
+              <li><i className="is-progress" />{t('courses.inProgress')}<strong>{hasResultsData ? inProgressCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
+              <li><i className="is-not-started" />{t('courses.notStarted')}<strong>{hasResultsData ? notStartedCourseCount : loading ? <span className="student-page-skeleton student-results__metric-skeleton" /> : '—'}</strong></li>
             </ul>
           </div>
         </section>
         <section className="student-results__panel" aria-labelledby="student-results-recent-title">
-          <h2 id="student-results-recent-title"><Icon name="spark" size={17} />Recent Results</h2>
-          <button className="student-results__view-all" type="button" onClick={() => setActiveTab('quizzes')}>View All <Icon name="arrow" size={14} /></button>
+          <h2 id="student-results-recent-title"><Icon name="spark" size={17} />{t('results.recentResults')}</h2>
+          <button className="student-results__view-all" type="button" onClick={() => setActiveTab('quizzes')}>{t('common.viewAll')} <Icon name="arrow" size={14} /></button>
           {loading && !hasResultsData
             ? <ul className="student-results__recent student-results__recent--skeleton" aria-hidden="true">
                 {[0, 1, 2].map((item) => (
@@ -2671,19 +2717,19 @@ function StudentResultsPage({ onLogout }) {
                 ))}
               </ul>
             : !hasResultsData
-              ? <p className="student-results__empty">Results are unavailable.</p>
+              ? <p className="student-results__empty">{t('results.resultsUnavailable')}</p>
               : recentAttempts.length
             ? <ul className="student-results__recent">
                 {recentAttempts.map((attempt) => (
                   <li key={attempt._id}>
                     <span className="student-results__recent-icon"><Icon name="check" size={13} /></span>
-                    <span className="student-results__recent-copy"><strong>Quiz · {attempt.courseName}</strong><small>{attempt.quizTitle}</small></span>
-                    <span className="student-results__recent-score">{attempt.score === null ? 'Submitted' : `Score: ${Math.round(attempt.score)}%`}</span>
-                    <time>{formatResultDate(attempt.submittedAt || attempt.createdAt)}</time>
+                    <span className="student-results__recent-copy"><strong>{t('results.quizCourseLabel', { course: attempt.courseName })}</strong><small>{attempt.quizTitle}</small></span>
+                    <span className="student-results__recent-score">{attempt.score === null ? t('assignments.submitted') : t('results.scoreValue', { score: Math.round(attempt.score) })}</span>
+                    <time>{formatResultDate(attempt.submittedAt || attempt.createdAt, formatDate)}</time>
                   </li>
                 ))}
               </ul>
-            : <p className="student-results__empty">Your recent quiz results will appear here.</p>}
+            : <p className="student-results__empty">{t('results.recentResultsEmpty')}</p>}
         </section>
       </div>
     </section>
@@ -2719,12 +2765,18 @@ function getCourseCounts(course) {
   return { modules: modules.length, lessons: lessonCount }
 }
 
-function formatCourseDuration(minutes) {
+function formatCourseDuration(minutes, t) {
   const value = Number(minutes) || 0
-  if (value < 60) return `${value} min`
+  if (value < 60) {
+    return t ? t('common.durationMinutesOnly', { minutes: value }) : `${value} min`
+  }
   const hours = Math.floor(value / 60)
   const remainder = value % 60
-  return remainder ? `${hours} hr ${remainder} min` : `${hours} hr`
+  if (!t) return remainder ? `${hours} hr ${remainder} min` : `${hours} hr`
+  if (remainder) {
+    return t(hours >= 2 ? 'common.durationHoursPluralMinutes' : 'common.durationHoursMinutes', { hours, minutes: remainder })
+  }
+  return t(hours >= 2 ? 'common.durationHoursPluralOnly' : 'common.durationHoursOnly', { hours })
 }
 
 function isValidLessonId(value) {
@@ -2832,7 +2884,10 @@ function getModuleLearningItems(module, moduleIndex) {
   return items
 }
 
-function getStudentContentLabel(type) {
+function getStudentContentLabel(type, t) {
+  if (t) {
+    return t(`courseLearning.contentTypes.${type}`, undefined, t('common.courseContent'))
+  }
   return {
     'video-lesson': 'Video',
     quiz: 'Quiz',
@@ -2842,6 +2897,7 @@ function getStudentContentLabel(type) {
 }
 
 function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submissions, onSubmitted, onLearningDataChanged, onLogout, onContinueLearning, showHeader = true, canSubmit = true }) {
+  const { t, formatDate } = useStudentLanguage()
   const [file, setFile] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [clockNow, setClockNow] = useState(Date.now())
@@ -2967,11 +3023,11 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
     if (!candidate) return
     const extension = candidate.name.slice(candidate.name.lastIndexOf('.')).toLowerCase()
     if (!['.pdf', '.docx', '.txt', '.jpg', '.jpeg', '.png', '.webp'].includes(extension)) {
-      setError('Choose a PDF, DOCX, TXT, JPEG, PNG, or WEBP file.')
+      setError(t('assignments.invalidFileType'))
       return
     }
     if (!candidate.size || candidate.size > 10 * 1024 * 1024) {
-      setError('Choose a file that is smaller than 10 MB.')
+      setError(t('assignments.invalidFileSize'))
       return
     }
     setError('')
@@ -2983,23 +3039,24 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
     setFile(candidate)
   }
 
-  function formatFileSize(bytes) {
-    return bytes >= 1024 * 1024
-      ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-      : `${Math.max(1, Math.round(bytes / 1024))} KB`
+  function formatPanelFileSize(bytes) {
+    return formatFileSize(bytes, t)
+      || (bytes >= 1024 * 1024
+        ? `${(bytes / (1024 * 1024)).toFixed(1)} ${t('common.fileSizeUnits.MB')}`
+        : `${Math.max(1, Math.round(bytes / 1024))} ${t('common.fileSizeUnits.KB')}`)
   }
 
   function getSubmissionStatusLabel(submission) {
-    if (submission.reviewStatus === 'approved') return 'Approved'
-    if (submission.reviewStatus === 'rejected') return 'Rejected'
-    if (submission.reviewStatus === 'pending') return 'Pending review'
+    if (submission.reviewStatus === 'approved') return t('assignments.approved')
+    if (submission.reviewStatus === 'rejected') return t('assignments.rejected')
+    if (submission.reviewStatus === 'pending') return t('assignments.pendingReview')
     if (!attemptState.deadlineAt) {
-      if (submission.gradingStatus) return submission.gradingStatus
+      if (submission.gradingStatus) return translateGradingStatus(submission.gradingStatus, t)
       return submission.status === 'submitted'
-        ? 'Submitted — Awaiting Admin Review'
-        : 'Awaiting Admin Review'
+        ? t('assignments.submittedAwaitingAdmin')
+        : t('assignments.awaitingAdminReview')
     }
-    return 'Submitted — Waiting for Admin review'
+    return t('assignments.submittedWaitingAdmin')
   }
 
   async function submitAssignment(event) {
@@ -3007,11 +3064,11 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
     if (submissionInFlightRef.current) return
     const form = event.currentTarget
     if (!file) {
-      setError('Choose a PDF, DOCX, or TXT file to submit.')
+      setError(t('assignments.chooseFileRequired'))
       return
     }
     if (!assignmentId) {
-      setError('This assignment is missing its saved ID. Reload the course and try again.')
+      setError(t('assignments.missingAssignmentId'))
       return
     }
     submissionInFlightRef.current = true
@@ -3039,17 +3096,17 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
         return
       }
       if (!response.ok) {
-        throw new Error(result?.message || `Your assignment could not be submitted (HTTP ${response.status}).`)
+        throw new Error(result?.message || t('assignments.submitFailedHttp', { status: response.status }))
       }
-      if (!result?.submission?._id) throw new Error('The server did not confirm your assignment submission.')
+      if (!result?.submission?._id) throw new Error(t('assignments.submitNotConfirmed'))
       onSubmitted(result.submission)
       setFile(null)
       form.reset()
       submissionRequestIdRef.current = ''
-      setSuccessMessage('Assignment submitted successfully.')
+      setSuccessMessage(t('assignments.submitSuccess'))
       onLearningDataChanged()
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'Your assignment could not be submitted.')
+      setError(submitError instanceof Error ? submitError.message : t('assignments.submitFailed'))
     } finally {
       submissionInFlightRef.current = false
       setSubmitting(false)
@@ -3062,7 +3119,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
         <header className="student-course-assignment-view__header">
           <span className="student-course-assignment-view__icon"><Icon name="clipboardCheck" size={20} /></span>
           <h2>{assignment.title}</h2>
-          <span className="student-course-assignment-view__badge"><Icon name="clipboardCheck" size={13} />Assignment</span>
+          <span className="student-course-assignment-view__badge"><Icon name="clipboardCheck" size={13} />{t('common.assignment')}</span>
           {latestSubmission && (
             <>
               <span className={`student-course-assignment-view__status ${latestSubmission.reviewStatus
@@ -3074,7 +3131,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                   name={latestSubmission.reviewStatus === 'approved' ? 'check' : latestSubmission.reviewStatus === 'rejected' ? 'circleX' : 'clock'}
                   size={12}
                 />
-                Review: {getSubmissionStatusLabel(latestSubmission)}
+                {t('assignments.reviewPrefix', { status: getSubmissionStatusLabel(latestSubmission) })}
               </span>
             </>
           )}
@@ -3087,72 +3144,80 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
           <span>
             <Icon name="clock" size={19} />
             <span>
-              <small>{attemptState.deadlineAt ? 'Enrollment deadline' : 'Due Date'}</small>
+              <small>{attemptState.deadlineAt ? t('assignments.enrollmentDeadline') : t('assignments.dueDateLabel')}</small>
               <strong>{attemptState.deadlineAt
-                ? formatAssignmentDeadline(attemptState, assignment.dueDate, clockNow)
-                : assignment.dueDate ? new Date(assignment.dueDate).toLocaleDateString() : 'No due date'}</strong>
+                ? formatAssignmentDeadline(attemptState, assignment.dueDate, clockNow, t, formatDate)
+                : assignment.dueDate ? formatDate(assignment.dueDate) : t('assignments.noDueDate')}</strong>
             </span>
           </span>
           <span>
             <Icon name="award" size={20} />
-            <span><small>Total Points</small><strong>{Number(assignment.points) || 0} points</strong></span>
+            <span><small>{t('assignments.totalPoints')}</small><strong>{t('assignments.pointsCount', { points: Number(assignment.points) || 0 })}</strong></span>
           </span>
         </div>
       ) : (
         <div className="student-course-activity__details">
           <span>{attemptState.deadlineAt
-            ? `Deadline ${formatAssignmentDeadline(attemptState, assignment.dueDate, clockNow)}`
-            : `Due ${assignment.dueDate ? new Date(assignment.dueDate).toLocaleDateString() : 'No due date'}`}</span>
-          <span>{Number(assignment.points) || 0} points</span>
+            ? t('assignments.deadlineWithDate', { date: formatAssignmentDeadline(attemptState, assignment.dueDate, clockNow, t, formatDate) })
+            : assignment.dueDate
+              ? t('assignments.dueShortWithDate', { date: formatDate(assignment.dueDate) })
+              : t('assignments.noDueDate')}</span>
+          <span>{t('assignments.pointsCount', { points: Number(assignment.points) || 0 })}</span>
         </div>
       )}
       <div className="student-assignment-attempt-summary">
-        <strong>Attempted: {attemptsUsed} of {attemptState.maxAttempts || 3}</strong>
-        <span>Remaining: {remainingAttempts}</span>
+        <strong>{t('assignments.attemptedSummary', { used: attemptsUsed, max: attemptState.maxAttempts || 3 })}</strong>
+        <span>{t('assignments.remainingAttempts', { remaining: remainingAttempts })}</span>
       </div>
       {attemptState.deadlineAt && (
         <p className="student-assignment-deadline" role="status">
           {deadlineExpired
-            ? 'The 15-day submission period has ended.'
-            : `Time remaining to submit: ${deadlineCountdown}`}
+            ? t('assignments.periodEnded')
+            : t('assignments.timeRemainingToSubmit', {
+              countdown: formatAssignmentTimeRemaining(
+                { deadlineAt: new Date(clockNow + Math.max(0, serverDeadlineRemainingMs)).toISOString() },
+                clockNow,
+                t,
+              ),
+            })}
         </p>
       )}
       {isLocked && (
         <div className="student-assignment-attempt-lockout" role="status">
           <p>{attemptState.deadlineAt
-            ? 'All 3 reviewed attempts were failed. You can submit again after the 24-hour waiting period, if the assignment deadline remains open.'
-            : 'You have used all 3 attempts and have not achieved the required passing score of 75%. You can submit again after the 24-hour waiting period.'}</p>
-          <strong>Next submission available in {lockoutCountdown}</strong>
+            ? t('assignments.lockoutWithDeadline')
+            : t('assignments.lockoutStandard')}</p>
+          <strong>{t('assignments.nextSubmissionIn', { countdown: lockoutCountdown })}</strong>
         </div>
       )}
       {lockoutExpired && !attemptState.hasPassed && (
         <p className="student-assignment-attempt-unlocked" role="status">
-          Your waiting period has ended. Your attempts have reset, and you can submit again.
+          {t('assignments.waitingPeriodEnded')}
         </p>
       )}
       {attemptState.hasPassed && (
         <p className="student-assignment-attempt-passed" role="status">
-          This assignment is passed. Further submissions are disabled.
+          {t('assignments.assignmentPassedNotice')}
         </p>
       )}
       {isWaitingForGrading && (
         <div className="student-assignment-attempt-pending" role="status">
-          <strong>Waiting for Admin review</strong>
+          <strong>{t('assignments.waitingForAdminReview')}</strong>
           <p>
             {attemptState.deadlineAt
-              ? 'Your submission is saved. Another attempt is available after Admin reviews this one.'
-              : 'Your assignment is being evaluated. Until then, continue your learning.'}
+              ? t('assignments.waitingSavedNotice')
+              : t('assignments.waitingEvaluatingNotice')}
           </p>
           {!submitting && latestRecord?._id && onContinueLearning && (
             <button type="button" className="student-button" onClick={onContinueLearning}>
-              Continue Learning
+              {t('courses.continueLearning')}
             </button>
           )}
         </div>
       )}
       {attemptState.hasPendingHumanReview && (
         <p className="student-assignment-attempt-pending" role="status">
-          A human re-evaluation is pending. You can submit another attempt after the review is complete.
+          {t('assignments.humanReviewPendingNotice')}
         </p>
       )}
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
@@ -3162,7 +3227,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
           {showHeader && (
             <div className="student-assignment-submit__heading">
               <span className="student-assignment-submit__upload-icon"><Icon name="file" size={20} /></span>
-              <span><strong>{latestRecord ? 'Resubmit Assignment' : 'Upload your work'}</strong><small>Upload a PDF, DOCX, TXT, JPEG, PNG, or WEBP file (max 10 MB)</small></span>
+              <span><strong>{latestRecord ? t('assignments.resubmitAssignment') : t('assignments.uploadYourWork')}</strong><small>{t('assignments.acceptedFormatsHint')}</small></span>
             </div>
           )}
           {showHeader ? (
@@ -3189,13 +3254,13 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                 onChange={(event) => chooseAssignmentFile(event.currentTarget.files?.[0])}
               />
               <Icon name="file" size={32} />
-              <span>Drag and drop your file here</span>
-              <small>or</small>
-              <span className="student-assignment-submit__choose">Choose File</span>
+              <span>{t('assignments.dragDropHere')}</span>
+              <small>{t('common.or')}</small>
+              <span className="student-assignment-submit__choose">{t('assignments.chooseFile')}</span>
             </label>
           ) : (
             <label>
-              <span>Upload your work (PDF, DOCX, TXT, JPEG, PNG, or WEBP · max 10 MB)</span>
+              <span>{t('assignments.uploadInlineLabel')}</span>
               <input
                 type="file"
                 accept=".pdf,.docx,.txt,.jpg,.jpeg,.png,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/jpeg,image/png,image/webp"
@@ -3206,8 +3271,8 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
           {showHeader && file && (
             <div className="student-assignment-submit__uploaded">
               <span className="student-assignment-submit__file-icon"><Icon name="file" size={17} /></span>
-              <span className="student-assignment-submit__file-name"><strong>{file.name}</strong><small>{formatFileSize(file.size)}</small></span>
-              <a href={filePreviewUrl || undefined} target="_blank" rel="noreferrer">View</a>
+              <span className="student-assignment-submit__file-name"><strong>{file.name}</strong><small>{formatPanelFileSize(file.size)}</small></span>
+              <a href={filePreviewUrl || undefined} target="_blank" rel="noreferrer">{t('common.view')}</a>
               <button
                 type="button"
                 onClick={() => {
@@ -3218,7 +3283,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                   if (fileInputRef.current) fileInputRef.current.value = ''
                 }}
               >
-                Remove
+                {t('common.remove')}
               </button>
             </div>
           )}
@@ -3227,12 +3292,16 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
             type="submit"
             disabled={submitting || (showHeader && !file)}
           >
-            {submitting ? 'Submitting…' : showHeader ? <>{latestRecord ? 'Resubmit Assignment' : 'Submit assignment'} <Icon name="arrow" size={15} /></> : latestRecord ? 'Resubmit Assignment' : 'Submit assignment'}
+            {submitting
+              ? t('common.submitting')
+              : showHeader
+                ? <>{latestRecord ? t('assignments.resubmitAssignment') : t('assignments.submitAssignment')} <Icon name="arrow" size={15} /></>
+                : latestRecord ? t('assignments.resubmitAssignment') : t('assignments.submitAssignment')}
           </button>
         </form>
       )}
       {latestSubmission && (
-        <section className="student-assignment-submit__review" aria-label="Assignment evaluation">
+        <section className="student-assignment-submit__review" aria-label={t('assignments.evaluationAria')}>
           <strong>{getSubmissionStatusLabel(latestSubmission)}</strong>
           <AssignmentAcademicBadge submission={latestSubmission} assignment={assignment} />
           {latestSubmission.gradingError && <p>{latestSubmission.gradingError}</p>}
@@ -3240,9 +3309,9 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
             || latestSubmission.gradingStatus === 'Human Review' || latestSubmission.gradingStatus === 'Final Result')
             && latestSubmission.aiEvaluation && (
               <>
-                <span>AI marks: {latestSubmission.aiEvaluation.totalMarks} / {latestSubmission.aiEvaluation.maximumMarks}</span>
+                <span>{t('assignments.aiMarks', { marks: latestSubmission.aiEvaluation.totalMarks, max: latestSubmission.aiEvaluation.maximumMarks })}</span>
                 <div className="student-assignment-evaluation__criteria">
-                  <strong>Criterion breakdown</strong>
+                  <strong>{t('assignments.criterionBreakdown')}</strong>
                   {latestSubmission.aiEvaluation.criteria.map((criterion, index) => (
                     <div key={`${criterion.name}-${index}`}>
                       <strong>{criterion.name}: {criterion.marks} / {criterion.maximumMarks}</strong>
@@ -3251,20 +3320,26 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                   ))}
                 </div>
                 {latestSubmission.aiEvaluation.strengths?.length > 0 && (
-                  <p><strong>Strengths:</strong> {latestSubmission.aiEvaluation.strengths.join(' · ')}</p>
+                  <p><strong>{t('assignments.strengths')}</strong> {latestSubmission.aiEvaluation.strengths.join(' · ')}</p>
                 )}
                 {latestSubmission.aiEvaluation.improvements?.length > 0 && (
-                  <p><strong>Areas to improve:</strong> {latestSubmission.aiEvaluation.improvements.join(' · ')}</p>
+                  <p><strong>{t('assignments.areasToImprove')}</strong> {latestSubmission.aiEvaluation.improvements.join(' · ')}</p>
                 )}
-                <p><strong>AI feedback:</strong> {latestSubmission.aiEvaluation.overallFeedback}</p>
+                <p><strong>{t('assignments.aiFeedback')}</strong> {latestSubmission.aiEvaluation.overallFeedback}</p>
               </>
             )}
           {(latestSubmission.gradingStatus === 'Final Result' || latestSubmission.gradingStatus === 'Admin Reviewed') && (
             <div className="student-assignment-evaluation__final">
-              <strong>Review status: {getSubmissionStatusLabel(latestSubmission)} · Marks: {latestSubmission.finalMarks ?? latestSubmission.marksObtained} / {latestSubmission.maximumMarks ?? assignment.points ?? 100}</strong>
+              <strong>
+                {t('assignments.reviewStatusWithMarks', {
+                  status: getSubmissionStatusLabel(latestSubmission),
+                  marks: latestSubmission.finalMarks ?? latestSubmission.marksObtained,
+                  max: latestSubmission.maximumMarks ?? assignment.points ?? 100,
+                })}
+              </strong>
               <AssignmentAcademicBadge submission={latestSubmission} assignment={assignment} />
               {(latestSubmission.reviewedAt || latestSubmission.reviewDate) && (
-                <span>Reviewed: {formatResultDate(latestSubmission.reviewedAt || latestSubmission.reviewDate)}</span>
+                <span>{t('assignments.reviewedOn', { date: formatResultDate(latestSubmission.reviewedAt || latestSubmission.reviewDate, formatDate) })}</span>
               )}
               {latestSubmission.humanEvaluation?.criteria?.map((criterion, index) => (
                 <div key={`human-${criterion.name}-${index}`}>
@@ -3280,34 +3355,37 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
             <>
               {(latestSubmission.finalMarks ?? latestSubmission.marksObtained) !== null
                 && (latestSubmission.finalMarks ?? latestSubmission.marksObtained) !== undefined
-                && <span>Marks: {latestSubmission.finalMarks ?? latestSubmission.marksObtained} / {latestSubmission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? 100}</span>}
+                && <span>{t('assignments.marksLabel', {
+                  marks: latestSubmission.finalMarks ?? latestSubmission.marksObtained,
+                  max: latestSubmission.maximumMarks ?? assignment.points ?? assignment.maximumMarks ?? 100,
+                })}</span>}
               {(latestSubmission.reviewComment || latestSubmission.feedback)
                 && <p>{latestSubmission.reviewComment || latestSubmission.feedback}</p>}
             </>
           )}
           {latestSubmission.attemptNumber && (
-            <p><strong>Attempt:</strong> {latestSubmission.attemptNumber} of 3</p>
+            <p><strong>{t('assignments.attemptLabel')}</strong> {t('assignments.attemptOfThree', { number: latestSubmission.attemptNumber })}</p>
           )}
           {latestSubmission.humanReviewRequest?.reasons?.length > 0 && (
             <div className="student-assignment-evaluation__request-summary">
-              <strong>Human re-evaluation reason</strong>
+              <strong>{t('assignments.humanReevalReason')}</strong>
               <ul>{latestSubmission.humanReviewRequest.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
               {latestSubmission.humanReviewRequest.otherExplanation && (
-                <p><strong>Other explanation:</strong> {latestSubmission.humanReviewRequest.otherExplanation}</p>
+                <p><strong>{t('assignments.otherExplanation')}</strong> {latestSubmission.humanReviewRequest.otherExplanation}</p>
               )}
               {latestSubmission.humanReviewRequest.comments && (
-                <p><strong>Additional comments:</strong> {latestSubmission.humanReviewRequest.comments}</p>
+                <p><strong>{t('assignments.additionalComments')}</strong> {latestSubmission.humanReviewRequest.comments}</p>
               )}
             </div>
           )}
           {!latestSubmission.humanReviewRequest?.reasons?.length && latestSubmission.humanReviewRequest?.reason && (
-            <p><strong>Re-evaluation reason:</strong> {latestSubmission.humanReviewRequest.reason}</p>
+            <p><strong>{t('assignments.reevalReason')}</strong> {latestSubmission.humanReviewRequest.reason}</p>
           )}
         </section>
       )}
       {assignmentSubmissions.length > 1 && (
         <details className="student-assignment-attempt-history">
-          <summary>Previous attempt history ({assignmentSubmissions.length})</summary>
+          <summary>{t('assignments.previousAttemptHistory', { count: assignmentSubmissions.length })}</summary>
           {[...assignmentSubmissions]
             .sort((left, right) => new Date(right.submittedAt || 0).getTime() - new Date(left.submittedAt || 0).getTime())
             .map((attempt) => {
@@ -3316,9 +3394,14 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
               const maximumMarks = attempt.aiEvaluation?.maximumMarks ?? evaluation?.maximumMarks ?? assignment.points
               return (
                 <article key={attempt._id} className="student-assignment-attempt-history__item">
-                  <strong>Attempt {attempt.attemptNumber || '—'} · {marks === undefined ? 'No marks' : `${marks} / ${maximumMarks}`}</strong>
-                  <span>{attempt.academicStatus || attempt.gradingStatus || 'Submitted'}</span>
-                  {attempt.aiEvaluation?.overallFeedback && <p><strong>AI feedback:</strong> {attempt.aiEvaluation.overallFeedback}</p>}
+                  <strong>
+                    {t('assignments.attemptHistoryTitle', {
+                      number: attempt.attemptNumber || '—',
+                      score: marks === undefined ? t('assignments.noMarks') : `${marks} / ${maximumMarks}`,
+                    })}
+                  </strong>
+                  <span>{attempt.academicStatus ? (attempt.academicStatus === 'Passed' ? t('assignments.passed') : attempt.academicStatus === 'Failed' ? t('assignments.failed') : attempt.academicStatus) : translateGradingStatus(attempt.gradingStatus, t) || t('assignments.submitted')}</span>
+                  {attempt.aiEvaluation?.overallFeedback && <p><strong>{t('assignments.aiFeedback')}</strong> {attempt.aiEvaluation.overallFeedback}</p>}
                   {attempt.aiEvaluation?.criteria?.length > 0 && (
                     <ul>
                       {attempt.aiEvaluation.criteria.map((criterion, index) => (
@@ -3329,10 +3412,10 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                       ))}
                     </ul>
                   )}
-                  {attempt.finalFeedback && <p><strong>Human feedback:</strong> {attempt.finalFeedback}</p>}
+                  {attempt.finalFeedback && <p><strong>{t('assignments.humanFeedback')}</strong> {attempt.finalFeedback}</p>}
                   {attempt.gradingError && <p>{attempt.gradingError}</p>}
                   {attempt.humanReviewRequest?.reasons?.length > 0 && (
-                    <p><strong>Human review requested:</strong> {attempt.humanReviewRequest.reasons.join(' · ')}</p>
+                    <p><strong>{t('assignments.humanReviewRequested')}</strong> {attempt.humanReviewRequest.reasons.join(' · ')}</p>
                   )}
                 </article>
               )
@@ -3341,7 +3424,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
       )}
       {downloadableSubmissions.length > 0 && (
         <div className="student-assignment-submissions">
-          <h3>Submissions</h3>
+          <h3>{t('assignments.submissionsHeading')}</h3>
           {downloadableSubmissions.map((submission) => (
             <a className={showHeader ? 'student-assignment-submissions__file' : undefined} key={submission._id} href={`${API_BASE_URL}/assignment-submissions/${encodeURIComponent(submission._id)}/download`} onClick={async (event) => {
               event.preventDefault()
@@ -3359,7 +3442,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                   onLogout()
                   return
                 }
-                if (!response.ok) throw new Error('The submitted file could not be downloaded.')
+                if (!response.ok) throw new Error(t('assignments.downloadFileError'))
                 const blob = await response.blob()
                 const url = URL.createObjectURL(blob)
                 const link = document.createElement('a')
@@ -3368,16 +3451,16 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
                 link.click()
                 URL.revokeObjectURL(url)
               } catch (downloadError) {
-                setError(downloadError instanceof Error ? downloadError.message : 'The submitted file could not be downloaded.')
+                setError(downloadError instanceof Error ? downloadError.message : t('assignments.downloadFileError'))
               }
             }}>
               {showHeader ? (
                 <>
                   <span className="student-assignment-submit__file-icon"><Icon name="file" size={17} /></span>
-                  <span className="student-assignment-submit__file-name"><strong>{submission.fileName}</strong><small>Submitted {new Date(submission.submittedAt).toLocaleString()}</small></span>
-                  <span>View</span>
+                  <span className="student-assignment-submit__file-name"><strong>{submission.fileName}</strong><small>{t('assignments.submittedOn', { date: formatDate(submission.submittedAt, { dateStyle: 'medium', timeStyle: 'short' }) })}</small></span>
+                  <span>{t('common.view')}</span>
                 </>
-              ) : `${submission.fileName} · Submitted ${new Date(submission.submittedAt).toLocaleString()}`}
+              ) : `${submission.fileName} · ${t('assignments.submittedOn', { date: formatDate(submission.submittedAt, { dateStyle: 'medium', timeStyle: 'short' }) })}`}
             </a>
           ))}
         </div>
@@ -3387,6 +3470,7 @@ function StudentAssignmentPanel({ courseId, enrollmentId, assignment, submission
 }
 
 function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLearningDataChanged }) {
+  const { t, formatDate } = useStudentLanguage()
   const { assignment, submission, status } = entry
   const reviewStatus = String(submission?.reviewStatus || '').toLowerCase()
   const isRejected = reviewStatus === 'rejected'
@@ -3413,19 +3497,24 @@ function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLear
         <header className="student-assignment-dialog__header">
           <div>
             <span className="student-assignments__eyebrow">{entry.courseName}</span>
-            <h2 id="student-assignment-dialog-title">{assignment.title || 'Assignment'}</h2>
+            <h2 id="student-assignment-dialog-title">{assignment.title || t('common.assignment')}</h2>
           </div>
-          <button type="button" className="student-assignment-dialog__close" onClick={onClose} aria-label="Close assignment details">×</button>
+          <button type="button" className="student-assignment-dialog__close" onClick={onClose} aria-label={t('assignments.closeDetailsAria')}>×</button>
         </header>
         {submission && (
           <div className={`student-assignment-dialog__review is-${reviewTone}`}>
-            <strong>Review status: {getAssignmentStatusLabel(submission, status, assignment)}{isRejected ? ' — resubmission required' : ''}</strong>
+            <strong>
+              {t('assignments.reviewStatusDetail', {
+                status: getAssignmentStatusLabel(submission, status, assignment, t),
+                suffix: isRejected ? t('assignments.resubmissionRequiredSuffix') : '',
+              })}
+            </strong>
             <AssignmentAcademicBadge submission={submission} assignment={assignment} />
             {hasScore && status === 'graded' && !submission.aiEvaluation && (
-              <span>Marks: {marks} / {maximumMarks ?? 100}</span>
+              <span>{t('assignments.marksLabel', { marks, max: maximumMarks ?? 100 })}</span>
             )}
             {(submission.reviewedAt || submission.reviewDate) && (
-              <span>Reviewed: {formatResultDate(submission.reviewedAt || submission.reviewDate)}</span>
+              <span>{t('assignments.reviewedOn', { date: formatResultDate(submission.reviewedAt || submission.reviewDate, formatDate) })}</span>
             )}
             {feedback && (!submission.aiEvaluation || submission.reviewComment || submission.feedback) && <p>{feedback}</p>}
           </div>
@@ -3446,6 +3535,7 @@ function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLear
 }
 
 function EnrollmentCourseCard({ enrollment }) {
+  const { t } = useStudentLanguage()
   const course = enrollment.courseId
   const courseId = String(course._id)
   const counts = getCourseCounts(course)
@@ -3455,48 +3545,44 @@ function EnrollmentCourseCard({ enrollment }) {
     quizAttempts: enrollment.quizAttempts,
     assignmentSubmissions: enrollment.assignmentSubmissions,
   })
-  const difficultyLabels = {
-    beginner: 'Beginner',
-    intermediate: 'Intermediate',
-    advanced: 'Advanced',
-    'all-levels': 'All levels',
-  }
+  const difficultyLabel = t(`courses.difficulties.${course.difficulty}`, undefined, t('common.notSpecified'))
+  const categoryLabel = course.category ? t(`categories.items.${course.category}`, undefined, course.category) : t('common.other')
   const coursePath = `/student/course/${encodeURIComponent(courseId)}/learn`
 
   return (
     <article className="student-available-course student-enrolled-course">
       {course.thumbnailUrl
-        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={`${course.title} course thumbnail`} />
-        : <div className="student-available-course__thumbnail student-available-course__thumbnail--empty" aria-label="No course thumbnail"><Icon name="book" size={28} /></div>}
+        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={t('courses.thumbnailAlt', { title: course.title })} />
+        : <div className="student-available-course__thumbnail student-available-course__thumbnail--empty" aria-label={t('courses.noThumbnailAria')}><Icon name="book" size={28} /></div>}
       <div className="student-available-course__body student-enrolled-course__body">
         <div className="student-available-course__heading">
           <div>
             <p className="student-available-course__category">
-              {course.category || 'Other'} <span>·</span> {difficultyLabels[course.difficulty] || 'Not specified'}
+              {categoryLabel} <span>·</span> {difficultyLabel}
             </p>
             <h3>{course.title}</h3>
           </div>
           <div className="student-enrolled-course__statuses">
             <span className="student-available-course__status">
-              {course.status === 'published' ? 'Published' : 'Enrolled'}
+              {course.status === 'published' ? t('courses.published') : t('courses.enrolled')}
             </span>
             {enrollment.status === 'completed' && (
-              <span className="student-enrolled-course__completed">Completed</span>
+              <span className="student-enrolled-course__completed">{t('courses.completed')}</span>
             )}
           </div>
         </div>
-        <p className="student-available-course__description">{course.description || course.detailedDescription || 'No course description is available.'}</p>
+        <p className="student-available-course__description">{course.description || course.detailedDescription || t('courses.noDescription')}</p>
         <div className="student-available-course__meta">
-          <span>{counts.modules} modules</span>
-          <span>{counts.lessons} lessons</span>
-          <span>{formatCourseDuration(course.estimatedDurationMinutes)}</span>
+          <span>{t('courses.modulesCount', { count: counts.modules })}</span>
+          <span>{t('courses.lessonsCount', { count: counts.lessons })}</span>
+          <span>{formatCourseDuration(course.estimatedDurationMinutes, t)}</span>
         </div>
         <div className="student-enrolled-course__progress">
           <div className="student-enrolled-course__progress-copy">
-            <span>Learning progress</span>
-            <strong>{completedCount} of {totalCount} activities · {percentage}%</strong>
+            <span>{t('courses.learningProgressLabel')}</span>
+            <strong>{t('courses.activitiesCountCompact', { completed: completedCount, total: totalCount, percentage })}</strong>
           </div>
-          <div className="student-enrolled-course__progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage} aria-label={`${course.title} progress`}>
+          <div className="student-enrolled-course__progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage} aria-label={t('courses.courseProgressAria', { title: course.title })}>
             <span style={{ width: `${percentage}%` }} />
           </div>
         </div>
@@ -3506,7 +3592,7 @@ function EnrollmentCourseCard({ enrollment }) {
             to={coursePath}
             onClick={() => seedStudentCourseLearning(enrollment)}
           >
-            Continue Learning
+            {t('courses.continueLearning')}
             <Icon name="arrow" size={16} />
           </Link>
         </div>
@@ -3517,14 +3603,17 @@ function EnrollmentCourseCard({ enrollment }) {
 
 function EnrollmentCourseCards({
   enrollments,
-  emptyTitle = 'No enrolled courses yet',
-  emptyDescription = 'Courses assigned or enrolled for your account will appear here.',
+  emptyTitle,
+  emptyDescription,
 }) {
+  const { t } = useStudentLanguage()
+  const resolvedEmptyTitle = emptyTitle ?? t('courses.noEnrolledTitle')
+  const resolvedEmptyDescription = emptyDescription ?? t('courses.noEnrolledDescription')
   const availableEnrollments = enrollments.filter((entry) => entry.courseId && typeof entry.courseId === 'object')
   if (!availableEnrollments.length) {
     return enrollments.length
-      ? <p className="student-courses__message is-error" role="alert">Your enrollment exists, but its course details are unavailable. Please contact your administrator.</p>
-      : <EmptyState icon="book" title={emptyTitle} description={emptyDescription} />
+      ? <p className="student-courses__message is-error" role="alert">{t('courses.enrollmentMissingDetails')}</p>
+      : <EmptyState icon="book" title={resolvedEmptyTitle} description={resolvedEmptyDescription} />
   }
   return (
     <div className="student-enrolled-courses">
@@ -3534,8 +3623,9 @@ function EnrollmentCourseCards({
 }
 
 function EnrollmentCourseSkeletons() {
+  const { t } = useStudentLanguage()
   return (
-    <div className="student-enrolled-courses student-enrolled-courses--skeleton" role="status" aria-label="Loading courses" aria-busy="true">
+    <div className="student-enrolled-courses student-enrolled-courses--skeleton" role="status" aria-label={t('courses.loadingCourses')} aria-busy="true">
       {[0, 1].map((item) => (
         <article className="student-enrolled-course" key={item} aria-hidden="true">
           <span className="student-page-skeleton student-enrolled-course__skeleton-image" />
@@ -3552,6 +3642,7 @@ function EnrollmentCourseSkeletons() {
 }
 
 function StudentDashboardCourses({ onLogout, selectedCategory }) {
+  const { t } = useStudentLanguage()
   const [progressRefresh, setProgressRefresh] = useState(0)
   const [initialEnrollments] = useState(getCachedStudentPageEnrollments)
   const [enrollments, setEnrollments] = useState(initialEnrollments || [])
@@ -3578,11 +3669,11 @@ function StudentDashboardCourses({ onLogout, selectedCategory }) {
         setEnrollments(loadedEnrollments)
       })
       .catch((loadError) => {
-        if (active) setError(loadError instanceof Error ? loadError.message : 'Your courses could not be loaded.')
+        if (active) setError(loadError instanceof Error ? loadError.message : t('courses.loadMyCoursesError'))
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [onLogout, progressRefresh])
+  }, [onLogout, progressRefresh, t])
 
   const categoryEnrollments = selectedCategory
     ? enrollments.filter((entry) => (
@@ -3644,14 +3735,18 @@ function StudentDashboardCourses({ onLogout, selectedCategory }) {
           else failed = true
         })
         setAverageScores(nextScores)
-        if (failed) setScoreError('Some course average scores could not be loaded.')
+        if (failed) setScoreError(t('courses.someScoresError'))
       })
       .finally(() => {
         if (active) setScoresLoading(false)
       })
 
     return () => { active = false }
-  }, [onLogout, progressRefresh, scoreCourseIdsKey, scoreAttemptDataKey])
+  }, [onLogout, progressRefresh, scoreCourseIdsKey, scoreAttemptDataKey, t])
+
+  const localizedCategory = selectedCategory
+    ? t(`categories.items.${selectedCategory}`, undefined, selectedCategory)
+    : ''
 
   return loading
     ? <StudentDashboardCourseTableSkeleton />
@@ -3664,10 +3759,10 @@ function StudentDashboardCourses({ onLogout, selectedCategory }) {
           enrollments={categoryEnrollments}
           averageScores={averageScores}
           scoresLoading={scoresLoading}
-          emptyTitle={selectedCategory ? `No ${selectedCategory} courses yet` : 'No enrolled courses yet'}
+          emptyTitle={selectedCategory ? t('courses.noCategoryEnrolledTitle', { category: localizedCategory }) : t('courses.noEnrolledTitle')}
           emptyDescription={selectedCategory
-            ? `Enrolled courses in ${selectedCategory} will appear here.`
-            : 'Courses assigned or enrolled for your account will appear here.'}
+            ? t('courses.noCategoryEnrolledDescription', { category: localizedCategory })
+            : t('courses.noEnrolledDescription')}
         />
       </>
 }
@@ -3689,19 +3784,20 @@ function StudentDashboardCourseTable({
   emptyTitle,
   emptyDescription,
 }) {
+  const { t } = useStudentLanguage()
   const availableEnrollments = enrollments.filter((entry) => entry.courseId && typeof entry.courseId === 'object')
   if (!availableEnrollments.length) {
     return enrollments.length
-      ? <p className="student-courses__message is-error" role="alert">Your enrollment exists, but its course details are unavailable. Please contact your administrator.</p>
+      ? <p className="student-courses__message is-error" role="alert">{t('courses.enrollmentMissingDetails')}</p>
       : <EmptyState icon="book" title={emptyTitle} description={emptyDescription} />
   }
 
   return (
-    <div className="student-dashboard-course-table" role="table" aria-label="My courses" aria-busy={scoresLoading}>
+    <div className="student-dashboard-course-table" role="table" aria-label={t('courses.myCoursesAria')} aria-busy={scoresLoading}>
       <div className="student-dashboard-course-table__header" role="row">
-        <span role="columnheader">Course</span>
-        <span role="columnheader">Progress</span>
-        <span role="columnheader">Average Score</span>
+        <span role="columnheader">{t('courses.courseHeader')}</span>
+        <span role="columnheader">{t('courses.progressHeader')}</span>
+        <span role="columnheader">{t('courses.averageScoreHeader')}</span>
       </div>
       <div role="rowgroup">
         {availableEnrollments.map((enrollment) => {
@@ -3719,24 +3815,24 @@ function StudentDashboardCourseTable({
               <div className="student-dashboard-course-table__course" role="cell">
                 <Link
                   to={`/student/course/${encodeURIComponent(courseId)}/learn`}
-                  aria-label={`Continue learning ${course.title || 'course'}`}
+                  aria-label={t('courses.continueLearningAria', { title: course.title || t('common.course') })}
                   onClick={() => seedStudentCourseLearning(enrollment)}
                 >
                   {course.thumbnailUrl
                     ? <img src={course.thumbnailUrl} alt="" />
                     : <span className="student-dashboard-course-table__thumbnail-fallback"><Icon name="book" size={20} /></span>}
-                  <strong>{course.title || 'Course'}</strong>
+                  <strong>{course.title || t('common.course')}</strong>
                 </Link>
               </div>
               <div className="student-dashboard-course-table__progress" role="cell">
-                <span className="student-dashboard-course-table__mobile-label">Progress</span>
+                <span className="student-dashboard-course-table__mobile-label">{t('courses.progressHeader')}</span>
                 <div className="student-dashboard-course-table__progress-copy">
                   <strong>{percentage}%</strong>
                   <small>
                     {status === 'completed'
-                      ? 'Completed'
-                      : status === 'in-progress' ? 'In Progress' : 'Not Started'}
-                    {' · '}{completedCount} of {totalCount} activities
+                      ? t('courses.completed')
+                      : status === 'in-progress' ? t('courses.inProgress') : t('courses.notStarted')}
+                    {' · '}{t('courses.activitiesCount', { completed: completedCount, total: totalCount })}
                   </small>
                 </div>
                 <div
@@ -3745,13 +3841,13 @@ function StudentDashboardCourseTable({
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={percentage}
-                  aria-label={`${course.title || 'Course'} progress`}
+                  aria-label={t('courses.courseProgressAria', { title: course.title || t('common.course') })}
                 >
                   <span style={{ width: `${percentage}%` }} />
                 </div>
               </div>
               <div className="student-dashboard-course-table__score" role="cell">
-                <span>Average Score</span>
+                <span>{t('courses.averageScoreHeader')}</span>
                 <strong>{averageScore === null || averageScore === undefined ? '—' : `${averageScore}%`}</strong>
               </div>
             </div>
@@ -3763,12 +3859,13 @@ function StudentDashboardCourseTable({
 }
 
 function StudentDashboardCourseTableSkeleton() {
+  const { t } = useStudentLanguage()
   return (
-    <div className="student-dashboard-course-table student-dashboard-course-table--loading" role="status" aria-label="Loading courses" aria-busy="true">
+    <div className="student-dashboard-course-table student-dashboard-course-table--loading" role="status" aria-label={t('courses.loadingCourses')} aria-busy="true">
       <div className="student-dashboard-course-table__header" aria-hidden="true">
-        <span>Course</span>
-        <span>Progress</span>
-        <span>Average Score</span>
+        <span>{t('courses.courseHeader')}</span>
+        <span>{t('courses.progressHeader')}</span>
+        <span>{t('courses.averageScoreHeader')}</span>
       </div>
       {[0, 1].map((row) => (
         <div className="student-dashboard-course-table__row" key={row} aria-hidden="true">
@@ -3790,33 +3887,30 @@ function StudentDashboardCourseTableSkeleton() {
 }
 
 function StudentAvailableCourseCard({ course, enrollment }) {
+  const { t } = useStudentLanguage()
   const counts = getCourseCounts(course)
-  const difficultyLabels = {
-    beginner: 'Beginner',
-    intermediate: 'Intermediate',
-    advanced: 'Advanced',
-    'all-levels': 'All levels',
-  }
+  const categoryLabel = course.category ? t(`categories.items.${course.category}`, undefined, course.category) : t('common.other')
+  const difficultyLabel = t(`courses.difficulties.${course.difficulty}`, undefined, t('courses.difficulties.beginner'))
   return (
     <article className="student-available-course">
       {course.thumbnailUrl
-        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={`${course.title} course thumbnail`} />
-        : <div className="student-available-course__thumbnail student-available-course__thumbnail--empty" aria-label="No course thumbnail"><Icon name="book" size={28} /></div>}
+        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={t('courses.thumbnailAlt', { title: course.title })} />
+        : <div className="student-available-course__thumbnail student-available-course__thumbnail--empty" aria-label={t('courses.noThumbnailAria')}><Icon name="book" size={28} /></div>}
       <div className="student-available-course__body">
         <div className="student-available-course__heading">
           <div>
             <p className="student-available-course__category">
-              {course.category || 'Other'} <span>·</span> {difficultyLabels[course.difficulty] || 'Beginner'}
+              {categoryLabel} <span>·</span> {difficultyLabel}
             </p>
             <h3>{course.title}</h3>
           </div>
-          <span className="student-available-course__status">{enrollment ? 'Enrolled' : 'Not Enrolled'}</span>
+          <span className="student-available-course__status">{enrollment ? t('courses.enrolled') : t('courses.notEnrolled')}</span>
         </div>
-        <p className="student-available-course__description">{course.description || course.detailedDescription || 'No course description added yet.'}</p>
+        <p className="student-available-course__description">{course.description || course.detailedDescription || t('courses.noDescriptionAdded')}</p>
         <div className="student-available-course__meta">
-          <span>{counts.modules} modules</span>
-          <span>{counts.lessons} lessons</span>
-          <span>{formatCourseDuration(course.estimatedDurationMinutes)}</span>
+          <span>{t('courses.modulesCount', { count: counts.modules })}</span>
+          <span>{t('courses.lessonsCount', { count: counts.lessons })}</span>
+          <span>{formatCourseDuration(course.estimatedDurationMinutes, t)}</span>
         </div>
         {enrollment
           ? <Link
@@ -3824,10 +3918,10 @@ function StudentAvailableCourseCard({ course, enrollment }) {
             to={`/student/course/${encodeURIComponent(String(course._id))}/learn`}
             onClick={() => seedStudentCourseLearning({ ...enrollment, courseId: course })}
           >
-            Continue Learning <Icon name="arrow" size={15} />
+            {t('courses.continueLearning')} <Icon name="arrow" size={15} />
           </Link>
           : <Link className="student-available-course__action" to={`/student/course/${encodeURIComponent(String(course._id))}`}>
-            View Details <Icon name="arrow" size={15} />
+            {t('common.viewDetails')} <Icon name="arrow" size={15} />
           </Link>}
       </div>
     </article>
@@ -3835,6 +3929,7 @@ function StudentAvailableCourseCard({ course, enrollment }) {
 }
 
 function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedCategory }) {
+  const { t } = useStudentLanguage()
   const cachedCourses = getCachedStudentPagePublishedCourses()
   const cachedEnrollments = getCachedStudentPageEnrollments()
   const [courses, setCourses] = useState(cachedCourses || [])
@@ -3861,12 +3956,12 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
       })
       .catch((loadError) => {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Available courses could not be loaded.')
+          setError(loadError instanceof Error ? loadError.message : t('courses.loadAvailableError'))
         }
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [onCategoriesLoaded, onLogout, user?.id])
+  }, [onCategoriesLoaded, onLogout, user?.id, t])
 
   const enrollmentsByCourseId = new Map()
   for (const entry of enrollments) {
@@ -3876,6 +3971,9 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
   }
 
   const categoryCourses = filterCoursesByCategory(courses, selectedCategory)
+  const localizedCategory = selectedCategory
+    ? t(`categories.items.${selectedCategory}`, undefined, selectedCategory)
+    : ''
 
   async function enrollInCourse(course) {
     const courseId = String(course._id)
@@ -3891,7 +3989,7 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
       const response = await fetchWithAuth(`${API_BASE_URL}/enrollments`, {
         method: 'POST',
         headers: {
-          Authorization: `******`,
+          Authorization: `Bearer ${auth.token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ courseId }),
@@ -3901,8 +3999,8 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
         onLogout()
         return
       }
-      if (!response.ok) throw new Error(result.message || 'You could not be enrolled in this course.')
-      if (!result.enrollment?._id) throw new Error('The server did not confirm your enrollment.')
+      if (!response.ok) throw new Error(result.message || t('courses.enrollFailed'))
+      if (!result.enrollment?._id) throw new Error(t('courses.enrollNotConfirmed'))
       setEnrollments((current) => [
         { ...result.enrollment, courseId: course },
         ...current.filter((entry) => String(entry.courseId?._id || entry.courseId) !== courseId),
@@ -3911,7 +4009,7 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
     } catch (enrollError) {
       setEnrollmentErrors((current) => ({
         ...current,
-        [courseId]: enrollError instanceof Error ? enrollError.message : 'You could not be enrolled in this course.',
+        [courseId]: enrollError instanceof Error ? enrollError.message : t('courses.enrollFailed'),
       }))
     } finally {
       setEnrollingCourseId('')
@@ -3921,11 +4019,11 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
   return (
     <section className="student-panel student-available-courses" aria-labelledby="student-available-courses-title">
       <div className="student-section-heading">
-        <div><span className="student-eyebrow">KEEP LEARNING</span><h2 id="student-available-courses-title">All Courses</h2></div>
+        <div><span className="student-eyebrow">{t('courses.allCoursesEyebrow')}</span><h2 id="student-available-courses-title">{t('courses.allCoursesTitle')}</h2></div>
       </div>
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
       {loading && !courses.length
-        ? <p role="status">Loading courses…</p>
+        ? <p role="status">{t('courses.loadingCourses')}</p>
         : categoryCourses.length
           ? <div className="student-available-courses__grid">
             {categoryCourses.map((course) => (
@@ -3939,13 +4037,13 @@ function StudentAvailableCourses({ user, onLogout, onCategoriesLoaded, selectedC
           : !error && (selectedCategory
             ? <EmptyState
               icon="book"
-              title={`No ${selectedCategory} courses found`}
-              description={`Published courses in ${selectedCategory} will appear here.`}
+              title={t('courses.noCategoryPublishedTitle', { category: localizedCategory })}
+              description={t('courses.noCategoryPublishedDescription', { category: localizedCategory })}
             />
             : <EmptyState
               icon="book"
-              title="No published courses yet"
-              description="Published courses will appear here when the administrator adds them."
+              title={t('courses.noPublishedTitle')}
+              description={t('courses.noPublishedDescription')}
             />)}
     </section>
   )
@@ -4047,7 +4145,10 @@ function getFormatKey(format, url = '') {
   return 'file'
 }
 
-function getFormatLabel(formatKey) {
+function getFormatLabel(formatKey, t) {
+  if (t) {
+    return t(`courseLearning.formatLabels.${formatKey}`, undefined, t('courseLearning.formatLabels.default'))
+  }
   switch (formatKey) {
     case 'pdf': return 'PDF Document'
     case 'doc': return 'Word Document'
@@ -4201,18 +4302,19 @@ async function fetchStudentResourceFile(courseId, resource, download, signal) {
   return response.blob()
 }
 
-function formatResourceDate(dateValue) {
+function formatResourceDate(dateValue, formatDate) {
   if (!dateValue) return null
   try {
     const d = new Date(dateValue)
     if (Number.isNaN(d.getTime())) return null
+    if (formatDate) return formatDate(d, { month: 'short', day: 'numeric', year: 'numeric' })
     return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(d)
   } catch {
     return null
   }
 }
 
-function formatFileSize(bytes) {
+function formatFileSize(bytes, t) {
   if (!bytes || typeof bytes !== 'number' || bytes <= 0 || !Number.isFinite(bytes)) return null
   const units = ['B', 'KB', 'MB', 'GB']
   let size = bytes
@@ -4221,7 +4323,9 @@ function formatFileSize(bytes) {
     size /= 1024
     unitIndex += 1
   }
-  return `${size >= 10 ? Math.round(size) : size.toFixed(1)} ${units[unitIndex]}`
+  const unitKey = units[unitIndex]
+  const unitLabel = t ? t(`common.fileSizeUnits.${unitKey}`, undefined, unitKey) : unitKey
+  return `${size >= 10 ? Math.round(size) : size.toFixed(1)} ${unitLabel}`
 }
 
 function StudentCourseLearning({
@@ -4235,6 +4339,7 @@ function StudentCourseLearning({
   contentSearch,
   courseContentStatus,
 }) {
+  const { t, formatDate } = useStudentLanguage()
   const location = useLocation()
   const navigate = useNavigate()
   const course = enrollment?.courseId && typeof enrollment.courseId === 'object'
@@ -4441,7 +4546,11 @@ function StudentCourseLearning({
     activeEntry?.lesson,
     activeTranscriptLanguage,
   )
-  const transcriptLanguageLabel = VIDEO_LANGUAGE_LABELS[activeTranscriptLanguage || selectedVideoLanguage]
+  const transcriptLanguageCode = activeTranscriptLanguage || selectedVideoLanguage
+  const transcriptLanguageLabel = transcriptLanguageCode === 'fr'
+    ? t('common.frenchLanguage')
+    : t('common.englishLanguage')
+  const getVideoLanguageName = (code) => (code === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage'))
   const savedTranscriptCues = Array.isArray(activeTranscriptLanguageVersion.transcriptCues)
     ? activeTranscriptLanguageVersion.transcriptCues
     : EMPTY_TRANSCRIPT_CUES
@@ -4824,7 +4933,7 @@ function StudentCourseLearning({
       anchor.remove()
       window.URL.revokeObjectURL(blobUrl)
     } catch (err) {
-      setResourceAccessError(err instanceof Error ? err.message : 'Unable to download this resource.')
+      setResourceAccessError(err instanceof Error ? err.message : t('courseLearning.downloadResourceError'))
     } finally {
       setDownloadingResourceId('')
     }
@@ -4840,14 +4949,14 @@ function StudentCourseLearning({
     setResourceAccessError('')
     const pdfWindow = window.open('about:blank', '_blank')
     if (!pdfWindow) {
-      setResourceAccessError('Allow pop-ups to view this PDF.')
+      setResourceAccessError(t('courseLearning.allowPopupsPdfError'))
       return
     }
     pdfWindow.opener = null
     try {
       const blob = await fetchCourseResource(resource, false)
       if (blob.type && blob.type.toLowerCase() !== 'application/pdf') {
-        throw new Error('The server did not return a PDF document.')
+        throw new Error(t('courseLearning.notPdfDocumentError'))
       }
       const blobUrl = window.URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }))
       pdfWindow.addEventListener('load', () => {
@@ -4856,7 +4965,7 @@ function StudentCourseLearning({
       pdfWindow.location.replace(blobUrl)
     } catch (error) {
       pdfWindow.close()
-      setResourceAccessError(error instanceof Error ? error.message : 'Unable to view this PDF.')
+      setResourceAccessError(error instanceof Error ? error.message : t('courseLearning.viewPdfError'))
     }
   }
 
@@ -4874,7 +4983,7 @@ function StudentCourseLearning({
         const auth = savedAuth ? JSON.parse(savedAuth) : null
         if (typeof auth?.token !== 'string') {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
         const response = await fetchWithAuth(
           `${API_BASE_URL}/certificates/${encodeURIComponent(certificate.id)}/pdf`,
@@ -4885,12 +4994,12 @@ function StudentCourseLearning({
         const result = response.ok ? null : await response.json().catch(() => ({}))
         if (isInvalidSessionResponse(response, result)) {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
-        if (!response.ok) throw new Error(result?.message || 'The certificate preview could not be generated.')
+        if (!response.ok) throw new Error(result?.message || t('courseLearning.certificatePreviewError'))
         const pdfBlob = await response.blob()
         if (!pdfBlob.size || (pdfBlob.type && pdfBlob.type !== 'application/pdf')) {
-          throw new Error('The server did not return a valid certificate PDF.')
+          throw new Error(t('courseLearning.invalidCertificatePdfError'))
         }
         const url = URL.createObjectURL(pdfBlob)
         if (controller.signal.aborted) {
@@ -4904,7 +5013,7 @@ function StudentCourseLearning({
         if (!controller.signal.aborted) {
           setCourseCertificatePdfError(pdfError instanceof Error
             ? pdfError.message
-            : 'The certificate preview could not be generated.')
+            : t('courseLearning.certificatePreviewError'))
         }
       } finally {
         if (!controller.signal.aborted) setCourseCertificatePdfLoading(false)
@@ -4963,7 +5072,7 @@ function StudentCourseLearning({
       setAttentionCheckRetry(null)
     } catch (scheduleError) {
       attentionSessionRef.current = { ...createEmptyAttentionSession(lessonId), initialized: true }
-      setAttentionCheckConfigurationError(scheduleError instanceof Error ? scheduleError.message : 'Attention checks could not be scheduled for this video.')
+      setAttentionCheckConfigurationError(scheduleError instanceof Error ? scheduleError.message : t('courseLearning.attentionScheduleError'))
     }
   }
 
@@ -5218,10 +5327,10 @@ function StudentCourseLearning({
       } else if (typeof player.requestFullscreen === 'function') {
         await player.requestFullscreen()
       } else {
-        setVideoPlayerFullscreenError('Fullscreen mode is not supported by this browser.')
+      setVideoPlayerFullscreenError(t('courseLearning.fullscreenUnsupported'))
       }
     } catch {
-      setVideoPlayerFullscreenError('Fullscreen mode could not be changed. Please try again.')
+      setVideoPlayerFullscreenError(t('courseLearning.fullscreenError'))
     }
   }
 
@@ -5266,7 +5375,7 @@ function StudentCourseLearning({
       if (video.paused) {
         const playback = video.play()
         if (playback && typeof playback.catch === 'function') {
-          playback.catch(() => setAttentionCheckPlaybackError('Video playback could not start. Press Play to try again.'))
+          playback.catch(() => setAttentionCheckPlaybackError(t('courseLearning.playbackStartError')))
         }
       } else {
         video.pause()
@@ -5456,13 +5565,13 @@ function StudentCourseLearning({
   }
 
   function getAssignmentSidebarLabel(status) {
-    if (status === 'approved') return 'Approved'
-    if (status === 'rejected') return 'Rejected'
-    if (status === 'passed') return 'PASS'
-    if (status === 'failed') return 'FAIL'
-    if (status === 'pending') return 'Waiting for Admin review'
-    if (status === 'submitted') return 'Submitted'
-    return 'Assignment'
+    if (status === 'approved') return t('assignments.approved')
+    if (status === 'rejected') return t('assignments.rejected')
+    if (status === 'passed') return t('assignments.pass')
+    if (status === 'failed') return t('assignments.fail')
+    if (status === 'pending') return t('assignments.waitingForAdminReview')
+    if (status === 'submitted') return t('assignments.submitted')
+    return t('common.assignment')
   }
 
   function saveLessonPlaybackPosition(entry, positionSeconds, force = false, isPlayingOverride) {
@@ -5517,7 +5626,7 @@ function StudentCourseLearning({
         if (Number.isFinite(result.maxPositionSeconds)) {
           lessonWatchedPositionsRef.current[lessonId] = result.maxPositionSeconds
         }
-        if (!response.ok) throw new Error(result.message || 'Video playback position could not be saved.')
+        if (!response.ok) throw new Error(result.message || t('courseLearning.videoPositionSaveError'))
         saveState.lastSavedPosition = position
         lessonPlaybackPositionsRef.current = {
           ...lessonPlaybackPositionsRef.current,
@@ -5531,7 +5640,7 @@ function StudentCourseLearning({
           lessonWatchedPositions: { ...lessonWatchedPositionsRef.current },
         })
       } catch (saveError) {
-        setProgressError(saveError instanceof Error ? saveError.message : 'Video playback position could not be saved.')
+        setProgressError(saveError instanceof Error ? saveError.message : t('courseLearning.videoPositionSaveError'))
       } finally {
         saveState.inFlight = false
         const queuedPosition = saveState.queuedPosition
@@ -5607,13 +5716,13 @@ function StudentCourseLearning({
           onLogout()
           return
         }
-        if (!response.ok) throw new Error(result.message || 'Video learning time could not be saved.')
+        if (!response.ok) throw new Error(result.message || t('courseLearning.videoTimeSaveError'))
         saved = true
       } catch (activityError) {
         activityState.seconds += seconds
         setProgressError(activityError instanceof Error
           ? activityError.message
-          : 'Video learning time could not be saved.')
+          : t('courseLearning.videoTimeSaveError'))
       } finally {
         activityState.inFlight = false
         if (saved && activityState.seconds >= 15) flushLearningActivity(entry)
@@ -5699,11 +5808,11 @@ function StudentCourseLearning({
         onLogout()
         return
       }
-      if (!response.ok) throw new Error(result.message || 'Lesson progress could not be saved.')
+      if (!response.ok) throw new Error(result.message || t('courseLearning.lessonProgressSaveError'))
       onLearningDataChanged()
     } catch (saveError) {
       startedLessonIds.current.delete(lessonId)
-      setProgressError(saveError instanceof Error ? saveError.message : 'Lesson progress could not be saved.')
+      setProgressError(saveError instanceof Error ? saveError.message : t('courseLearning.lessonProgressSaveError'))
     }
   }
 
@@ -5713,14 +5822,14 @@ function StudentCourseLearning({
     const playerDuration = getVideoCompletionDuration(video)
     const videoDuration = playerDuration > 0 ? playerDuration : positionSeconds
     if (!isValidLessonId(lessonId)) {
-      setProgressError('This lesson cannot be tracked because it has no saved lesson ID.')
+      setProgressError(t('courseLearning.lessonNoIdError'))
       return
     }
     if (completed && (
       videoDuration <= 0
       || !Number.isFinite(positionSeconds)
     )) {
-      setProgressError('Watch the entire video before completing this lesson.')
+      setProgressError(t('courseLearning.watchEntireVideoError'))
       return
     }
     if (completed) {
@@ -5756,10 +5865,10 @@ function StudentCourseLearning({
         onLogout()
         return
       }
-      if (!response.ok) throw new Error(result.message || 'Lesson progress could not be saved.')
+      if (!response.ok) throw new Error(result.message || t('courseLearning.lessonProgressSaveError'))
       const savedCompletedLessonIds = (result.completedLessonIds || []).map(String)
       if (completed && !savedCompletedLessonIds.includes(lessonId)) {
-        throw new Error('The server did not confirm this lesson completion.')
+        throw new Error(t('courseLearning.lessonCompletionUnconfirmed'))
       }
       if (result.lessonPlaybackPositions) {
         lessonPlaybackPositionsRef.current = result.lessonPlaybackPositions
@@ -5786,7 +5895,7 @@ function StudentCourseLearning({
       if (completed) setCourseCertificateRefresh((current) => current + 1)
       onLearningDataChanged()
     } catch (saveError) {
-      const message = saveError instanceof Error ? saveError.message : 'Lesson progress could not be saved.'
+      const message = saveError instanceof Error ? saveError.message : t('courseLearning.lessonProgressSaveError')
       if (completed) {
         setOptimisticallyCompletedLessonIds((current) => {
           const next = new Set(current)
@@ -5795,7 +5904,7 @@ function StudentCourseLearning({
         })
       }
       setProgressError(completed
-        ? `Video finished, but completion could not be synced: ${message}`
+        ? t('courseLearning.lessonCompletionSyncFailed', { message })
         : message)
     } finally {
       setSavingLessonId('')
@@ -5820,9 +5929,9 @@ function StudentCourseLearning({
         <div className="student-certificate-card__heading">
           <div>
             <span className={`student-certificate-card__status${courseCertificate?.certificate ? ' is-earned' : ' is-locked'}`}>
-              {courseCertificate?.certificate ? 'Certificate unlocked' : 'Certificate locked'}
+              {courseCertificate?.certificate ? t('courseLearning.certificateUnlocked') : t('courseLearning.certificateLocked')}
             </span>
-            <h3 id="student-course-certificate-title">Course Certificate</h3>
+            <h3 id="student-course-certificate-title">{t('courseLearning.courseCertificateTitle')}</h3>
           </div>
           <span className="student-certificate-card__icon" aria-hidden="true">
             <Icon name={courseCertificate?.certificate ? 'award' : 'lock'} size={21} />
@@ -5833,55 +5942,63 @@ function StudentCourseLearning({
           <div className="student-certificate-card__earned">
             {courseCertificatePdfError && <p className="student-certificates__error" role="alert">{courseCertificatePdfError}</p>}
             {courseCertificatePdfLoading && (
-              <p className="student-certificate-card__pending" role="status">Generating your personalized certificate…</p>
+              <p className="student-certificate-card__pending" role="status">{t('courseLearning.generatingCertificate')}</p>
             )}
             {courseCertificatePdf.certificateId === courseCertificate.certificate.id && courseCertificatePdf.url && (
               <>
                 <iframe
                   className="student-course-learning__certificate-preview"
-                  title={`Certificate for ${courseCertificate.certificate.courseName}`}
+                  title={t('certificates.iframeTitle', { course: courseCertificate.certificate.courseName })}
                   src={courseCertificatePdf.url}
                 />
                 <div className="student-certificate-card__actions">
                   <button type="button" className="student-button" onClick={downloadCourseCertificate}>
-                    Download Certificate PDF
+                    {t('courseLearning.downloadCertificatePdf')}
                   </button>
                 </div>
               </>
             )}
             {courseCertificatePdfError && (
               <button type="button" className="student-button student-button--quiet" onClick={() => setCourseCertificatePdfRetry((current) => current + 1)}>
-                Retry certificate generation
+                {t('courseLearning.retryCertificateGeneration')}
               </button>
             )}
           </div>
         ) : courseCertificateLoading && !hasCurrentCourseCertificate ? (
-          <p className="student-certificate-card__pending" role="status">Checking your course requirements…</p>
+          <p className="student-certificate-card__pending" role="status">{t('courseLearning.checkingRequirements')}</p>
         ) : courseCertificate?.pendingRequirements?.length ? (
           <div className="student-certificate-card__pending">
-            <strong>Complete these requirements to unlock your certificate</strong>
+            <strong>{t('courseLearning.unlockRequirementsHeading')}</strong>
             <ul>
               {courseCertificate.pendingRequirements.map((requirement, index) => (
                 <li key={`${requirement.type}-${requirement.title}-${index}`}>
                   <span aria-hidden="true">○</span>
                   <span>{requirement.title}</span>
                   <small>{requirement.type === 'assignment'
-                    ? requirement.status === 'awaiting-review' ? 'Awaiting Admin review' : requirement.status === 'resubmit' ? 'Resubmit required' : 'Not submitted'
-                    : requirement.type === 'quiz' ? 'Pass required'
-                      : requirement.type === 'profile' ? 'Update profile'
-                        : requirement.type === 'course' ? 'Admin setup required' : 'Not completed'}</small>
+                    ? requirement.status === 'awaiting-review'
+                      ? t('certificates.statuses.awaitingReview')
+                      : requirement.status === 'resubmit'
+                        ? t('certificates.statuses.resubmitRequired')
+                        : t('certificates.statuses.notSubmitted')
+                    : requirement.type === 'quiz'
+                      ? t('certificates.statuses.passRequired')
+                      : requirement.type === 'profile'
+                        ? t('certificates.statuses.updateProfile')
+                        : requirement.type === 'course'
+                          ? t('certificates.statuses.adminSetupRequired')
+                          : t('certificates.statuses.notCompleted')}</small>
                 </li>
               ))}
             </ul>
           </div>
         ) : (
           <p className="student-certificate-card__pending" role="status">
-            {courseCertificateError ? 'Certificate requirements could not be checked.' : 'Course requirements are being checked.'}
+            {courseCertificateError ? t('courseLearning.requirementsCheckFailed') : t('courseLearning.requirementsBeingChecked')}
           </p>
         )}
         {courseCertificateError && (
           <button type="button" className="student-button student-button--quiet" onClick={() => setCourseCertificateRefresh((current) => current + 1)}>
-            Retry
+            {t('common.retry')}
           </button>
         )}
       </section>
@@ -5905,15 +6022,15 @@ function StudentCourseLearning({
           <div className="student-course-resources__heading-group">
             <span className="student-course-resources__eyebrow">
               <Icon name="folderOpen" size={14} />
-              <span>Course Materials</span>
+              <span>{t('courseLearning.courseMaterialsEyebrow')}</span>
             </span>
-            <h2>Learning Resources</h2>
-            <p>Access study materials and resources shared for this course.</p>
+            <h2>{t('courseLearning.learningResourcesHeading')}</h2>
+            <p>{t('courseLearning.learningResourcesDescription')}</p>
           </div>
           {courseResources.length > 0 && (
             <div className="student-course-resources__stats">
               <span className="student-course-resources__count-badge">
-                <strong>{courseResources.length}</strong> {courseResources.length === 1 ? 'resource available' : 'resources available'}
+                <strong>{courseResources.length}</strong> {courseResources.length === 1 ? t('courseLearning.resourceAvailableSingular') : t('courseLearning.resourceAvailablePlural')}
               </span>
             </div>
           )}
@@ -5927,7 +6044,7 @@ function StudentCourseLearning({
               type="button"
               className="student-course-resources__error-dismiss"
               onClick={() => setResourceAccessError('')}
-              aria-label="Dismiss error"
+              aria-label={t('courseLearning.dismissError')}
             >
               <Icon name="x" size={14} />
             </button>
@@ -5939,15 +6056,17 @@ function StudentCourseLearning({
             {courseResources.map((resource, index) => {
               const isInlineNote = Boolean(resource.isInlineNote)
               const formatKey = isInlineNote ? 'txt' : getFormatKey(resource.format, resource.url)
-              const formatLabel = getFormatLabel(formatKey)
+              const formatLabel = getFormatLabel(formatKey, t)
               const originalFileName = getResourceOriginalFileName(resource)
-              const displayTitle = resource.title && resource.title.trim() ? resource.title.trim() : (originalFileName || 'Learning Resource')
+              const displayTitle = resource.title && resource.title.trim() ? resource.title.trim() : (originalFileName || t('common.learningResource'))
               const isDifferentFilename = originalFileName && originalFileName !== displayTitle && !displayTitle.includes(originalFileName)
-              const fileSize = formatFileSize(resource.bytes)
-              const uploadDate = formatResourceDate(resource.date || resource.createdAt || resource.updatedAt || course?.updatedAt)
+              const fileSize = formatFileSize(resource.bytes, t)
+              const uploadDate = formatResourceDate(resource.date || resource.createdAt || resource.updatedAt || course?.updatedAt, formatDate)
               const description = resource.content || resource.description || resource.caption || ''
               const sourceTitle = resource.sourceTitle
               const sourceType = resource.sourceType
+                ? t(`courseLearning.sourceTypes.${resource.sourceType}`, undefined, resource.sourceType)
+                : ''
 
               const courseId = course?._id || enrollment?.courseId?._id || enrollment?.courseId
               const downloadFilename = isInlineNote
@@ -6025,11 +6144,11 @@ function StudentCourseLearning({
                       target="_blank"
                       rel="noopener noreferrer"
                       className="student-resource-btn student-resource-btn--view"
-                      title={`View ${displayTitle}`}
+                      title={t('courseLearning.viewResourceTitle', { title: displayTitle })}
                       onClick={formatKey === 'pdf' ? (event) => handleViewResource(event, resource) : undefined}
                     >
                       <Icon name="eye" size={15} />
-                      <span>View</span>
+                      <span>{t('common.view')}</span>
                     </a>
                     <a
                       href={downloadUrl}
@@ -6037,11 +6156,11 @@ function StudentCourseLearning({
                       target="_blank"
                       rel="noopener noreferrer"
                       className={`student-resource-btn student-resource-btn--download${isDownloading ? ' is-loading' : ''}`}
-                      title={`Download ${displayTitle}`}
+                      title={t('courseLearning.downloadResourceTitle', { title: displayTitle })}
                       onClick={(e) => handleDownloadResource(e, resource, displayTitle)}
                     >
                       <Icon name={isDownloading ? 'loader' : 'download'} size={15} className={isDownloading ? 'is-spinning' : ''} />
-                      <span>{isDownloading ? 'Downloading…' : 'Download'}</span>
+                      <span>{isDownloading ? t('common.downloading') : t('common.download')}</span>
                     </a>
                   </div>}
                 </article>
@@ -6053,8 +6172,8 @@ function StudentCourseLearning({
             <div className="student-course-resources__empty-icon">
               <Icon name="folderOpen" size={34} />
             </div>
-            <h3>No learning resources available for this course yet</h3>
-            <p>Study materials and downloadable guides shared for this course will appear here once added by the instructor.</p>
+            <h3>{t('courseLearning.noCourseResourcesTitle')}</h3>
+            <p>{t('courseLearning.noCourseResourcesDescription')}</p>
           </div>
         )}
       </div>
@@ -6077,9 +6196,9 @@ function StudentCourseLearning({
       )}
       {allContentItems.length ? (
         <div className="student-course-learning__layout">
-          <aside className="student-course-learning__sidebar" aria-label="Course modules and lessons">
+          <aside className="student-course-learning__sidebar" aria-label={t('courseLearning.sidebarAria')}>
             <header className="student-course-learning__sidebar-header">
-              <h2 className={typeof course?.title === 'string' && course.title.trim().toLowerCase() === 'python' ? 'is-python' : undefined}>{course?.title || 'Course'}</h2>
+              <h2 className={typeof course?.title === 'string' && course.title.trim().toLowerCase() === 'python' ? 'is-python' : undefined}>{course?.title || t('common.course')}</h2>
             </header>
             {filteredModuleItems.map(({ module, moduleKey, items }) => {
               const expanded = expandedModules.has(moduleKey) || Boolean(contentSearch.trim())
@@ -6093,7 +6212,7 @@ function StudentCourseLearning({
                       return next
                     })
                   }}>
-                    <span>{module.title}<small>{items.length} {items.length === 1 ? 'item' : 'items'}</small></span><span>{expanded ? '⌃' : '⌄'}</span>
+                    <span>{module.title}<small>{items.length} {items.length === 1 ? t('courseDetails.itemSingular') : t('courseDetails.itemPlural')}</small></span><span>{expanded ? '⌃' : '⌄'}</span>
                   </button>
                   {expanded && (items.length
                     ? <ul>{items.map((item) => {
@@ -6116,14 +6235,14 @@ function StudentCourseLearning({
                         ? quizAttempts.filter((attempt) => String(attempt.quizId) === String(item.quiz._id)).length
                         : 0
                       const status = isLocked
-                        ? 'Locked until previous activity is complete'
+                        ? t('courseLearning.lockedUntilPrevious')
                         : item.type === 'video-lesson'
-                        ? isCompleted ? 'Completed' : item.durationSeconds ? `${Math.ceil(item.durationSeconds / 60)} min` : 'Video'
+                        ? isCompleted ? t('courses.completed') : item.durationSeconds ? `${Math.ceil(item.durationSeconds / 60)} min` : t('courseLearning.video')
                         : item.type === 'quiz'
-                          ? quizPassed ? 'Passed' : `${quizAttemptCount} ${quizAttemptCount === 1 ? 'attempt' : 'attempts'}`
+                          ? quizPassed ? t('courseLearning.passed') : `${quizAttemptCount} ${quizAttemptCount === 1 ? t('courseLearning.attemptSingular') : t('courseLearning.attemptPlural')}`
                           : item.type === 'assignment'
                             ? getAssignmentSidebarLabel(assignmentReviewStatus)
-                            : getStudentContentLabel(item.type)
+                            : getStudentContentLabel(item.type, t)
                       const itemIconClassName = [
                         'student-course-learning__item-icon',
                         isCompleted && 'is-complete',
@@ -6166,13 +6285,13 @@ function StudentCourseLearning({
                         </li>
                       )
                     })}</ul>
-                    : <p className="student-course-learning__empty-module">{contentSearch ? 'No matching content in this module.' : 'No content in this module.'}</p>)}
+                    : <p className="student-course-learning__empty-module">{contentSearch ? t('courseLearning.noMatchingModuleContent') : t('courseLearning.noModuleContent')}</p>)}
                 </section>
               )
             })}
             {filteredCourseLevelItems.length > 0 && (
               <section className="student-course-learning__module student-course-learning__course-items">
-                <strong>Course activities</strong>
+                <strong>{t('courseLearning.courseActivities')}</strong>
                 <ul>{filteredCourseLevelItems.map((item) => {
                   const quizPassed = item.type === 'quiz' && hasPassedQuiz(item.quiz?._id)
                   const assignmentReviewStatus = item.type === 'assignment'
@@ -6218,10 +6337,10 @@ function StudentCourseLearning({
                           <strong>{item.title}</strong>
                           <small className={statusClassName}>
                             {isLocked
-                              ? 'Locked until previous activity is complete'
+                              ? t('courseLearning.lockedUntilPrevious')
                               : item.type === 'assignment'
                               ? getAssignmentSidebarLabel(assignmentReviewStatus)
-                              : quizPassed ? 'Passed' : getStudentContentLabel(item.type)}
+                              : quizPassed ? t('courseLearning.passed') : getStudentContentLabel(item.type, t)}
                           </small>
                         </span>
                       </button>
@@ -6230,7 +6349,7 @@ function StudentCourseLearning({
                 })}</ul>
               </section>
             )}
-            <section className="student-course-learning__sidebar-links" aria-label="Course materials">
+            <section className="student-course-learning__sidebar-links" aria-label={t('courseLearning.materialsAria')}>
               {showCourseCertificate && (
                 <button
                   className={detailsTab === 'certificate' ? 'is-selected' : ''}
@@ -6245,7 +6364,7 @@ function StudentCourseLearning({
                   }}
                 >
                   <span className="student-course-learning__item-icon"><Icon name="award" size={15} /></span>
-                  <strong>Certificate</strong>
+                  <strong>{t('common.certificate')}</strong>
                 </button>
               )}
               <button
@@ -6261,11 +6380,11 @@ function StudentCourseLearning({
                 }}
               >
                 <span className="student-course-learning__item-icon"><Icon name="folderOpen" size={15} /></span>
-                <strong>Learning Resources</strong>
+                <strong>{t('nav.resources')}</strong>
               </button>
             </section>
             {contentSearch && !filteredModuleItems.some(({ items }) => items.length) && !filteredCourseLevelItems.length && (
-              <p className="student-course-learning__empty-module">No course content matches “{contentSearch}”.</p>
+              <p className="student-course-learning__empty-module">{t('courseLearning.noSearchMatch', { query: contentSearch })}</p>
             )}
           </aside>
           <div className={`student-course-learning__main${showVideoPlayer ? ' student-course-learning__main--video' : ' student-course-learning__main--activity'}${isActiveAssignment ? ' student-course-learning__main--assignment' : ''}`}>
@@ -6278,16 +6397,16 @@ function StudentCourseLearning({
                   setDetailsTab('overview')
                 }}
               >
-                ← Back to Course
+                {t('courseLearning.backToCourse')}
               </button>
             )}
             {showVideoPlayer && (
               <div className="student-course-learning__active-heading">
                 <div>
-                  <h2>{activeEntry?.lesson?.title || activeContentItem?.title || 'Select course content'}</h2>
+                  <h2>{activeEntry?.lesson?.title || activeContentItem?.title || t('courseLearning.selectContent')}</h2>
                   <span className="student-course-learning__type student-course-learning__type--video-lesson">
                     <Icon name="book" size={14} />
-                    {getStudentContentLabel('video-lesson')}
+                    {getStudentContentLabel('video-lesson', t)}
                   </span>
                 </div>
               </div>
@@ -6366,32 +6485,32 @@ function StudentCourseLearning({
                       }
                     }}
                   >
-                    Your browser does not support video playback.
+                    {t('courseLearning.videoUnsupported')}
                   </video>
                   : courseContentStatus === 'loading'
                     ? <div className="student-course-learning__video-state student-course-learning__video-state--loading" role="status" aria-busy="true">
                       <span className="student-loader" aria-hidden="true" />
-                      <span>Loading video…</span>
+                      <span>{t('courseLearning.loadingVideo')}</span>
                     </div>
                     : courseContentStatus === 'error'
                       ? <div className="student-course-learning__video-state" role="alert">
-                        Video details could not be loaded.
+                        {t('courseLearning.videoDetailsError')}
                       </div>
                       : activeEntry
                         ? <div className="student-course-learning__no-video">
-                          No video is available in English or French for this lesson.
+                          {t('courseLearning.noVideoInLanguages')}
                         </div>
-                        : <div className="student-course-learning__no-video">Select a lesson to view its video.</div>}
+                        : <div className="student-course-learning__no-video">{t('courseLearning.selectLessonPrompt')}</div>}
                 {videoMediaFailed && (
                   <div className="student-course-learning__video-state" role="alert">
-                    This video could not be loaded. Please try selecting the lesson again.
+                    {t('courseLearning.videoLoadFailed')}
                   </div>
                 )}
                 {showVideoPlayer && (
                   <div
                     className={`student-course-learning__custom-controls${!activeVideoUrl || areVideoControlsVisible ? ' is-visible' : ''}${areVideoControlsKeyboardFocused ? ' is-keyboard-focused' : ''}`}
                     role="group"
-                    aria-label="Video language and controls"
+                    aria-label={t('courseLearning.videoControlsAria')}
                     onFocus={(event) => setAreVideoControlsKeyboardFocused(event.target.matches(':focus-visible'))}
                     onBlur={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget)) {
@@ -6402,7 +6521,7 @@ function StudentCourseLearning({
                     {activeVideoUrl && <button
                       className="student-course-learning__volume-button"
                       type="button"
-                      aria-label={isVideoMuted ? 'Unmute video' : 'Mute video'}
+                      aria-label={isVideoMuted ? t('courseLearning.unmuteVideo') : t('courseLearning.muteVideo')}
                       aria-pressed={isVideoMuted}
                       onClick={toggleVideoMute}
                     >
@@ -6417,10 +6536,10 @@ function StudentCourseLearning({
                       <button
                         className="student-course-learning__language-settings-button"
                         type="button"
-                        aria-label="Video settings"
+                        aria-label={t('courseLearning.videoSettings')}
                         aria-haspopup="menu"
                         aria-expanded={isVideoSettingsMenuOpen}
-                        title="Settings"
+                        title={t('courseLearning.settingsTitle')}
                         onClick={() => {
                           setIsVideoSettingsMenuOpen((open) => !open)
                           setIsVideoLanguageOptionsOpen(false)
@@ -6435,9 +6554,9 @@ function StudentCourseLearning({
                         <div
                           className="student-course-learning__settings-menu"
                           role="menu"
-                          aria-label="Video settings"
+                          aria-label={t('courseLearning.videoSettings')}
                         >
-                          <p>Settings</p>
+                          <p>{t('courseLearning.settingsTitle')}</p>
                           <button
                             className="student-course-learning__settings-language"
                             type="button"
@@ -6446,9 +6565,9 @@ function StudentCourseLearning({
                             aria-expanded={isVideoLanguageOptionsOpen}
                             onClick={() => setIsVideoLanguageOptionsOpen((open) => !open)}
                           >
-                            <span>Language</span>
+                            <span>{t('courseLearning.languageLabel')}</span>
                             <span className="student-course-learning__settings-language-value">
-                              {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]}
+                              {getVideoLanguageName(selectedVideoLanguage)}
                               <span aria-hidden="true">›</span>
                             </span>
                           </button>
@@ -6456,7 +6575,7 @@ function StudentCourseLearning({
                             <div
                               className="student-course-learning__language-options"
                               role="group"
-                              aria-label="Language"
+                              aria-label={t('courseLearning.languageLabel')}
                             >
                               {['en', 'fr'].map((language) => (
                                 <button
@@ -6467,9 +6586,9 @@ function StudentCourseLearning({
                                   aria-checked={selectedVideoLanguage === language}
                                   onClick={() => switchVideoLanguage(language)}
                                 >
-                                  <span>{VIDEO_LANGUAGE_LABELS[language]}</span>
+                                  <span>{getVideoLanguageName(language)}</span>
                                   {selectedVideoLanguage === language && (
-                                    <span className="student-course-learning__language-check" aria-label="Selected">✓</span>
+                                    <span className="student-course-learning__language-check" aria-label={t('courseLearning.selectedAria')}>✓</span>
                                   )}
                                 </button>
                               ))}
@@ -6481,8 +6600,8 @@ function StudentCourseLearning({
                     {activeVideoUrl && <button
                       className="student-course-learning__fullscreen-button"
                       type="button"
-                      aria-label={isVideoPlayerFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                      title={isVideoPlayerFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                      aria-label={isVideoPlayerFullscreen ? t('courseLearning.exitFullscreen') : t('courseLearning.enterFullscreen')}
+                      title={isVideoPlayerFullscreen ? t('courseLearning.exitFullscreen') : t('courseLearning.fullscreenTitle')}
                       aria-pressed={isVideoPlayerFullscreen}
                       onClick={() => void toggleVideoPlayerFullscreen()}
                     >
@@ -6559,14 +6678,22 @@ function StudentCourseLearning({
                   <p className="student-course-learning__language-notice" role="status">
                     {selectedVideoLanguage !== activeVideoLanguage && (
                       <span>
-                        {VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} audio is unavailable for this lesson. Playing {VIDEO_LANGUAGE_LABELS[activeVideoLanguage]} audio.
+                        {t('courseLearning.audioUnavailableNotice', {
+                          selectedLanguage: getVideoLanguageName(selectedVideoLanguage),
+                          activeLanguage: getVideoLanguageName(activeVideoLanguage),
+                        })}
                       </span>
                     )}
                     {selectedVideoLanguage !== activeTranscriptLanguage && (
                       <span>
                         {activeTranscriptLanguage
-                          ? `${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript/subtitles are unavailable. Showing the ${VIDEO_LANGUAGE_LABELS[activeTranscriptLanguage]} transcript.`
-                          : `${VIDEO_LANGUAGE_LABELS[selectedVideoLanguage]} transcript/subtitles are unavailable for this lesson.`}
+                          ? t('courseLearning.transcriptFallbackNotice', {
+                            selectedLanguage: getVideoLanguageName(selectedVideoLanguage),
+                            activeLanguage: getVideoLanguageName(activeTranscriptLanguage),
+                          })
+                          : t('courseLearning.transcriptUnavailableNotice', {
+                            selectedLanguage: getVideoLanguageName(selectedVideoLanguage),
+                          })}
                       </span>
                     )}
                   </p>
@@ -6580,7 +6707,7 @@ function StudentCourseLearning({
             )}
             {showVideoPlayer && attentionCheckConfigurationError && (
               <p className="student-course-learning__attention-warning" role="alert">
-                {attentionCheckConfigurationError} The video can still be watched, but attention checks could not be scheduled. Please contact an administrator.
+                {attentionCheckConfigurationError} {t('courseLearning.attentionWarningSuffix')}
               </p>
             )}
             {showVideoPlayer && attentionCheckPlaybackError && (
@@ -6588,17 +6715,13 @@ function StudentCourseLearning({
                 {attentionCheckPlaybackError}{' '}
                 <button type="button" onClick={() => {
                   setAttentionCheckPlaybackError('')
-                  videoPlayerRef.current?.play()?.catch(() => setAttentionCheckPlaybackError(
-                    activeVideoLanguage === 'fr'
-                      ? 'La lecture n’a pas pu reprendre. Appuyez sur Lecture dans les commandes vidéo.'
-                      : 'Playback could not resume. Press play on the video controls.',
-                  ))
-                }}>{activeVideoLanguage === 'fr' ? 'Reprendre la vidéo' : 'Resume video'}</button>
+                  videoPlayerRef.current?.play()?.catch(() => setAttentionCheckPlaybackError(t('courseLearning.playbackResumeFailed')))
+                }}>{t('courseLearning.resumeVideo')}</button>
               </p>
             )}
             {showVideoPlayer && autoplayBlockedLessonId === String(activeEntry?.lesson?._id || activeEntry?.lessonKey || '') && (
               <p className="student-course-learning__attention-warning" role="status">
-                Autoplay was blocked by your browser. Press Play on the video controls to start the lesson.
+                {t('courseLearning.autoplayBlocked')}
               </p>
             )}
             {showVideoPlayer && (
@@ -6614,43 +6737,43 @@ function StudentCourseLearning({
                         || !completedLessonIds.has(String(activeEntry.lesson._id))
                       }
                       title={completedLessonIds.has(String(activeEntry.lesson._id))
-                        ? 'This lesson is complete.'
-                        : 'Watch the entire video to complete this lesson.'}
+                        ? t('courseLearning.lessonCompleteTitle')
+                        : t('courseLearning.lessonIncompleteTitle')}
                     >
                       {savingLessonId === String(activeEntry.lesson._id)
-                        ? 'Saving…'
-                        : completedLessonIds.has(String(activeEntry.lesson._id)) ? 'Completed' : 'Watch video to complete'}
+                        ? t('common.saving')
+                        : completedLessonIds.has(String(activeEntry.lesson._id)) ? t('courseLearning.completed') : t('courseLearning.watchToComplete')}
                     </button>
                   </div>
                 )}
                 <div className="student-course-learning__video-nav">
-                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← Previous</button>
+                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← {t('common.previous')}</button>
                   <button
                     type="button"
                     disabled={activeContentIndex < 0 || activeContentIndex >= allContentItems.length - 1 || !isCourseItemAccessible(allContentItems[activeContentIndex + 1])}
                     onClick={() => moveContent(1)}
-                  >Next →</button>
+                  >{t('common.next')} →</button>
                 </div>
               </div>
             )}
             <section className="student-course-learning__details">
               {!showVideoPlayer && !isActiveAssignment && detailsTab !== 'resources' && <div className="student-course-learning__active-heading">
                 <div>
-                  <h2>{detailsTab === 'certificate' ? 'Course Certificate' : activeContentItem?.title || activeEntry?.lesson?.title || 'Select course content'}</h2>
+                  <h2>{detailsTab === 'certificate' ? t('courseLearning.courseCertificateTitle') : activeContentItem?.title || activeEntry?.lesson?.title || t('courseLearning.selectContent')}</h2>
                   {detailsTab === 'certificate'
-                    ? <span className="student-course-learning__type student-course-learning__type--certificate"><Icon name="award" size={14} />Certificate</span>
+                    ? <span className="student-course-learning__type student-course-learning__type--certificate"><Icon name="award" size={14} />{t('common.certificate')}</span>
                     : <span className={`student-course-learning__type student-course-learning__type--${activeContentItem?.type || 'video-lesson'}`}>
                       <Icon name={activeContentItem?.type === 'assignment' ? 'clipboardCheck' : activeContentItem?.type === 'quiz' ? 'check' : 'book'} size={14} />
-                      {getStudentContentLabel(activeContentItem?.type || 'video-lesson')}
+                      {getStudentContentLabel(activeContentItem?.type || 'video-lesson', t)}
                     </span>}
                 </div>
                 {!showVideoPlayer && detailsTab !== 'certificate' && !isActiveQuiz && <div className="student-course-learning__detail-nav">
-                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← Previous</button>
+                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← {t('common.previous')}</button>
                   <button
                     type="button"
                     disabled={activeContentIndex < 0 || activeContentIndex >= allContentItems.length - 1 || !isCourseItemAccessible(allContentItems[activeContentIndex + 1])}
                     onClick={() => moveContent(1)}
-                  >Next →</button>
+                  >{t('common.next')} →</button>
                 </div>}
               </div>}
               {detailsTab === 'overview' && !showVideoPlayer && !isActiveAssignment && (activeContentItem?.description || (!activeContentItem && activeEntry?.lesson?.content)) && (
@@ -6658,7 +6781,7 @@ function StudentCourseLearning({
                   {activeContentItem?.description || activeEntry?.lesson?.content}
                 </p>
               )}
-              {detailsTab !== 'certificate' && detailsTab !== 'resources' && !isActiveAssignment && <div className="student-course-learning__tabs" role="tablist" aria-label="Course information">
+              {detailsTab !== 'certificate' && detailsTab !== 'resources' && !isActiveAssignment && <div className="student-course-learning__tabs" role="tablist" aria-label={t('courseLearning.courseInfoAria')}>
                 {showVideoPlayer ? (
                   <>
                     <button
@@ -6669,7 +6792,7 @@ function StudentCourseLearning({
                       onClick={() => setLessonInfoTab('overview')}
                     >
                       <Icon name="book" size={15} />
-                      Lesson Overview
+                      {t('courseLearning.lessonOverviewTab')}
                     </button>
                     <button
                       type="button"
@@ -6679,7 +6802,7 @@ function StudentCourseLearning({
                       onClick={() => setLessonInfoTab('transcript')}
                     >
                       <Icon name="book" size={15} />
-                      Transcript
+                      {t('courseLearning.transcriptTab')}
                     </button>
                   </>
                 ) : (
@@ -6694,7 +6817,7 @@ function StudentCourseLearning({
                     }}
                   >
                     <Icon name="book" size={15} />
-                    Overview
+                    {t('courseLearning.overviewTab')}
                   </button>
                 )}
               </div>}
@@ -6707,18 +6830,18 @@ function StudentCourseLearning({
               ) : showVideoPlayer ? (
                 <div className="student-course-learning__tab-content">
                   <section className="student-course-learning__transcript" aria-labelledby="student-course-transcript-title">
-                    <h3 id="student-course-transcript-title">Transcript</h3>
+                    <h3 id="student-course-transcript-title">{t('courseLearning.transcriptTitle')}</h3>
                     <input
                       className="student-course-learning__transcript-search"
                       type="search"
-                      aria-label={`Search ${transcriptLanguageLabel} transcript`}
-                      placeholder={`Search ${transcriptLanguageLabel} transcript`}
+                      aria-label={t('courseLearning.searchTranscriptAria', { language: transcriptLanguageLabel })}
+                      placeholder={t('courseLearning.searchTranscriptAria', { language: transcriptLanguageLabel })}
                       value={transcriptSearch}
                       onChange={(event) => setTranscriptSearch(event.target.value)}
                     />
                     {!subtitleCues.length && (
                       <p className="student-course-learning__transcript-empty" role="status">
-                        Subtitles are unavailable in {transcriptLanguageLabel}.
+                        {t('courseLearning.subtitlesUnavailable', { language: transcriptLanguageLabel })}
                       </p>
                     )}
                     {transcriptCues.length ? lessonInfoTab === 'transcript' ? (
@@ -6726,7 +6849,7 @@ function StudentCourseLearning({
                         key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         ref={transcriptScriptRef}
                         className="student-course-learning__transcript-script"
-                        aria-label="Video transcript"
+                        aria-label={t('courseLearning.videoTranscriptAria')}
                       >
                         <p>
                           {filteredTranscriptCues.map(({ cue, index }) => (
@@ -6737,7 +6860,10 @@ function StudentCourseLearning({
                                 ref={(element) => { transcriptScriptCueRefs.current[index] = element }}
                                 className={`student-course-learning__transcript-script-cue${index === activeTranscriptCueIndex ? ' is-active' : ''}`}
                                 aria-current={index === activeTranscriptCueIndex ? 'true' : undefined}
-                                aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000))}: ${cue.text}`}
+                                aria-label={t('courseLearning.jumpToCueAria', {
+                                  time: formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000)),
+                                  text: cue.text,
+                                })}
                                 onClick={() => seekToTranscriptCue(cue)}
                               >
                                 {cue.text}
@@ -6746,7 +6872,7 @@ function StudentCourseLearning({
                           ))}
                         </p>
                         {!filteredTranscriptCues.length && (
-                          <p className="student-course-learning__transcript-empty">No transcript matches your search.</p>
+                          <p className="student-course-learning__transcript-empty">{t('courseLearning.noTranscriptMatches')}</p>
                         )}
                       </div>
                     ) : (
@@ -6754,7 +6880,7 @@ function StudentCourseLearning({
                         key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         ref={transcriptCueListRef}
                         className="student-course-learning__transcript-cues"
-                        aria-label="Video transcript"
+                        aria-label={t('courseLearning.videoTranscriptAria')}
                       >
                         {filteredTranscriptCues.map(({ cue, index }) => (
                           <li
@@ -6767,7 +6893,10 @@ function StudentCourseLearning({
                             <button
                               type="button"
                               className="student-course-learning__transcript-text"
-                              aria-label={`Jump to ${formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000))}: ${cue.text}`}
+                              aria-label={t('courseLearning.jumpToCueAria', {
+                                time: formatTranscriptTime(Math.max(0, cue.startTimeMs + effectiveTranscriptStartOffsetSeconds * 1000)),
+                                text: cue.text,
+                              })}
                               onClick={() => seekToTranscriptCue(cue)}
                             >
                               {cue.text}
@@ -6775,21 +6904,21 @@ function StudentCourseLearning({
                           </li>
                         ))}
                         {!filteredTranscriptCues.length && (
-                          <li className="student-course-learning__transcript-empty">No transcript matches your search.</li>
+                          <li className="student-course-learning__transcript-empty">{t('courseLearning.noTranscriptMatches')}</li>
                         )}
                       </ol>
                     ) : transcriptText ? (
                       <div
                         key={`${activeVideoKey}:${activeTranscriptLanguage}`}
                         className="student-course-learning__transcript-script"
-                        aria-label="Video transcript"
+                        aria-label={t('courseLearning.videoTranscriptAria')}
                       >
                         {transcriptTextBlocks.length
                           ? transcriptTextBlocks.map((block, index) => <p key={`${index}-${block}`}>{block}</p>)
-                          : <p className="student-course-learning__transcript-empty">No transcript matches your search.</p>}
+                          : <p className="student-course-learning__transcript-empty">{t('courseLearning.noTranscriptMatches')}</p>}
                       </div>
                     ) : <p className="student-course-learning__transcript-empty">
-                      Transcript not available in {transcriptLanguageLabel}.
+                      {t('courseLearning.transcriptNotAvailable', { language: transcriptLanguageLabel })}
                     </p>}
                   </section>
                 </div>
@@ -6811,9 +6940,9 @@ function StudentCourseLearning({
                     ) : courseContentStatus === 'loading' ? (
                       <div className="student-quiz-loading" role="status" aria-busy="true">
                         <span className="student-loader" aria-hidden="true" />
-                        <span>Loading quiz…</span>
+                        <span>{t('courseLearning.loadingQuiz')}</span>
                       </div>
-                    ) : <EmptyState icon="check" title="Quiz is not available" description="This quiz does not contain any questions." />
+                    ) : <EmptyState icon="check" title={t('courseLearning.quizUnavailableTitle')} description={t('courseLearning.quizUnavailableDescription')} />
                   ) : activeContentItem?.type === 'assignment' ? (
                     <StudentAssignmentPanel
                       key={activeContentItem._learningKey}
@@ -6832,17 +6961,17 @@ function StudentCourseLearning({
                     <section className="student-course-learning__lesson">
                       <span className="student-eyebrow">{activeEntry.module?.title || ''}</span>
                     </section>
-                  ) : <EmptyState icon="book" title="Select course content" description="Choose a video, quiz, assignment, or note from the course content list." />}
+                  ) : <EmptyState icon="book" title={t('courseLearning.selectContentTitle')} description={t('courseLearning.selectContentDescription')} />}
                 </div>
               )}
               {(isActiveAssignment || (isActiveQuiz && !hasActiveQuizAttempt)) && (
                 <div className={`student-course-learning__detail-nav student-course-learning__detail-nav--bottom${isActiveAssignment ? ' student-course-learning__detail-nav--assignment' : ''}`}>
-                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← Previous</button>
+                  <button type="button" disabled={activeContentIndex <= 0} onClick={() => moveContent(-1)}>← {t('common.previous')}</button>
                   <button
                     type="button"
                     disabled={activeContentIndex < 0 || activeContentIndex >= allContentItems.length - 1 || !isCourseItemAccessible(allContentItems[activeContentIndex + 1])}
                     onClick={() => moveContent(1)}
-                  >Next →</button>
+                  >{t('common.next')} →</button>
                 </div>
               )}
             </section>
@@ -6850,9 +6979,9 @@ function StudentCourseLearning({
         </div>
       ) : showCourseCertificate ? (
         <div className="student-course-learning__layout">
-          <aside className="student-course-learning__sidebar" aria-label="Course modules and lessons">
-            <header className="student-course-learning__sidebar-header"><h2>{course?.title || 'Course'}</h2></header>
-            <section className="student-course-learning__sidebar-links" aria-label="Course materials">
+          <aside className="student-course-learning__sidebar" aria-label={t('courseLearning.sidebarAria')}>
+            <header className="student-course-learning__sidebar-header"><h2>{course?.title || t('common.course')}</h2></header>
+            <section className="student-course-learning__sidebar-links" aria-label={t('courseLearning.materialsAria')}>
               <button
                 className={detailsTab === 'certificate' ? 'is-selected' : ''}
                 type="button"
@@ -6860,7 +6989,7 @@ function StudentCourseLearning({
                 onClick={() => setDetailsTab('certificate')}
               >
                 <span className="student-course-learning__item-icon"><Icon name="award" size={15} /></span>
-                <strong>Certificate</strong>
+                <strong>{t('common.certificate')}</strong>
               </button>
               <button
                 className={detailsTab === 'resources' ? 'is-selected' : ''}
@@ -6869,24 +6998,24 @@ function StudentCourseLearning({
                 onClick={() => setDetailsTab('resources')}
               >
                 <span className="student-course-learning__item-icon"><Icon name="folderOpen" size={15} /></span>
-                <strong>Learning Resources</strong>
+                <strong>{t('nav.resources')}</strong>
               </button>
             </section>
           </aside>
           <div className="student-course-learning__main student-course-learning__main--activity">
             {detailsTab === 'certificate' ? (
               <>
-                <div className="student-course-learning__active-heading"><h2>Course Certificate</h2></div>
+                <div className="student-course-learning__active-heading"><h2>{t('courseLearning.courseCertificateTitle')}</h2></div>
                 <div className="student-course-learning__tab-content">{renderCourseCertificate()}</div>
               </>
             ) : detailsTab === 'resources' ? (
               <div className="student-course-learning__tab-content student-course-learning__tab-content--resources">
                 {renderCourseResources()}
               </div>
-            ) : <EmptyState icon="book" title="Course content is not available yet" description="This enrolled course does not currently have any lessons or activities." />}
+            ) : <EmptyState icon="book" title={t('courseDetails.emptyCourseTitle')} description={t('courseLearning.emptyCourseDescription')} />}
           </div>
         </div>
-      ) : <EmptyState icon="book" title="Course content is not available yet" description="This enrolled course does not currently have any lessons or activities." />}
+      ) : <EmptyState icon="book" title={t('courseDetails.emptyCourseTitle')} description={t('courseLearning.emptyCourseDescription')} />}
     </div>
   )
 }
@@ -6923,25 +7052,33 @@ async function referralsRequest(path, { onLogout, method = 'GET', body, signal }
   return result
 }
 
-function formatReferralDate(value) {
+function formatReferralDate(value, t, formatDate) {
   const date = new Date(value)
-  return Number.isNaN(date.getTime())
-    ? 'Date unavailable'
+  if (Number.isNaN(date.getTime())) return t ? t('common.dateUnavailable') : 'Date unavailable'
+  return formatDate
+    ? formatDate(date, { dateStyle: 'medium', timeStyle: 'short' })
     : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
-function formatReferralDay(value) {
+function formatReferralDay(value, t, formatDate) {
   const date = new Date(value)
-  return Number.isNaN(date.getTime())
-    ? 'Date unavailable'
+  if (Number.isNaN(date.getTime())) return t ? t('common.dateUnavailable') : 'Date unavailable'
+  return formatDate
+    ? formatDate(date, { dateStyle: 'medium' })
     : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date)
 }
 
-function getReferralExpiryLabel(value) {
+function getReferralExpiryLabel(value, t) {
   const expiresAt = new Date(value).getTime()
-  if (!Number.isFinite(expiresAt)) return 'Expiry unavailable'
+  if (!Number.isFinite(expiresAt)) return t ? t('referrals.expiryUnavailable') : 'Expiry unavailable'
   const hoursRemaining = Math.ceil((expiresAt - Date.now()) / (60 * 60 * 1000))
-  if (hoursRemaining <= 0) return 'Expired'
+  if (hoursRemaining <= 0) return t ? t('referrals.expired') : 'Expired'
+  if (t) {
+    return t('referrals.expiresInHours', {
+      hours: hoursRemaining,
+      unit: hoursRemaining === 1 ? t('referrals.hourSingular') : t('referrals.hourPlural'),
+    })
+  }
   return `Expires in ${hoursRemaining} ${hoursRemaining === 1 ? 'hour' : 'hours'}`
 }
 
@@ -6984,6 +7121,7 @@ async function fetchStudentReferralData(onLogout) {
 }
 
 function StudentReferrals({ onLogout }) {
+  const { t, formatDate } = useStudentLanguage()
   const [initialReferralData] = useState(getCachedStudentReferralData)
   const [referralData, setReferralData] = useState(initialReferralData)
   const [loading, setLoading] = useState(!initialReferralData)
@@ -7008,14 +7146,14 @@ function StudentReferrals({ onLogout }) {
       })
       .catch((loadError) => {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Referral information could not be loaded.')
+          setError(loadError instanceof Error ? loadError.message : t('referrals.loadError'))
         }
       })
       .finally(() => {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [onLogout, loadAttempt])
+  }, [onLogout, loadAttempt, t])
 
   useEffect(() => {
     const nextExpiry = (referralData?.codes || [])
@@ -7038,7 +7176,7 @@ function StudentReferrals({ onLogout }) {
     try {
       if (!pendingRequestId.current) {
         if (typeof window.crypto?.randomUUID !== 'function') {
-          throw new Error('Your browser cannot securely start a referral request. Please update your browser.')
+          throw new Error(t('referrals.browserUnsupported'))
         }
         pendingRequestId.current = window.crypto.randomUUID()
       }
@@ -7048,7 +7186,7 @@ function StudentReferrals({ onLogout }) {
         body: { requestId: pendingRequestId.current },
       })
       pendingRequestId.current = ''
-      setNotice('Your referral code has been generated.')
+      setNotice(t('referrals.codeGenerated'))
       const result = await fetchStudentReferralData(onLogout)
       setReferralData(result)
     } catch (generateError) {
@@ -7064,7 +7202,7 @@ function StudentReferrals({ onLogout }) {
           }
         })
       }
-      setError(generateError instanceof Error ? generateError.message : 'A referral code could not be generated.')
+      setError(generateError instanceof Error ? generateError.message : t('referrals.generateError'))
     } finally {
       setGenerating(false)
     }
@@ -7072,37 +7210,37 @@ function StudentReferrals({ onLogout }) {
 
   async function copyReferralCode(code) {
     if (!isReferralCodeActive(referralCodes.find((entry) => entry.code === code))) {
-      setError('This referral code is no longer active.')
+      setError(t('referrals.codeInactive'))
       return
     }
     try {
       await navigator.clipboard.writeText(code)
       setCopiedCode(code)
-      setNotice('Referral code copied.')
+      setNotice(t('referrals.codeCopied'))
       setError('')
     } catch {
-      setError('The referral code could not be copied. Please copy it manually.')
+      setError(t('referrals.copyFailed'))
     }
   }
 
   async function shareReferralCode(code) {
     if (!isReferralCodeActive(referralCodes.find((entry) => entry.code === code))) {
-      setError('This referral code is no longer active.')
+      setError(t('referrals.codeInactive'))
       return
     }
     const url = new URL('/', window.location.origin)
     url.searchParams.set('mode', 'register')
     url.searchParams.set('referralCode', code)
     const shareData = {
-      title: 'Join Morrow Learning',
-      text: `Use my referral code ${code} when you sign up.`,
+      title: t('referrals.shareTitle'),
+      text: t('referrals.shareText', { code }),
       url: url.toString(),
     }
 
     if (typeof navigator.share === 'function') {
       try {
         await navigator.share(shareData)
-        setNotice('Referral link shared.')
+        setNotice(t('referrals.linkShared'))
         setError('')
         return
       } catch (shareError) {
@@ -7112,10 +7250,10 @@ function StudentReferrals({ onLogout }) {
 
     try {
       await navigator.clipboard.writeText(shareData.url)
-      setNotice('Referral link copied.')
+      setNotice(t('referrals.linkCopied'))
       setError('')
     } catch {
-      setError('The referral link could not be shared. Please copy the code manually.')
+      setError(t('referrals.shareFailed'))
     }
   }
 
@@ -7152,11 +7290,11 @@ function StudentReferrals({ onLogout }) {
         : 0,
   }
   const summary = [
-    { label: 'Total codes generated', value: `${stats.totalGenerated}/${stats.totalLimit}`, tone: 'gold' },
-    { label: 'Codes remaining', value: stats.remaining, tone: 'blue' },
-    { label: 'Successfully used', value: stats.successfullyUsed, tone: 'mint' },
-    { label: 'Active codes', value: stats.active, tone: 'peach' },
-    { label: 'Expired codes', value: stats.expired, tone: 'lavender' },
+    { label: t('referrals.totalGenerated'), value: `${stats.totalGenerated}/${stats.totalLimit}`, tone: 'gold' },
+    { label: t('referrals.codesRemaining'), value: stats.remaining, tone: 'blue' },
+    { label: t('referrals.successfullyUsed'), value: stats.successfullyUsed, tone: 'mint' },
+    { label: t('referrals.activeCodes'), value: stats.active, tone: 'peach' },
+    { label: t('referrals.expiredCodes'), value: stats.expired, tone: 'lavender' },
   ]
   const activeReferralCode = referralCodes.find((code) => isReferralCodeActive(code, expiryCheckTime)) || null
   const visibleReferralCodes = showAllCodes ? referralCodes : referralCodes.slice(0, 3)
@@ -7172,7 +7310,7 @@ function StudentReferrals({ onLogout }) {
               type="button"
               onClick={() => setLoadAttempt((attempt) => attempt + 1)}
             >
-              Try again
+              {t('common.tryAgain')}
             </button>
           )}
         </p>
@@ -7183,19 +7321,19 @@ function StudentReferrals({ onLogout }) {
         <div className="student-referrals__code-panel">
           <div className="student-referrals__code-label">
             <Icon name="gift" size={21} />
-            <span>YOUR REFERRAL CODE</span>
+            <span>{t('referrals.yourCodeEyebrow')}</span>
           </div>
           <div className="student-referrals__code-value">
             {loading && !referralData
               ? <span className="student-page-skeleton" style={{ width: '150px', height: '32px' }} />
               : activeReferralCode
                 ? <strong>{activeReferralCode.code}</strong>
-                : <span>No active code yet</span>}
+                : <span>{t('referrals.noActiveCode')}</span>}
             {activeReferralCode && (
               <button
                 className="student-referrals__copy-current"
                 type="button"
-                aria-label={`Copy referral code ${activeReferralCode.code}`}
+                aria-label={t('referrals.copyAria', { code: activeReferralCode.code })}
                 onClick={() => copyReferralCode(activeReferralCode.code)}
               >
                 <Icon name="copy" size={18} />
@@ -7205,7 +7343,10 @@ function StudentReferrals({ onLogout }) {
           {activeReferralCode && (
             <p className="student-referrals__code-expiry">
               <span aria-hidden="true">✓</span>
-              Code generated on {formatReferralDay(activeReferralCode.createdAt)} · {getReferralExpiryLabel(activeReferralCode.expiresAt)}
+              {t('referrals.generatedAndExpiry', {
+                date: formatReferralDay(activeReferralCode.createdAt, t, formatDate),
+                expiry: getReferralExpiryLabel(activeReferralCode.expiresAt, t),
+              })}
             </p>
           )}
           <div className="student-referrals__hero-actions">
@@ -7215,7 +7356,7 @@ function StudentReferrals({ onLogout }) {
                 type="button"
                 onClick={() => shareReferralCode(activeReferralCode.code)}
               >
-                <Icon name="share" size={16} /> Share Code
+                <Icon name="share" size={16} /> {t('referrals.shareCode')}
               </button>
             ) : (
               <button
@@ -7224,7 +7365,7 @@ function StudentReferrals({ onLogout }) {
                 onClick={generateReferralCode}
                 disabled={loading || !referralData || generating || stats.totalGenerated >= stats.totalLimit}
               >
-                {generating ? 'Generating…' : 'Generate Referral Code'}
+                {generating ? t('referrals.generating') : t('referrals.generateCode')}
               </button>
             )}
             {activeReferralCode && (
@@ -7234,21 +7375,21 @@ function StudentReferrals({ onLogout }) {
                 onClick={generateReferralCode}
                 disabled={loading || !referralData || generating || stats.totalGenerated >= stats.totalLimit}
               >
-                {generating ? 'Generating…' : 'Generate another'}
+                {generating ? t('referrals.generating') : t('referrals.generateAnother')}
               </button>
             )}
           </div>
           {stats.totalGenerated >= stats.totalLimit && (
             <p className="student-referrals__limit" role="status">
-              You’ve reached your overall limit of 20 referral codes.
+              {t('referrals.limitReached')}
             </p>
           )}
         </div>
         <div className="student-referrals__hero-divider" aria-hidden="true" />
         <div className="student-referrals__invite">
           <div>
-            <h1>Invite Friends, Earn More!</h1>
-            <p>Share your referral code with friends. When they sign up, you’ll earn rewards and unlock more benefits.</p>
+            <h1>{t('referrals.inviteHeading')}</h1>
+            <p>{t('referrals.inviteDescription')}</p>
           </div>
           <svg className="student-referrals__gift-illustration" viewBox="0 0 180 145" fill="none" aria-hidden="true">
             <circle cx="92" cy="68" r="52" fill="#F2EECF" />
@@ -7263,7 +7404,7 @@ function StudentReferrals({ onLogout }) {
         </div>
       </section>
 
-      <section className="student-referrals__summary" aria-label="Referral summary">
+      <section className="student-referrals__summary" aria-label={t('referrals.summaryAria')}>
         {summary.map((item) => (
           <article className="student-stat" key={item.label}>
             <span className={`student-stat__icon is-${item.tone}`}><Icon name="users" size={18} /></span>
@@ -7281,19 +7422,19 @@ function StudentReferrals({ onLogout }) {
 
       <section className="student-panel student-referrals__history" aria-labelledby="student-referral-history-title">
         <header className="student-referrals__history-heading">
-          <h2 id="student-referral-history-title"><Icon name="clock" size={21} /> Referral History</h2>
+          <h2 id="student-referral-history-title"><Icon name="clock" size={21} /> {t('referrals.historyHeading')}</h2>
           {referralCodes.length > 3 && (
             <button
               className="student-referrals__view-all"
               type="button"
               onClick={() => setShowAllCodes((showAll) => !showAll)}
             >
-              {showAllCodes ? 'Show Less ↑' : 'View All →'}
+              {showAllCodes ? t('referrals.showLess') : t('referrals.viewAllArrow')}
             </button>
           )}
         </header>
         {loading && !referralData ? (
-          <div className="student-referrals__loading" role="status" aria-label="Loading your referral history">
+          <div className="student-referrals__loading" role="status" aria-label={t('referrals.loadingHistoryAria')}>
             <span className="student-page-skeleton" />
             <span className="student-page-skeleton" />
             <span className="student-page-skeleton" />
@@ -7303,22 +7444,24 @@ function StudentReferrals({ onLogout }) {
             <table className="student-referrals__table">
               <thead>
                 <tr>
-                  <th scope="col">Code</th>
-                  <th scope="col">Generated On</th>
-                  <th scope="col">Expires On</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Actions</th>
+                  <th scope="col">{t('referrals.colCode')}</th>
+                  <th scope="col">{t('referrals.colGeneratedOn')}</th>
+                  <th scope="col">{t('referrals.colExpiresOn')}</th>
+                  <th scope="col">{t('referrals.colStatus')}</th>
+                  <th scope="col">{t('referrals.colActions')}</th>
                 </tr>
               </thead>
               <tbody>
-                {visibleReferralCodes.map((code) => (
+                {visibleReferralCodes.map((code) => {
+                  const statusKey = code.status === 'active' && !isReferralCodeActive(code, expiryCheckTime) ? 'expired' : code.status
+                  return (
                   <tr key={code.code}>
                     <td><strong className="student-referrals__history-code">{code.code}</strong></td>
-                    <td>{formatReferralDate(code.createdAt)}</td>
-                    <td>{formatReferralDate(code.expiresAt)}</td>
+                    <td>{formatReferralDate(code.createdAt, t, formatDate)}</td>
+                    <td>{formatReferralDate(code.expiresAt, t, formatDate)}</td>
                     <td>
-                      <span className={`student-referral-card__status is-${code.status === 'active' && !isReferralCodeActive(code, expiryCheckTime) ? 'expired' : code.status}`}>
-                        {code.status === 'active' && !isReferralCodeActive(code, expiryCheckTime) ? 'expired' : code.status}
+                      <span className={`student-referral-card__status is-${statusKey}`}>
+                        {t(`referrals.statuses.${statusKey}`, undefined, statusKey)}
                       </span>
                     </td>
                     <td>
@@ -7326,23 +7469,24 @@ function StudentReferrals({ onLogout }) {
                         <button
                           className="student-referrals__copy-row"
                           type="button"
-                          aria-label={`Copy referral code ${code.code}`}
+                          aria-label={t('referrals.copyAria', { code: code.code })}
                           onClick={() => copyReferralCode(code.code)}
                         >
-                          <Icon name="copy" size={15} /> {copiedCode === code.code ? 'Copied' : 'Copy'}
+                          <Icon name="copy" size={15} /> {copiedCode === code.code ? t('common.copied') : t('common.copy')}
                         </button>
                       ) : <span className="student-referrals__no-action">—</span>}
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>
         ) : !error ? (
           <EmptyState
             icon="users"
-            title="No referral codes yet"
-            description="Generate a code to invite a friend. Your used and expired codes will stay in this history."
+            title={t('referrals.noCodesTitle')}
+            description={t('referrals.noCodesDescription')}
           />
         ) : null}
       </section>
@@ -7351,6 +7495,7 @@ function StudentReferrals({ onLogout }) {
 }
 
 function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
+  const { t } = useStudentLanguage()
   const { courseId } = useParams()
   const [initialCourseDetails] = useState(() => {
     const cachedCourse = getCachedStudentPagePublishedCourses()
@@ -7401,7 +7546,7 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
           setCourse(null)
           setIsEnrolled(false)
           setCourseEnrollment(null)
-          throw new Error('This course is not currently published or available.')
+          throw new Error(t('courseDetails.notPublishedError'))
         }
         const selectedEnrollment = enrollments.find((entry) => (
           String(entry.courseId?._id || entry.courseId) === courseId && entry.status !== 'cancelled'
@@ -7412,12 +7557,12 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
       })
       .catch((loadError) => {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Course details could not be loaded.')
+          setError(loadError instanceof Error ? loadError.message : t('courseDetails.loadDetailsError'))
         }
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [courseId, onLogout])
+  }, [courseId, onLogout, t])
 
   async function enroll() {
     setEnrolling(true)
@@ -7442,43 +7587,50 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
         onLogout()
         return
       }
-      if (!response.ok) throw new Error(result.message || 'You could not be enrolled in this course.')
-      if (!result.enrollment?._id) throw new Error('The server did not confirm your enrollment.')
+      if (!response.ok) throw new Error(result.message || t('courses.enrollFailed'))
+      if (!result.enrollment?._id) throw new Error(t('courses.enrollNotConfirmed'))
       const confirmedEnrollment = { ...result.enrollment, courseId: course }
       onLearningDataChanged()
       seedStudentCourseLearning(confirmedEnrollment)
       setCourseEnrollment(confirmedEnrollment)
       setIsEnrolled(true)
     } catch (enrollError) {
-      setError(enrollError instanceof Error ? enrollError.message : 'You could not be enrolled in this course.')
+      setError(enrollError instanceof Error ? enrollError.message : t('courses.enrollFailed'))
     } finally {
       setEnrolling(false)
     }
   }
 
+  const courseCategoryDisplay = course?.category
+    ? t(`categories.items.${course.category}`, undefined, course.category)
+    : t('common.other')
+  const courseDifficultyDisplay = course?.difficulty
+    ? t(`courses.difficulties.${course.difficulty}`, undefined, course.difficulty.replaceAll('-', ' '))
+    : t('courses.difficulties.beginner')
+
   return (
-    <StudentRoutePage title={course?.title || 'Course details'}>
+    <StudentRoutePage title={course?.title || t('courseDetails.defaultTitle')}>
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
-      {loading ? <p role="status">Loading course details…</p> : course && (
+      {loading ? <p role="status">{t('courseDetails.loading')}</p> : course && (
         <div className="student-course-details">
-          <Link className="student-section-link" to="/student/dashboard">← Back to dashboard</Link>
+          <Link className="student-section-link" to="/student/dashboard">← {t('courseDetails.backToDashboard')}</Link>
           <section className="student-course-details__intro">
             <header className="student-course-details__header">
               {course.thumbnailUrl
                 ? <img
                   className="student-course-details__thumbnail"
                   src={course.thumbnailUrl}
-                  alt={`${course.title} course thumbnail`}
+                  alt={t('courses.thumbnailAlt', { title: course.title })}
                 />
-                : <div className="student-course-details__thumbnail student-course-details__thumbnail--empty" aria-label="No course thumbnail">
+                : <div className="student-course-details__thumbnail student-course-details__thumbnail--empty" aria-label={t('courses.noThumbnailAria')}>
                   <Icon name="book" size={34} />
                 </div>}
               <div className="student-course-details__identity">
                 <p className="student-course-details__category">
-                  {course.category || 'Other'} <span>·</span> {course.difficulty?.replaceAll('-', ' ') || 'Beginner'}
+                  {courseCategoryDisplay} <span>·</span> {courseDifficultyDisplay}
                 </p>
                 <h1>{course.title}</h1>
-                <span className="student-course-details__published">{isEnrolled ? 'Enrolled' : 'Published'}</span>
+                <span className="student-course-details__published">{isEnrolled ? t('courses.enrolled') : t('courses.published')}</span>
               </div>
               <div className="student-course-details__enroll">
                 {isEnrolled
@@ -7487,12 +7639,12 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                     to={`/student/course/${encodeURIComponent(courseId)}/learn`}
                     onClick={() => seedStudentCourseLearning(courseEnrollment)}
                   >
-                    Get Started
+                    {t('courseDetails.getStarted')}
                   </Link>
                   : isCollegeStudent
-                  ? <p>Enrollment for this course is managed by your college administrator.</p>
+                  ? <p>{t('courseDetails.collegeManaged')}</p>
                   : <button type="button" className="student-enrolled-course__continue" disabled={enrolling} onClick={enroll}>
-                    {enrolling ? 'Enrolling…' : 'Enroll Now'}
+                    {enrolling ? t('courseDetails.enrolling') : t('courseDetails.enrollNow')}
                   </button>}
               </div>
             </header>
@@ -7503,33 +7655,33 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
               </p>
             )}
             {!course.description && !course.detailedDescription && (
-              <p className="student-course-details__description">No course description added yet.</p>
+              <p className="student-course-details__description">{t('courses.noDescriptionAdded')}</p>
             )}
           </section>
-          <section className="student-course-details__facts" aria-label="Course overview">
-            <div><span>Difficulty</span><strong>{course.difficulty?.replaceAll('-', ' ') || 'Beginner'}</strong></div>
-            <div><span>Course duration</span><strong>{formatCourseDuration(course.estimatedDurationMinutes)}</strong></div>
-            <div><span>Modules</span><strong>{courseCounts.modules}</strong></div>
-            <div><span>Lessons</span><strong>{courseCounts.lessons}</strong></div>
+          <section className="student-course-details__facts" aria-label={t('courseDetails.overviewAria')}>
+            <div><span>{t('courseDetails.difficulty')}</span><strong>{courseDifficultyDisplay}</strong></div>
+            <div><span>{t('courseDetails.courseDuration')}</span><strong>{formatCourseDuration(course.estimatedDurationMinutes, t)}</strong></div>
+            <div><span>{t('courseDetails.modules')}</span><strong>{courseCounts.modules}</strong></div>
+            <div><span>{t('courseDetails.lessons')}</span><strong>{courseCounts.lessons}</strong></div>
           </section>
           {(course.learningObjectives?.length > 0 || course.prerequisites?.length > 0) && (
             <div className="student-course-details__information">
               {course.learningObjectives?.length > 0 && (
                 <section className="student-course-details__section">
-                  <h2>What you’ll learn</h2>
+                  <h2>{t('courseDetails.whatYoullLearn')}</h2>
                   <ul>{course.learningObjectives.map((objective, index) => <li key={`${objective}-${index}`}>{objective}</li>)}</ul>
                 </section>
               )}
               {course.prerequisites?.length > 0 && (
                 <section className="student-course-details__section">
-                  <h2>Prerequisites</h2>
+                  <h2>{t('courseDetails.prerequisites')}</h2>
                   <ul>{course.prerequisites.map((prerequisite, index) => <li key={`${prerequisite}-${index}`}>{prerequisite}</li>)}</ul>
                 </section>
               )}
             </div>
           )}
           <section className="student-course-details__section">
-            <h2>Course modules</h2>
+            <h2>{t('courseDetails.courseModules')}</h2>
             {course.modules?.length ? course.modules.map((module, moduleIndex) => {
               const moduleKey = String(module._id || `${module.title}-${moduleIndex}`)
               const items = getModuleLearningItems(module, moduleIndex).filter((item) => item.type !== 'note')
@@ -7537,11 +7689,11 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                 <details className="student-course-details__module" key={moduleKey} open>
                   <summary className="student-course-details__module-summary">
                     <span className="student-course-details__module-heading">
-                      <small>MODULE {moduleIndex + 1}</small>
+                      <small>{t('courseDetails.moduleLabel', { number: moduleIndex + 1 })}</small>
                       <strong>{module.title}</strong>
                     </span>
                     <span className="student-course-details__module-count">
-                      {items.length} {items.length === 1 ? 'item' : 'items'}
+                      {items.length} {items.length === 1 ? t('courseDetails.itemSingular') : t('courseDetails.itemPlural')}
                       <span aria-hidden="true">⌄</span>
                     </span>
                   </summary>
@@ -7553,12 +7705,16 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                       {items.map((item) => {
                         const durationMinutes = Math.ceil((Number(item.durationSeconds) || 0) / 60)
                         const itemDescription = item.type === 'video-lesson'
-                          ? `Video Lesson${durationMinutes ? ` · ${durationMinutes} min` : ''}`
+                          ? durationMinutes
+                            ? t('courseDetails.videoLessonWithDuration', { minutes: durationMinutes })
+                            : t('courseDetails.videoLessonItem')
                           : item.type === 'quiz'
-                            ? 'Quiz Checkpoint'
+                            ? t('courseDetails.quizCheckpoint')
                             : item.type === 'assignment'
-                              ? `Module Assessment${Number(item.points) ? ` · ${Number(item.points)} pts` : ''}`
-                              : 'Course Resource'
+                              ? Number(item.points)
+                                ? t('courseDetails.moduleAssessmentWithPoints', { points: Number(item.points) })
+                                : t('courseDetails.moduleAssessment')
+                              : t('courseDetails.courseResource')
                         const itemIcon = item.type === 'video-lesson' ? 'play' : 'clipboardCheck'
                         return (
                           <li className="student-course-details__module-item" key={item._learningKey}>
@@ -7569,15 +7725,15 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                               <strong>{item.title}</strong>
                               <small>{itemDescription}</small>
                             </span>
-                            <span className="student-course-details__item-status">Pending</span>
+                            <span className="student-course-details__item-status">{t('courseDetails.pending')}</span>
                           </li>
                         )
                       })}
                     </ul>
-                  ) : <p className="student-course-details__module-empty">No content has been added to this module.</p>}
+                  ) : <p className="student-course-details__module-empty">{t('courseDetails.emptyModule')}</p>}
                 </details>
               )
-            }) : <EmptyState icon="book" title="Course content is not available yet" description="This course does not currently have any modules or lessons." />}
+            }) : <EmptyState icon="book" title={t('courseDetails.emptyCourseTitle')} description={t('courseDetails.emptyCourseDescription')} />}
           </section>
         </div>
       )}
@@ -7600,12 +7756,13 @@ class CourseLearningErrorBoundary extends React.Component {
   }
 
   render() {
+    const t = this.props.t || ((_k, _p, fallback) => fallback)
     if (this.state.hasError) {
       return (
         <div className="student-course-learning-error" role="alert">
           <span className="student-state-card__icon"><Icon name="circleX" size={26} /></span>
-          <h2>Something went wrong displaying this course</h2>
-          <p>{this.state.error?.message || 'An unexpected rendering error occurred. Please try reloading.'}</p>
+          <h2>{t('courseLearning.errorBoundaryTitle', undefined, 'Something went wrong displaying this course')}</h2>
+          <p>{this.state.error?.message || t('courseLearning.errorBoundaryFallback', undefined, 'An unexpected rendering error occurred. Please try reloading.')}</p>
           <div className="student-course-learning-error__actions">
             <button
               type="button"
@@ -7615,10 +7772,10 @@ class CourseLearningErrorBoundary extends React.Component {
                 window.location.reload()
               }}
             >
-              Reload Page
+              {t('courseLearning.reloadPage', undefined, 'Reload Page')}
             </button>
             <Link to="/student/courses" className="student-button student-button--quiet">
-              Return to My Courses
+              {t('courseLearning.returnToMyCourses', undefined, 'Return to My Courses')}
             </Link>
           </div>
         </div>
@@ -7634,6 +7791,7 @@ function StudentCourseLearningPage({
   onCourseTitleChange,
   contentSearch,
 }) {
+  const { t } = useStudentLanguage()
   const { courseId } = useParams()
   const [initialEnrollment] = useState(() => getInitialStudentCourseLearningEnrollment(courseId))
   const [enrollment, setEnrollment] = useState(initialEnrollment)
@@ -7770,16 +7928,16 @@ function StudentCourseLearningPage({
   }
 
   return (
-    <StudentRoutePage title={enrollment?.courseId?.title || 'Course learning'} className="student-course-learning-page">
+    <StudentRoutePage title={enrollment?.courseId?.title || t('nav.courseLearningFallback')} className="student-course-learning-page">
       {error && enrollment && <p className="student-courses__message is-error" role="alert">{error}</p>}
       {loading && !enrollment ? (
         <div className="student-course-learning-loading" role="status" aria-live="polite">
           <span className="student-loader" />
-          <h2>Loading your course…</h2>
-          <p>Preparing lessons, quizzes, assignments, and study materials.</p>
+          <h2>{t('courseLearning.loadingCourseTitle')}</h2>
+          <p>{t('courseLearning.loadingCourseDescription')}</p>
         </div>
       ) : enrollment?.courseId && typeof enrollment.courseId === 'object' ? (
-        <CourseLearningErrorBoundary>
+        <CourseLearningErrorBoundary t={t}>
           <StudentCourseLearning
             enrollment={enrollment}
             onEnrollmentUpdated={(updates) => setEnrollment((current) => current ? {
@@ -7800,41 +7958,41 @@ function StudentCourseLearningPage({
         <div className="student-course-learning-error" role="alert">
           <span className="student-state-card__icon"><Icon name="circleX" size={26} /></span>
           <h2>{error}</h2>
-          <p>Please check your enrollment status or try reloading the page.</p>
+          <p>{t('courseLearning.checkEnrollmentHint')}</p>
           <div className="student-course-learning-error__actions">
             <button
               type="button"
               className="student-button"
               onClick={() => void retryCourseContent()}
             >
-              Retry
+              {t('common.retry')}
             </button>
             <Link to="/student/courses" className="student-button student-button--quiet">
-              Go to My Courses
+              {t('courseLearning.goToMyCourses')}
             </Link>
           </div>
         </div>
       ) : (!enrollment || !enrollment.courseId || typeof enrollment.courseId !== 'object') ? (
         <div className="student-course-learning-error" role="alert">
           <span className="student-state-card__icon"><Icon name="book" size={26} /></span>
-          <h2>Course content unavailable</h2>
-          <p>The requested course content could not be found or you may not be enrolled yet.</p>
+          <h2>{t('courseLearning.contentUnavailableTitle')}</h2>
+          <p>{t('courseLearning.contentUnavailableDescription')}</p>
           <div className="student-course-learning-error__actions">
             <Link to="/student/courses" className="student-button">
-              Browse My Courses
+              {t('courseLearning.browseMyCourses')}
             </Link>
             <Link to="/student/dashboard" className="student-button student-button--quiet">
-              Back to Dashboard
+              {t('common.backToDashboard')}
             </Link>
           </div>
         </div>
       ) : <div className="student-course-learning-error" role="alert">
         <span className="student-state-card__icon"><Icon name="book" size={26} /></span>
-        <h2>Course content unavailable</h2>
-        <p>The requested course content could not be found or you may not be enrolled yet.</p>
+        <h2>{t('courseLearning.contentUnavailableTitle')}</h2>
+        <p>{t('courseLearning.contentUnavailableDescription')}</p>
         <div className="student-course-learning-error__actions">
-          <Link to="/student/courses" className="student-button">Browse My Courses</Link>
-          <Link to="/student/dashboard" className="student-button student-button--quiet">Back to Dashboard</Link>
+          <Link to="/student/courses" className="student-button">{t('courseLearning.browseMyCourses')}</Link>
+          <Link to="/student/dashboard" className="student-button student-button--quiet">{t('common.backToDashboard')}</Link>
         </div>
       </div>}
     </StudentRoutePage>
@@ -7842,6 +8000,7 @@ function StudentCourseLearningPage({
 }
 
 function StudentCourses({ user, onLogout }) {
+  const { t } = useStudentLanguage()
   const [progressRefresh, setProgressRefresh] = useState(0)
   const [initialEnrollments] = useState(getCachedStudentPageEnrollments)
   const [enrollments, setEnrollments] = useState(initialEnrollments || [])
@@ -7875,12 +8034,12 @@ function StudentCourses({ user, onLogout }) {
       })
       .catch((loadError) => {
         if (active) {
-          setError(loadError instanceof Error ? loadError.message : 'Unable to load your enrolled courses.')
+          setError(loadError instanceof Error ? loadError.message : t('courses.unableToLoadEnrolled'))
         }
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [onLogout, progressRefresh, user?.id])
+  }, [onLogout, progressRefresh, t, user?.id])
 
   const filteredEnrollments = enrollmentFilter
     ? enrollments.filter((entry) => enrollmentFilter === 'enrolled'
@@ -7888,10 +8047,10 @@ function StudentCourses({ user, onLogout }) {
       : entry.status === enrollmentFilter)
     : enrollments
   const pageTitle = enrollmentFilter === 'completed'
-    ? 'Completed Courses'
+    ? t('courses.completedCoursesTitle')
     : enrollmentFilter === 'active'
-      ? 'Courses In Progress'
-      : 'My Courses'
+      ? t('courses.inProgressCoursesTitle')
+      : t('courses.myCoursesTitle')
 
   return (
     <StudentRoutePage title={pageTitle} showHeading className="student-courses-page">
@@ -7900,11 +8059,11 @@ function StudentCourses({ user, onLogout }) {
         <EnrollmentCourseCards
           enrollments={filteredEnrollments}
           emptyTitle={enrollmentFilter === 'completed'
-            ? 'No completed courses yet'
+            ? t('courses.noCompletedTitle')
             : enrollmentFilter === 'active'
-              ? 'No courses in progress'
-              : 'No enrolled courses yet'}
-          emptyDescription="Your courses and progress will appear here when an enrollment is available."
+              ? t('courses.noActiveTitle')
+              : t('courses.noEnrolledTitle')}
+          emptyDescription={t('courses.progressAppearsHere')}
         />
       )}
     </StudentRoutePage>
@@ -7912,6 +8071,7 @@ function StudentCourses({ user, onLogout }) {
 }
 
 function StudentAchievements({ onLogout }) {
+  const { t, formatDate } = useStudentLanguage()
   const [enrollments, setEnrollments] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -7921,33 +8081,34 @@ function StudentAchievements({ onLogout }) {
     fetchMyEnrollments(onLogout, controller.signal)
       .then(setEnrollments)
       .catch((loadError) => {
-        if (loadError.name !== 'AbortError') setError(loadError instanceof Error ? loadError.message : 'Achievements could not be loaded.')
+        if (loadError.name !== 'AbortError') setError(loadError instanceof Error ? loadError.message : t('achievements.loadError'))
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [onLogout])
+  }, [onLogout, t])
 
   const completed = enrollments.filter((entry) => entry.status === 'completed')
 
   return (
-    <StudentRoutePage eyebrow="YOUR ACHIEVEMENTS" title="My Achievements">
+    <StudentRoutePage eyebrow={t('achievements.eyebrow')} title={t('achievements.title')}>
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
-      {loading ? <p role="status">Loading your achievements…</p> : !error && (
+      {loading ? <p role="status">{t('achievements.loading')}</p> : !error && (
         completed.length
           ? <div className="student-achievements-list">{completed.map((entry) => (
             <article className="student-achievement-item" key={entry._id}>
               <span className="student-stat__icon is-mint"><Icon name="award" size={19} /></span>
-              <div><strong>{entry.courseId?.title || 'Completed course'}</strong><small>Course completion milestone</small></div>
-              <span>{entry.updatedAt ? new Date(entry.updatedAt).toLocaleDateString() : 'Date unavailable'}</span>
+              <div><strong>{entry.courseId?.title || t('achievements.completedCourseFallback')}</strong><small>{t('achievements.milestoneCaption')}</small></div>
+              <span>{entry.updatedAt ? formatDate(entry.updatedAt) : t('common.dateUnavailable')}</span>
             </article>
           ))}</div>
-          : <EmptyState icon="award" title="No achievements yet" description="Completed-course milestones will appear here when recorded in your enrollment history. Certificates and badges are not yet tracked by the platform." />
+          : <EmptyState icon="award" title={t('achievements.emptyTitle')} description={t('achievements.emptyDescription')} />
       )}
     </StudentRoutePage>
   )
 }
 
 function StudentLearningActivity({ onLogout, user }) {
+  const { t } = useStudentLanguage()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [learningStreak, setLearningStreak] = useState(0)
@@ -7957,16 +8118,16 @@ function StudentLearningActivity({ onLogout, user }) {
     fetchStudentLearningSummary(onLogout, controller.signal)
       .then((summary) => setLearningStreak(summary.learningStreak))
       .catch((loadError) => {
-        if (loadError.name !== 'AbortError') setError(loadError instanceof Error ? loadError.message : 'Learning activity could not be loaded.')
+        if (loadError.name !== 'AbortError') setError(loadError instanceof Error ? loadError.message : t('learningActivity.loadError'))
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [onLogout])
+  }, [onLogout, t])
 
   return (
-    <StudentRoutePage eyebrow="YOUR LEARNING ACTIVITY" title="Learning Streak">
+    <StudentRoutePage eyebrow={t('learningActivity.eyebrow')} title={t('learningActivity.pageTitle')}>
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
-      {loading ? <p role="status">Loading your learning activity…</p> : !error && (
+      {loading ? <p role="status">{t('learningActivity.loadingActivity')}</p> : !error && (
         <StudentLearningActivityPanel
           onLogout={onLogout}
           studentId={user?.id}
@@ -7986,6 +8147,7 @@ function StudentLearningActivityPanel({
   streakLoading,
   showHeading = true,
 }) {
+  const { t, formatDate, formatNumber } = useStudentLanguage()
   const [calendar] = useState(() => getLearningActivityDateRanges())
   const [days, setDays] = useState([])
   const [loading, setLoading] = useState(true)
@@ -8015,21 +8177,21 @@ function StudentLearningActivityPanel({
       })
       .catch((loadError) => {
         if (!controller.signal.aborted) {
-          setError(loadError instanceof Error ? loadError.message : 'Learning activity could not be loaded.')
+          setError(loadError instanceof Error ? loadError.message : t('learningActivity.loadError'))
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [calendar, onLogout])
+  }, [calendar, onLogout, t])
 
   const customRangeKey = `${customRangeStart}|${customRangeEnd}`
   useEffect(() => {
     if (selectedWeek !== 'custom') return undefined
 
     if (!customRangeStart || !customRangeEnd) {
-      setCustomRangeError('Choose both a start and end date.')
+      setCustomRangeError(t('learningActivity.chooseBothDates'))
       setCustomRangeLoading(false)
       return undefined
     }
@@ -8041,12 +8203,12 @@ function StudentLearningActivityPanel({
       - Date.UTC(startYear, startMonth - 1, startDay)
     ) / 86400000
     if (customRangeStart > customRangeEnd) {
-      setCustomRangeError('The start date must be on or before the end date.')
+      setCustomRangeError(t('learningActivity.startBeforeEnd'))
       setCustomRangeLoading(false)
       return undefined
     }
     if (dateDifference > 120 || customRangeStart < calendar.minDate || customRangeEnd > calendar.today) {
-      setCustomRangeError('Choose a date range within the last 120 days.')
+      setCustomRangeError(t('learningActivity.within120Days'))
       setCustomRangeLoading(false)
       return undefined
     }
@@ -8063,14 +8225,14 @@ function StudentLearningActivityPanel({
       })
       .catch((loadError) => {
         if (!controller.signal.aborted) {
-          setCustomRangeError(loadError instanceof Error ? loadError.message : 'Learning activity could not be loaded.')
+          setCustomRangeError(loadError instanceof Error ? loadError.message : t('learningActivity.loadError'))
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setCustomRangeLoading(false)
       })
     return () => controller.abort()
-  }, [calendar.minDate, calendar.today, customRangeEnd, customRangeKey, customRangeStart, onLogout, selectedWeek])
+  }, [calendar.minDate, calendar.today, customRangeEnd, customRangeKey, customRangeStart, onLogout, selectedWeek, t])
 
   useEffect(() => {
     localStorage.setItem(goalStorageKey, String(goalMinutes))
@@ -8078,6 +8240,9 @@ function StudentLearningActivityPanel({
 
   const activityByDate = new Map(days.map((day) => [day.date, day]))
   const selectedWeekOption = calendar.weeks.find((week) => week.value === selectedWeek)
+  const selectedWeekLabel = selectedWeekOption
+    ? t(`learningActivity.weekOptions.${selectedWeekOption.value}`, undefined, selectedWeekOption.label)
+    : t('learningActivity.weekOptions.current')
   const weekDates = selectedWeek === 'custom'
     ? getLearningActivityDates(customRangeStart, customRangeEnd)
     : selectedWeekOption?.dates || calendar.currentWeek
@@ -8130,21 +8295,24 @@ function StudentLearningActivityPanel({
     : ''
   const customRangeHasHorizontalScroll = selectedWeek === 'custom' && weekDates.length > 7
   const weekSummaryLabel = selectedWeek === 'custom'
-    ? 'Total custom range'
-    : `Total ${selectedWeekOption?.label.toLowerCase() || 'this week'}`
+    ? t('learningActivity.totalCustomRange')
+    : t('learningActivity.totalWeekLabel', { period: selectedWeekLabel.toLowerCase() })
+  const streakUnit = learningStreak === 1
+    ? t('learningActivity.streakDaySingular')
+    : t('learningActivity.streakDayPlural')
 
   return (
     <section
       className="student-learning-activity"
       aria-labelledby={showHeading ? 'student-learning-activity-title' : undefined}
-      aria-label={showHeading ? undefined : 'Your learning activity'}
+      aria-label={showHeading ? undefined : t('learningActivity.panelTitle')}
       aria-busy={loading || customRangeLoading}
     >
       {showHeading && (
         <header className="student-learning-activity__heading">
-          <span className="student-eyebrow">YOUR LEARNING ACTIVITY</span>
-          <h2 id="student-learning-activity-title">Your Learning Activity</h2>
-          <p>Track your daily learning habits and weekly progress.</p>
+          <span className="student-eyebrow">{t('learningActivity.eyebrow')}</span>
+          <h2 id="student-learning-activity-title">{t('learningActivity.panelTitle')}</h2>
+          <p>{t('learningActivity.panelSubtitle')}</p>
         </header>
       )}
       {visibleError && <p className="student-courses__message is-error" role="alert">{visibleError}</p>}
@@ -8152,37 +8320,44 @@ function StudentLearningActivityPanel({
         <article className="student-learning-activity__card student-learning-activity__daily">
           <div className="student-learning-activity__card-heading">
             <div>
-              <span className="student-eyebrow">TODAY’S HABIT</span>
-              <h3>Daily Learning Summary</h3>
+              <span className="student-eyebrow">{t('learningActivity.todaysHabit')}</span>
+              <h3>{t('learningActivity.dailySummary')}</h3>
             </div>
             <label className="student-learning-activity__goal-select">
-              <span>Goal:</span>
+              <span>{t('learningActivity.goalLabel')}</span>
               <select value={goalMinutes} onChange={(event) => setGoalMinutes(Number(event.target.value))}>
                 {goalOptions.map((minutes) => (
-                  <option value={minutes} key={minutes}>{minutes} mins</option>
+                  <option value={minutes} key={minutes}>{t('learningActivity.goalOption', { minutes })}</option>
                 ))}
               </select>
             </label>
           </div>
           <div className="student-learning-activity__daily-main">
             <div className="student-learning-activity__time">
-              <strong>{todaySeconds === null ? '—' : formatLearningActivityDuration(todaySeconds)}</strong>
-              <span>Total learning time today</span>
+              <strong>{todaySeconds === null ? '—' : formatLearningActivityDuration(todaySeconds, t)}</strong>
+              <span>{t('learningActivity.totalTimeToday')}</span>
             </div>
             <div
               className="student-learning-activity__goal-ring"
               role="img"
               aria-label={todaySeconds === null
-                ? 'Daily learning goal progress unavailable'
-                : `${goalProgress}% of daily learning goal`}
+                ? t('learningActivity.goalProgressUnavailableAria')
+                : t('learningActivity.goalProgressAria', { percentage: goalProgress })}
               style={{ background: `conic-gradient(#4e8d78 ${goalProgress}%, #e7e5dc ${goalProgress}% 100%)` }}
             >
-              <span><strong>{todaySeconds === null ? '—' : `${goalProgress}%`}</strong><small>GOAL</small></span>
+              <span><strong>{todaySeconds === null ? '—' : `${goalProgress}%`}</strong><small>{t('learningActivity.goalBadge')}</small></span>
             </div>
           </div>
           <div className="student-learning-activity__goal-copy">
-            <span>{todaySeconds === null ? 'Daily goal progress unavailable' : `${Math.floor(todaySeconds / 60)} of ${goalMinutes} min daily goal`}</span>
-            <strong>{remainingGoalMinutes === null ? '—' : `${remainingGoalMinutes} min to go`}</strong>
+            <span>
+              {todaySeconds === null
+                ? t('learningActivity.goalProgressUnavailableAria')
+                : t('learningActivity.dailyGoalProgress', {
+                  completed: formatNumber(Math.floor(todaySeconds / 60)),
+                  goal: formatNumber(goalMinutes),
+                })}
+            </span>
+            <strong>{remainingGoalMinutes === null ? '—' : t('learningActivity.remainingMinutes', { minutes: formatNumber(remainingGoalMinutes) })}</strong>
           </div>
           <div
             className="student-learning-activity__goal-track"
@@ -8190,20 +8365,20 @@ function StudentLearningActivityPanel({
             aria-valuemin={0}
             aria-valuemax={goalMinutes}
             aria-valuenow={todaySeconds === null ? 0 : Math.min(goalMinutes, Math.floor(todaySeconds / 60))}
-            aria-label="Daily learning goal"
+            aria-label={t('learningActivity.dailyGoalAria')}
           >
             <span style={{ width: `${goalProgress}%` }} />
           </div>
           <div className="student-learning-activity__daily-counts">
             <div>
               <span className="student-learning-activity__count-icon"><Icon name="check" size={17} /></span>
-              <strong>{todaySeconds === null ? '—' : todayActivity?.lessonsCompleted || 0}</strong>
-              <small>Lessons completed today</small>
+              <strong>{todaySeconds === null ? '—' : formatNumber(todayActivity?.lessonsCompleted || 0)}</strong>
+              <small>{t('learningActivity.lessonsCompletedToday')}</small>
             </div>
             <div>
               <span className="student-learning-activity__count-icon is-video"><Icon name="play" size={17} /></span>
-              <strong>{todaySeconds === null ? '—' : todayActivity?.videosWatched || 0}</strong>
-              <small>Videos watched today</small>
+              <strong>{todaySeconds === null ? '—' : formatNumber(todayActivity?.videosWatched || 0)}</strong>
+              <small>{t('learningActivity.videosWatchedToday')}</small>
             </div>
           </div>
         </article>
@@ -8211,26 +8386,28 @@ function StudentLearningActivityPanel({
         <article className="student-learning-activity__card student-learning-activity__weekly">
           <div className="student-learning-activity__card-heading">
             <div>
-              <span className="student-eyebrow">7-DAY ACTIVITY</span>
-              <h3>Weekly Learning Activity</h3>
+              <span className="student-eyebrow">{t('learningActivity.weeklyEyebrow')}</span>
+              <h3>{t('learningActivity.weeklyTitle')}</h3>
             </div>
             <label className="student-learning-activity__week-select">
               <select
-                aria-label="Choose activity period"
+                aria-label={t('learningActivity.choosePeriodAria')}
                 value={selectedWeek}
                 onChange={(event) => setSelectedWeek(event.target.value)}
               >
                 {calendar.weeks.map((week) => (
-                  <option value={week.value} key={week.value}>{week.label}</option>
+                  <option value={week.value} key={week.value}>
+                    {t(`learningActivity.weekOptions.${week.value}`, undefined, week.label)}
+                  </option>
                 ))}
-                <option value="custom">Custom Date Range</option>
+                <option value="custom">{t('learningActivity.customDateRange')}</option>
               </select>
             </label>
           </div>
           {selectedWeek === 'custom' && (
             <div className="student-learning-activity__custom-range">
               <label>
-                <span>From</span>
+                <span>{t('learningActivity.fromLabel')}</span>
                 <input
                   type="date"
                   value={customRangeStart}
@@ -8240,7 +8417,7 @@ function StudentLearningActivityPanel({
                 />
               </label>
               <label>
-                <span>To</span>
+                <span>{t('learningActivity.toLabel')}</span>
                 <input
                   type="date"
                   value={customRangeEnd}
@@ -8254,16 +8431,18 @@ function StudentLearningActivityPanel({
           <div
             className={`student-learning-activity__chart${customRangeHasHorizontalScroll ? ' is-scrollable' : ''}`}
             role="group"
-            aria-label={`${selectedWeek === 'custom' ? 'Custom date range' : selectedWeekOption?.label || 'This week'} daily learning time`}
+            aria-label={t('learningActivity.chartPeriodAria', {
+              period: selectedWeek === 'custom' ? t('learningActivity.customDateRange') : selectedWeekLabel,
+            })}
             aria-busy={!weeklyDataLoaded}
           >
             {!weeklyDataLoaded ? (
               <p className="student-learning-activity__chart-status" role="status">
                 {customRangeLoading || loading
-                  ? 'Loading learning activity…'
+                  ? t('learningActivity.loadingChart')
                   : customRangeError
-                    ? 'Choose a valid date range to view activity.'
-                    : 'Learning activity is unavailable.'}
+                    ? t('learningActivity.chooseValidRange')
+                    : t('learningActivity.activityUnavailable')}
               </p>
             ) : (
               <svg
@@ -8272,7 +8451,7 @@ function StudentLearningActivityPanel({
                 height={chartHeight}
                 viewBox={`0 0 ${chartWidth} ${chartHeight}`}
                 role="img"
-                aria-label="Daily learning time in minutes"
+                aria-label={t('learningActivity.chartAria')}
                 style={{ minWidth: customRangeHasHorizontalScroll ? `${chartWidth}px` : undefined }}
               >
                 <defs>
@@ -8295,15 +8474,15 @@ function StudentLearningActivityPanel({
                   transform={`translate(12 ${chartPadding.top + chartInnerHeight / 2}) rotate(-90)`}
                   textAnchor="middle"
                 >
-                  Minutes
+                  {t('learningActivity.minutesAxis')}
                 </text>
                 <path className="student-learning-activity__area" d={activityAreaPath} fill={`url(#${chartGradientId})`} />
                 <path className="student-learning-activity__line" d={activityLinePath} />
                 {chartPoints.map((point) => {
                   const date = new Date(`${point.date}T12:00:00`)
-                  const weekday = date.toLocaleDateString('en-US', { weekday: 'short' })
-                  const dateLabel = date.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric' })
-                  const exactDuration = formatLearningActivityDuration(point.seconds)
+                  const weekday = formatDate(date, { weekday: 'short' })
+                  const dateLabel = formatDate(date, { month: 'numeric', day: 'numeric' })
+                  const exactDuration = formatLearningActivityDuration(point.seconds, t)
                   return (
                     <g
                       className="student-learning-activity__point"
@@ -8311,7 +8490,7 @@ function StudentLearningActivityPanel({
                       tabIndex={0}
                       aria-label={`${weekday}, ${dateLabel}: ${exactDuration}`}
                     >
-                      <title>{`${date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}: ${exactDuration}`}</title>
+                      <title>{`${formatDate(date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}: ${exactDuration}`}</title>
                       <circle className="student-learning-activity__point-hit-area" cx={point.x} cy={point.y} r="10" />
                       <circle className="student-learning-activity__point-dot" cx={point.x} cy={point.y} r="3.5" />
                       <text className="student-learning-activity__x-label" x={point.x} y={chartHeight - 22} textAnchor="middle">{weekday}</text>
@@ -8325,12 +8504,12 @@ function StudentLearningActivityPanel({
             )}
           </div>
           <div className="student-learning-activity__week-stats">
-            <div><small>{weekSummaryLabel}</small><strong>{totalWeekSeconds === null ? '—' : formatLearningActivityMinutes(totalWeekSeconds)}</strong></div>
-            <div><small>Daily average</small><strong>{averageDaySeconds === null ? '—' : `${formatLearningActivityMinutes(averageDaySeconds)} / day`}</strong></div>
+            <div><small>{weekSummaryLabel}</small><strong>{totalWeekSeconds === null ? '—' : formatLearningActivityMinutes(totalWeekSeconds, t)}</strong></div>
+            <div><small>{t('learningActivity.dailyAverage')}</small><strong>{averageDaySeconds === null ? '—' : t('learningActivity.minutesPerDay', { duration: formatLearningActivityMinutes(averageDaySeconds, t) })}</strong></div>
             <div>
-              <small>Most active day</small>
+              <small>{t('learningActivity.mostActiveDay')}</small>
               <strong>{mostActiveDay?.seconds
-                ? new Date(`${mostActiveDay.date}T12:00:00`).toLocaleDateString('en-US', {
+                ? formatDate(new Date(`${mostActiveDay.date}T12:00:00`), {
                   weekday: 'short',
                   ...(selectedWeek === 'custom' ? { month: 'numeric', day: 'numeric' } : {}),
                 })
@@ -8340,25 +8519,28 @@ function StudentLearningActivityPanel({
         </article>
       </div>
       <div className="student-learning-activity__streak">
-        <span><Icon name="spark" size={17} /> {streakLoading ? '—' : learningStreak} {learningStreak === 1 ? 'Day' : 'Days'} Streak</span>
+        <span><Icon name="spark" size={17} /> {t('learningActivity.streakLabel', { count: streakLoading ? '—' : formatNumber(learningStreak), unit: streakUnit })}</span>
       </div>
     </section>
   )
 }
 
-function formatLearningActivityDuration(seconds) {
+function formatLearningActivityDuration(seconds, t) {
   const totalSeconds = Math.max(0, Math.floor(seconds))
-  if (totalSeconds < 60) return `${totalSeconds}s`
+  if (totalSeconds < 60) return t('learningActivity.durationSeconds', { seconds: totalSeconds })
   const minutes = Math.floor(totalSeconds / 60)
   const remainder = totalSeconds % 60
-  return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`
+  return remainder
+    ? t('learningActivity.durationMinutesSeconds', { minutes, seconds: remainder })
+    : t('learningActivity.durationMinutes', { minutes })
 }
 
-function formatLearningActivityMinutes(seconds) {
-  return `${Math.floor(Math.max(0, seconds) / 60)}m`
+function formatLearningActivityMinutes(seconds, t) {
+  return t('learningActivity.durationMinutes', { minutes: Math.floor(Math.max(0, seconds) / 60) })
 }
 
 function StudentSearch({ onLogout, navigateTo }) {
+  const { t } = useStudentLanguage()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState([])
   const [status, setStatus] = useState('idle')
@@ -8383,7 +8565,7 @@ function StudentSearch({ onLogout, navigateTo }) {
         const auth = savedAuth ? JSON.parse(savedAuth) : null
         if (typeof auth?.token !== 'string') {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
         const response = await fetchWithAuth(`${API_BASE_URL}/enrollments/me`, {
           headers: { Authorization: `Bearer ${auth.token}` },
@@ -8392,10 +8574,10 @@ function StudentSearch({ onLogout, navigateTo }) {
         const result = await response.json()
         if (isInvalidSessionResponse(response, result)) {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
-        if (!response.ok) throw new Error(result.message || 'Search is temporarily unavailable.')
-        if (!Array.isArray(result.enrollments)) throw new Error('The server returned invalid course search data.')
+        if (!response.ok) throw new Error(result.message || t('topbar.searchUnavailable'))
+        if (!Array.isArray(result.enrollments)) throw new Error(t('topbar.searchInvalidData'))
 
         const matches = []
         for (const enrollment of result.enrollments) {
@@ -8406,7 +8588,7 @@ function StudentSearch({ onLogout, navigateTo }) {
             matches.push({
               id: `course-${course._id}`,
               title: course.title,
-              detail: 'Course',
+              detail: t('common.course'),
               courseId: course._id,
             })
           }
@@ -8429,7 +8611,7 @@ function StudentSearch({ onLogout, navigateTo }) {
         }
       } catch (searchError) {
         if (!controller.signal.aborted) {
-          setError(searchError instanceof Error ? searchError.message : 'Search is temporarily unavailable.')
+          setError(searchError instanceof Error ? searchError.message : t('topbar.searchUnavailable'))
           setResults([])
           setStatus('error')
         }
@@ -8440,7 +8622,7 @@ function StudentSearch({ onLogout, navigateTo }) {
       window.clearTimeout(timeoutId)
       controller.abort()
     }
-  }, [query, onLogout])
+  }, [query, onLogout, t])
 
   function selectResult(result) {
     setQuery('')
@@ -8462,8 +8644,8 @@ function StudentSearch({ onLogout, navigateTo }) {
         <Icon name="search" size={18} />
         <input
           type="search"
-          placeholder="Search courses and lessons..."
-          aria-label="Search courses and lessons"
+          placeholder={t('topbar.searchPlaceholder')}
+          aria-label={t('topbar.searchAriaLabel')}
           aria-expanded={isOpen && query.trim().length >= 2}
           aria-controls="student-search-results"
           value={query}
@@ -8483,11 +8665,11 @@ function StudentSearch({ onLogout, navigateTo }) {
         <kbd>⌘ K</kbd>
       </label>
       {isOpen && query.trim().length >= 2 && (
-        <div className="student-search-results" id="student-search-results" role="listbox" aria-label="Search results">
-          {status === 'loading' && <p role="status">Searching your courses…</p>}
+        <div className="student-search-results" id="student-search-results" role="listbox" aria-label={t('topbar.searchResultsAriaLabel')}>
+          {status === 'loading' && <p role="status">{t('topbar.searchingCourses')}</p>}
           {status === 'error' && <p className="is-error" role="alert">{error}</p>}
           {status === 'ready' && results.length === 0 && (
-            <p>No matching enrolled courses or lessons were found.</p>
+            <p>{t('topbar.noSearchMatches')}</p>
           )}
           {status === 'ready' && results.map((result) => (
             <button
@@ -8510,22 +8692,24 @@ function StudentSearch({ onLogout, navigateTo }) {
 }
 
 function StudentPurchases() {
+  const { t } = useStudentLanguage()
   return (
-    <StudentRoutePage eyebrow="YOUR ACCOUNT ACTIVITY" title="My Purchases">
-      <EmptyState icon="book" title="No purchases yet" description="Purchase history, payment status, transaction details, and invoices are not currently available from the LMS." />
+    <StudentRoutePage eyebrow={t('purchases.eyebrow')} title={t('purchases.title')}>
+      <EmptyState icon="book" title={t('purchases.emptyTitle')} description={t('purchases.emptyDescription')} />
     </StudentRoutePage>
   )
 }
 
 function StudentUpdates() {
+  const { t } = useStudentLanguage()
   return (
-    <StudentRoutePage eyebrow="FROM YOUR LEARNING COMMUNITY" title="Updates">
-      <EmptyState icon="bell" title="Updates aren’t available yet" description="The LMS does not currently provide an announcements or platform-updates feed for this account." />
+    <StudentRoutePage eyebrow={t('updates.eyebrow')} title={t('updates.title')}>
+      <EmptyState icon="bell" title={t('updates.emptyTitle')} description={t('updates.emptyDescription')} />
     </StudentRoutePage>
   )
 }
 
-function StudentDashboard({
+function StudentDashboardInner({
   user,
   loading,
   error,
@@ -8553,10 +8737,11 @@ function StudentDashboard({
   const [learningSummaryLoading, setLearningSummaryLoading] = useState(true)
   const [learningSummaryError, setLearningSummaryError] = useState('')
   const [learningSummaryRefresh, setLearningSummaryRefresh] = useState(0)
-  const [welcomeGreeting, setWelcomeGreeting] = useState(
-    () => getStudentWelcomeGreeting(studentWelcomeId),
+  const [isReturningVisit, setIsReturningVisit] = useState(
+    () => isReturningStudentVisit(studentWelcomeId),
   )
   const welcomeGreetingUserRef = useRef('')
+  const { t, formatNumber } = useStudentLanguage()
   const location = useLocation()
   const navigate = useNavigate()
   const visibleNavigation = user?.studentType === 'independent'
@@ -8567,29 +8752,36 @@ function StudentDashboard({
   const isResultsPage = location.pathname === '/student/results'
   const isHelpPage = location.pathname.startsWith('/student/help')
   const secondaryPage = secondaryPages[location.pathname]
-  const pageTitle = currentPage?.label || (isHelpPage ? 'Help Center' : secondaryPage?.label || 'Dashboard')
+  const pageTitle = currentPage
+    ? t(currentPage.key)
+    : isHelpPage
+      ? t('nav.help')
+      : secondaryPage
+        ? t(secondaryPage.key)
+        : t('nav.dashboard')
   const pageIcon = currentPage
     ? {
-      Dashboard: 'layoutDashboard',
-      'My Courses': 'bookOpen',
-      Assignments: 'clipboardCheck',
-      'Grades & Results': 'chartNoAxesCombined',
-      'Learning Resources': 'folderOpen',
-      Certificates: 'award',
-      'My Referrals': 'users',
-      'My Profile': 'userRound',
-      Settings: 'settings',
-      'Help Center': 'circleHelp',
-    }[currentPage.label]
+      'nav.dashboard': 'layoutDashboard',
+      'nav.courses': 'bookOpen',
+      'nav.assignments': 'clipboardCheck',
+      'nav.results': 'chartNoAxesCombined',
+      'nav.resources': 'folderOpen',
+      'nav.certificates': 'award',
+      'nav.referrals': 'users',
+      'nav.profile': 'userRound',
+      'nav.settings': 'settings',
+      'nav.help': 'circleHelp',
+    }[currentPage.key]
     : isHelpPage ? 'circleHelp' : secondaryPage?.icon || 'layoutDashboard'
-  const firstName = user?.fullName?.trim().split(/\s+/)[0] || 'Student'
+  const firstName = user?.fullName?.trim().split(/\s+/)[0] || t('common.student')
+  const welcomeGreeting = t(isReturningVisit ? 'welcome.welcomeBack' : 'welcome.welcome')
   const exploreCategories = [
     ...categories,
     ...publishedCourseCategories
       .filter((name) => !categories.some((category) => (
-        normalizeCourseCategory(category.label) === normalizeCourseCategory(name)
+        normalizeCourseCategory(category.value) === normalizeCourseCategory(name)
       )))
-      .map((label) => ({ label, icon: 'book' })),
+      .map((value) => ({ value, icon: 'book' })),
   ]
   const initials = user?.fullName
     ? user.fullName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
@@ -8601,7 +8793,7 @@ function StudentDashboard({
       return
     }
     welcomeGreetingUserRef.current = studentWelcomeId
-    setWelcomeGreeting(getStudentWelcomeGreeting(studentWelcomeId))
+    setIsReturningVisit(isReturningStudentVisit(studentWelcomeId))
     recordStudentDashboardVisit(studentWelcomeId)
   }, [loading, studentWelcomeId])
 
@@ -8652,14 +8844,14 @@ function StudentDashboard({
           setLearningSummary(emptyLearningSummary)
           setLearningSummaryError(summaryError instanceof Error
             ? summaryError.message
-            : 'Learning statistics could not be loaded.')
+            : t('stats.loadError'))
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLearningSummaryLoading(false)
       })
     return () => controller.abort()
-  }, [loading, user?.id, onLogout, learningSummaryRefresh])
+  }, [loading, user?.id, onLogout, learningSummaryRefresh, t])
 
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -8745,7 +8937,7 @@ function StudentDashboard({
       <aside
         id="student-navigation"
         className={`student-sidebar${sidebarOpen ? ' is-open' : ''}`}
-        aria-label="Student navigation"
+        aria-label={t('nav.studentNavigation')}
         aria-hidden={!sidebarOpen}
         inert={!sidebarOpen}
         onClick={handleSidebarInteraction}
@@ -8753,23 +8945,23 @@ function StudentDashboard({
         onKeyDown={handleSidebarInteraction}
       >
         {sidebarOpen && (
-          <Link className="student-sidebar__brand" to="/student/dashboard" aria-label="aiHustle home">
+          <Link className="student-sidebar__brand" to="/student/dashboard" aria-label={t('nav.homeAriaLabel')}>
             <img src="/logo.png" alt="aiHustle" className="student-brand__image" />
             <span className="student-sidebar__tagline">LEARN. BUILD. LEAD.</span>
           </Link>
         )}
-        <p className="student-sidebar__label">LEARNING SPACE</p>
+        <p className="student-sidebar__label">{t('nav.learningSpace')}</p>
         <nav className="student-sidebar__nav">
           {visibleNavigation.map((item) => (
             <Link
-              key={item.label}
+              key={item.key}
               to={item.path}
               className={`student-sidebar__link${item.path === location.pathname ? ' is-active' : ''}`}
               aria-current={item.path === location.pathname ? 'page' : undefined}
               onClick={handleSidebarInteraction}
             >
               <Icon name={item.icon} size={18} />
-              <span>{item.label}</span>
+              <span>{t(item.key)}</span>
             </Link>
           ))}
         </nav>
@@ -8780,7 +8972,7 @@ function StudentDashboard({
           <button
             className="student-icon-button student-menu-toggle"
             type="button"
-            aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'}
+            aria-label={sidebarOpen ? t('nav.closeNavigation') : t('nav.openNavigation')}
             aria-expanded={sidebarOpen}
             aria-controls="student-navigation"
             onClick={() => setSidebarOpen((open) => !open)}
@@ -8789,7 +8981,7 @@ function StudentDashboard({
           </button>
           <div className={`student-breadcrumb student-page-heading${isCourseLearningPage ? ' student-course-learning-topbar__identity' : ''}`}>
             {isCourseLearningPage ? (
-              <strong>{courseLearningTitle || 'Course learning'}</strong>
+              <strong>{courseLearningTitle || t('nav.courseLearningFallback')}</strong>
             ) : (
               <>
                 <Icon name={pageIcon} size={19} />
@@ -8801,7 +8993,7 @@ function StudentDashboard({
             <Link
               className="student-brand"
               to="/student/dashboard"
-              aria-label="aiHustle home"
+              aria-label={t('nav.homeAriaLabel')}
               onClick={() => {
                 if (location.pathname === '/student/dashboard') {
                   window.scrollTo(0, 0)
@@ -8819,8 +9011,8 @@ function StudentDashboard({
                 type="search"
                 value={courseContentSearch}
                 onChange={(event) => setCourseContentSearch(event.target.value)}
-                placeholder="Search here..."
-                aria-label="Search course content"
+                placeholder={t('topbar.searchCoursePlaceholder')}
+                aria-label={t('topbar.searchCourseAriaLabel')}
               />
             </label>
           ) : <StudentSearch onLogout={onLogout} navigateTo={navigateTo} />}
@@ -8828,7 +9020,7 @@ function StudentDashboard({
             <button
               className={`student-course-learning__bookmark student-course-learning-topbar__bookmark${courseBookmarked ? ' is-active' : ''}`}
               type="button"
-              aria-label={courseBookmarked ? 'Remove course bookmark' : 'Bookmark course'}
+              aria-label={courseBookmarked ? t('topbar.removeBookmark') : t('topbar.addBookmark')}
               aria-pressed={courseBookmarked}
               onClick={() => setCourseBookmarked((saved) => !saved)}
             >
@@ -8836,6 +9028,7 @@ function StudentDashboard({
             </button>
           )}
           <div className="student-topbar__actions">
+            <StudentLanguageSelector />
             <ThemeToggle isDark={isDark} onToggle={onToggleTheme} className="student-theme-toggle" />
             <StudentNotificationBell onLogout={onLogout} />
             <div className={`student-profile-menu${profileMenuOpen ? ' is-open' : ''}`} ref={profileMenuRef}>
@@ -8849,13 +9042,13 @@ function StudentDashboard({
               >
                 <span className="student-avatar">{initials}</span>
                 <span className="student-profile-trigger__copy">
-                  <strong>{user?.fullName || 'Student'}</strong><small>Student</small>
+                  <strong>{user?.fullName || t('common.student')}</strong><small>{t('common.student')}</small>
                 </span>
               </button>
               {profileMenuOpen && (
                 <div className="student-profile-dropdown" id="student-profile-dropdown" role="menu">
-                  <strong>{user?.fullName || 'Student'}</strong>
-                  <span className="student-profile-dropdown__email">{user?.email || 'Email unavailable'}</span>
+                  <strong>{user?.fullName || t('common.student')}</strong>
+                  <span className="student-profile-dropdown__email">{user?.email || t('common.emailUnavailable')}</span>
                   <button
                     type="button"
                     role="menuitem"
@@ -8866,7 +9059,7 @@ function StudentDashboard({
                       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                       <circle cx="12" cy="7" r="4" />
                     </svg>
-                    <span>My Profile</span>
+                    <span>{t('topbar.myProfile')}</span>
                   </button>
                   <button
                     type="button"
@@ -8874,7 +9067,7 @@ function StudentDashboard({
                     className="student-profile-dropdown__logout"
                     onClick={handleLogoutClick}
                   >
-                    Logout
+                    {t('topbar.logout')}
                   </button>
                 </div>
               )}
@@ -8886,16 +9079,16 @@ function StudentDashboard({
           {loading ? (
             <section className="student-state-card" aria-live="polite">
               <span className="student-loader" />
-              <h1>Preparing your learning space</h1>
-              <p>Verifying your student account...</p>
+              <h1>{t('welcome.preparingTitle')}</h1>
+              <p>{t('welcome.preparingDescription')}</p>
             </section>
           ) : error ? (
             <section className="student-state-card student-state-card--error" role="alert">
               <span className="student-state-card__icon"><Icon name="lock" size={22} /></span>
-              <h1>We couldn’t verify your session</h1>
+              <h1>{t('welcome.sessionErrorTitle')}</h1>
               <p>{error}</p>
-              <div><button className="student-button" type="button" onClick={onRetry}>Try again</button>
-                <button className="student-button student-button--quiet" type="button" onClick={onLogout}>Return to login</button></div>
+              <div><button className="student-button" type="button" onClick={onRetry}>{t('common.tryAgain')}</button>
+                <button className="student-button student-button--quiet" type="button" onClick={onLogout}>{t('welcome.returnToLogin')}</button></div>
             </section>
           ) : (
             <Routes>
@@ -8903,10 +9096,10 @@ function StudentDashboard({
                 <>
               <section className="student-welcome">
                 <div className="student-welcome__copy">
-                  <span className="student-eyebrow"><span /> YOUR LEARNING SPACE</span>
+                  <span className="student-eyebrow"><span /> {t('welcome.eyebrow')}</span>
                   <h1>{welcomeGreeting}, {firstName}!</h1>
-                  <p>Continue learning, achieve your goals and track your progress.</p>
-                  <span className="student-welcome__today"><Icon name="spark" size={16} /> A little progress adds up.</span>
+                  <p>{t('welcome.subtitle')}</p>
+                  <span className="student-welcome__today"><Icon name="spark" size={16} /> {t('welcome.encouragement')}</span>
                 </div>
                 <LearningIllustration />
               </section>
@@ -8914,67 +9107,72 @@ function StudentDashboard({
               {learningSummaryError && (
                 <p className="student-courses__message is-error" role="alert">{learningSummaryError}</p>
               )}
-              <section className="student-stats" aria-label="Student statistics">
-                {stats.map((stat) => (
-                  <article className="student-stat" key={stat.label}>
-                    <span className={`student-stat__icon is-${stat.tone}`}><Icon name={stat.icon} size={19} /></span>
-                    <span className="student-stat__label">{stat.label}</span>
-                    <strong className="student-stat__value" aria-label={`${learningSummary[stat.value]} ${stat.label.toLowerCase()}`}>
-                      {learningSummary[stat.value]}
-                    </strong>
-                    <small>{learningSummaryLoading ? 'Updating your learning data…' : stat.caption}</small>
-                  </article>
-                ))}
+              <section className="student-stats" aria-label={t('stats.sectionAria')}>
+                {stats.map((stat) => {
+                  const statLabel = t(stat.labelKey)
+                  return (
+                    <article className="student-stat" key={stat.labelKey}>
+                      <span className={`student-stat__icon is-${stat.tone}`}><Icon name={stat.icon} size={19} /></span>
+                      <span className="student-stat__label">{statLabel}</span>
+                      <strong className="student-stat__value" aria-label={`${learningSummary[stat.value]} ${statLabel.toLowerCase()}`}>
+                        {formatNumber(learningSummary[stat.value])}
+                      </strong>
+                      <small>{learningSummaryLoading ? t('stats.updatingData') : t(stat.captionKey)}</small>
+                    </article>
+                  )
+                })}
               </section>
 
               <section className="student-panel student-progress-panel" aria-labelledby="student-progress-title">
                 <div className="student-section-heading">
-                  <div><span className="student-eyebrow">YOUR JOURNEY</span><h2 id="student-progress-title">My learning progress</h2></div>
+                  <div><span className="student-eyebrow">{t('progress.eyebrow')}</span><h2 id="student-progress-title">{t('progress.title')}</h2></div>
                   <span className="student-data-note">
-                    {learningSummaryLoading ? 'Updating progress…' : `${learningSummary.totalLessons} lessons across enrolled courses`}
+                    {learningSummaryLoading
+                      ? t('progress.updatingProgress')
+                      : t('progress.lessonsAcrossCourses', { count: formatNumber(learningSummary.totalLessons) })}
                   </span>
                 </div>
                 <div className="student-progress-layout">
                   <div
                     className="student-donut"
                     role="img"
-                    aria-label={`Overall learning completion ${completionPercentage}%`}
+                    aria-label={t('progress.overallCompletionAria', { percentage: completionPercentage })}
                     style={{ background: `conic-gradient(#5d9a83 ${completionPercentage}%, #dedfd5 ${completionPercentage}% 100%)` }}
                   >
-                    <div><strong>{completionPercentage}%</strong><span>OVERALL</span></div>
+                    <div><strong>{completionPercentage}%</strong><span>{t('progress.overallLabel')}</span></div>
                   </div>
                   <div className="student-lesson-counts">
                     {[
-                      ['Completed lessons', 'completedLessons', 'mint'],
-                      ['Lessons in progress', 'inProgressLessons', 'gold'],
-                      ['Lessons not started', 'notStartedLessons', 'gray'],
+                      [t('progress.completedLessons'), 'completedLessons', 'mint'],
+                      [t('progress.inProgressLessons'), 'inProgressLessons', 'gold'],
+                      [t('progress.notStartedLessons'), 'notStartedLessons', 'gray'],
                     ].map(([label, value, tone]) => (
-                      <div className="student-lesson-count" key={label}>
+                      <div className="student-lesson-count" key={value}>
                         <span className={`student-lesson-count__dot is-${tone}`} />
                         <span>{label}</span>
-                        <strong>{learningSummary[value]}</strong>
+                        <strong>{formatNumber(learningSummary[value])}</strong>
                       </div>
                     ))}
-                    <p>Counts update as you start and complete lessons.</p>
+                    <p>{t('progress.countsUpdateNote')}</p>
                   </div>
                 </div>
               </section>
 
               <section className="student-categories" aria-labelledby="student-categories-title">
-                <h2 id="student-categories-title">Explore categories</h2>
+                <h2 id="student-categories-title">{t('categories.title')}</h2>
                 <div className="student-categories__list">
                   {exploreCategories.map((category) => (
                     <button
-                      className={`student-category student-category-link${selectedCourseCategory === category.label ? ' is-selected' : ''}`}
-                      key={category.label}
+                      className={`student-category student-category-link${selectedCourseCategory === category.value ? ' is-selected' : ''}`}
+                      key={category.value}
                       type="button"
-                      aria-pressed={selectedCourseCategory === category.label}
+                      aria-pressed={selectedCourseCategory === category.value}
                       onClick={() => setSelectedCourseCategory((current) => (
-                        current === category.label ? '' : category.label
+                        current === category.value ? '' : category.value
                       ))}
                     >
                       <Icon name={category.icon} size={19} />
-                      {category.label}
+                      {t(`categories.items.${category.value}`, undefined, category.value)}
                     </button>
                   ))}
                 </div>
@@ -8982,7 +9180,7 @@ function StudentDashboard({
 
               <section className="student-panel student-dashboard-my-courses" aria-labelledby="student-courses-eyebrow">
                 <div className="student-section-heading">
-                  <div><span className="student-eyebrow" id="student-courses-eyebrow">PICK UP WHERE YOU LEFT OFF</span></div>
+                  <div><span className="student-eyebrow" id="student-courses-eyebrow">{t('homeSections.pickUpEyebrow')}</span></div>
                   <div className="student-dashboard-courses__actions">
                     {selectedCourseCategory && (
                       <button
@@ -8990,10 +9188,10 @@ function StudentDashboard({
                         type="button"
                         onClick={() => setSelectedCourseCategory('')}
                       >
-                        Clear filter
+                        {t('homeSections.clearFilter')}
                       </button>
                     )}
-                    <Link className="student-section-link" to="/student/courses">View all</Link>
+                    <Link className="student-section-link" to="/student/courses">{t('common.viewAll')}</Link>
                   </div>
                 </div>
                 <StudentDashboardCourses
@@ -9013,16 +9211,16 @@ function StudentDashboard({
               <div className="student-two-column">
                 <section className="student-panel" aria-labelledby="student-assignments-title">
                   <div className="student-section-heading">
-                    <div><span className="student-eyebrow">STAY ON TRACK</span><h2 id="student-assignments-title">Upcoming assignments</h2></div>
-                    <Link className="student-section-link student-section-link--muted" to="/student/assignments">View all</Link>
+                    <div><span className="student-eyebrow">{t('homeSections.stayOnTrack')}</span><h2 id="student-assignments-title">{t('homeSections.upcomingAssignments')}</h2></div>
+                    <Link className="student-section-link student-section-link--muted" to="/student/assignments">{t('common.viewAll')}</Link>
                   </div>
                   <StudentDashboardUpcomingAssignments onLogout={onLogout} />
                 </section>
                 <section className="student-panel student-announcements" aria-labelledby="student-announcements-title">
                   <div className="student-section-heading">
-                    <div><span className="student-eyebrow">FROM YOUR LEARNING COMMUNITY</span><h2 id="student-announcements-title">Announcements</h2></div>
+                    <div><span className="student-eyebrow">{t('homeSections.fromCommunity')}</span><h2 id="student-announcements-title">{t('homeSections.announcements')}</h2></div>
                     <Link className="student-section-link student-section-link--muted" to="/student/announcements">
-                      Updates <Icon name="arrow" size={15} />
+                      {t('homeSections.updatesLink')} <Icon name="arrow" size={15} />
                     </Link>
                   </div>
                   <NotificationFeed role="student" onLogout={onLogout} />
@@ -9038,22 +9236,22 @@ function StudentDashboard({
 
               <section className="student-tools" aria-labelledby="student-tools-title">
                 <div className="student-section-heading">
-                  <div><span className="student-eyebrow">MORE FOR YOUR JOURNEY</span><h2 id="student-tools-title">Student tools</h2></div>
+                  <div><span className="student-eyebrow">{t('homeSections.moreForJourney')}</span><h2 id="student-tools-title">{t('homeSections.studentTools')}</h2></div>
                 </div>
                 <div className="student-tools-grid">
                   {tools.map((tool) => (
                     <Link className="student-tool-card" id={tool.id} key={tool.id} to={tool.path}>
                       <span className="student-tool-card__icon"><Icon name={tool.icon} size={19} /></span>
                       <span className="student-tool-card__copy">
-                        <h3>{tool.title}</h3>
-                        <p>{tool.description}</p>
+                        <h3>{t(tool.titleKey)}</h3>
+                        <p>{t(tool.descriptionKey)}</p>
                       </span>
                       <span className="student-tool-card__arrow" aria-hidden="true"><Icon name="arrow" size={18} /></span>
                     </Link>
                   ))}
                 </div>
               </section>
-              <footer className="student-footer"><span>Made for curious minds</span><span>Keep going, one lesson at a time.</span></footer>
+              <footer className="student-footer"><span>{t('welcome.footerMadeFor')}</span><span>{t('welcome.footerKeepGoing')}</span></footer>
                 </>
               } />
               <Route path="/student/course/:courseId/learn" element={
@@ -9092,7 +9290,7 @@ function StudentDashboard({
               <Route path="/student/learning-activity" element={<StudentLearningActivity onLogout={onLogout} user={user} />} />
               <Route path="/student/updates" element={<StudentUpdates />} />
               <Route path="/student/settings" element={
-                <StudentRoutePage eyebrow="PREFERENCES" title="Settings">
+                <StudentRoutePage eyebrow={t('nav.settings').toUpperCase()} title={t('nav.settings')}>
                   <SettingsPage
                     user={user}
                     onAccountUpdated={onAccountUpdated}
@@ -9114,8 +9312,8 @@ function StudentDashboard({
                 <StudentNotificationsPage onLogout={onLogout} />
               } />
               <Route path="/student/study-companion" element={
-                <StudentRoutePage eyebrow="A HELPFUL STUDY SPACE" title="AI Study Companion">
-                  <EmptyState icon="spark" title="Study Companion is not connected" description="Topic explanations, lesson summaries and practice questions are planned for a future release." />
+                <StudentRoutePage eyebrow={t('studyCompanion.eyebrow')} title={t('studyCompanion.title')}>
+                  <EmptyState icon="spark" title={t('studyCompanion.emptyTitle')} description={t('studyCompanion.emptyDescription')} />
                 </StudentRoutePage>
               } />
               <Route path="*" element={<Navigate to="/student/dashboard" replace />} />
@@ -9124,6 +9322,14 @@ function StudentDashboard({
         </div>
       </main>
     </div>
+  )
+}
+
+function StudentDashboard(props) {
+  return (
+    <StudentLanguageProvider>
+      <StudentDashboardInner {...props} />
+    </StudentLanguageProvider>
   )
 }
 

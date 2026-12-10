@@ -16,6 +16,7 @@ import {
   subscribeToStudentNotifications,
   updateStudentNotificationCache,
 } from './student-notifications-cache.js'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './StudentNotificationsPage.css'
 
 function isToday(value) {
@@ -34,13 +35,13 @@ function pageNotificationIcon(type) {
   return notificationIcon(type)
 }
 
-function NotificationsHero() {
+function NotificationsHero({ t }) {
   return (
     <section className="student-notifications-hero">
       <div className="student-notifications-hero__copy">
-        <span>NOTIFICATIONS</span>
-        <h1>Your Updates</h1>
-        <p>Stay in the loop with your courses, assignments and account.</p>
+        <span>{t('notifications.eyebrow')}</span>
+        <h1>{t('notifications.yourUpdates')}</h1>
+        <p>{t('notifications.heroSubtitle')}</p>
       </div>
       <svg className="student-notifications-hero__art" viewBox="0 0 220 150" fill="none" aria-hidden="true">
         <path d="M22 117c28-19 60-13 91-25 34-13 59-30 98-30v88H22z" fill="#DDE8D7" />
@@ -57,6 +58,7 @@ function NotificationsHero() {
 }
 
 export default function StudentNotificationsPage({ onLogout }) {
+  const { t, formatDate, formatNumber } = useOptionalStudentLanguage()
   const navigate = useNavigate()
   const studentUserId = getCurrentStudentNotificationUserId()
   const cachedNotifications = getCachedStudentNotifications(studentUserId)
@@ -74,7 +76,7 @@ export default function StudentNotificationsPage({ onLogout }) {
       const auth = savedAuth ? JSON.parse(savedAuth) : null
       if (auth?.user?.role !== 'student' || typeof auth.token !== 'string') {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t('common.sessionEnded'))
       }
 
       const data = await fetchStudentNotifications(studentUserId, async () => {
@@ -84,11 +86,11 @@ export default function StudentNotificationsPage({ onLogout }) {
         const result = await response.json()
         if (isInvalidSessionResponse(response, result)) {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
-        if (!response.ok) throw new Error(result.message || 'Notifications could not be loaded.')
+        if (!response.ok) throw new Error(result.message || t('notifications.loadError'))
         if (!Array.isArray(result.notifications)) {
-          throw new Error('The server returned invalid notification data.')
+          throw new Error(t('notifications.invalidData'))
         }
 
         const records = result.notifications.map((notification) => ({
@@ -99,7 +101,7 @@ export default function StudentNotificationsPage({ onLogout }) {
             : Boolean(notification.readAt),
         }))
         if (records.some((notification) => !notification.id)) {
-          throw new Error('The server returned a notification without an ID.')
+          throw new Error(t('notifications.missingIdError'))
         }
         return {
           notifications: records,
@@ -115,12 +117,12 @@ export default function StudentNotificationsPage({ onLogout }) {
       if (!signal?.aborted && loadError instanceof Error && loadError.name !== 'AbortError') {
         setError(loadError.message)
       } else if (!signal?.aborted && !(loadError instanceof Error)) {
-        setError('Notifications could not be loaded.')
+        setError(t('notifications.loadError'))
       }
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [onLogout, studentUserId])
+  }, [onLogout, studentUserId, t])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -145,17 +147,17 @@ export default function StudentNotificationsPage({ onLogout }) {
       (isToday(notification.createdAt) ? today : earlier).push(notification)
     }
     return [
-      { title: 'Today', notifications: today, tone: 'today' },
-      { title: 'Earlier', notifications: earlier, tone: 'earlier' },
+      { title: t('notifications.today'), notifications: today, tone: 'today' },
+      { title: t('notifications.earlier'), notifications: earlier, tone: 'earlier' },
     ].filter((group) => group.notifications.length > 0)
-  }, [notifications])
+  }, [notifications, t])
 
   async function sendAction(path, method) {
     const savedAuth = sessionStorage.getItem('lms.auth')
     const auth = savedAuth ? JSON.parse(savedAuth) : null
     if (auth?.user?.role !== 'student' || typeof auth.token !== 'string') {
       onLogout()
-      throw new Error('Your session has ended. Please sign in again.')
+      throw new Error(t('common.sessionEnded'))
     }
     const response = await fetchWithAuth(`${API_BASE_URL}${path}`, {
       method,
@@ -164,10 +166,10 @@ export default function StudentNotificationsPage({ onLogout }) {
     const result = await response.json()
     if (isInvalidSessionResponse(response, result)) {
       onLogout()
-      throw new Error('Your session has ended. Please sign in again.')
+      throw new Error(t('common.sessionEnded'))
     }
     if (!response.ok) {
-      throw new Error(getNotificationActionError(response, result, 'The notification action could not be completed.'))
+      throw new Error(getNotificationActionError(response, result, t('notifications.actionError'), t))
     }
     return result
   }
@@ -188,7 +190,7 @@ export default function StudentNotificationsPage({ onLogout }) {
         unreadCount: Math.max(0, current.unreadCount - 1),
       }))
     } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'This notification could not be marked as read.')
+      setError(actionError instanceof Error ? actionError.message : t('notifications.markReadError'))
     }
   }
 
@@ -214,7 +216,7 @@ export default function StudentNotificationsPage({ onLogout }) {
         unreadCount: 0,
       }))
     } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'Notifications could not be marked as read.')
+      setError(actionError instanceof Error ? actionError.message : t('notifications.markAllReadError'))
     } finally {
       setMarkingAll(false)
     }
@@ -227,33 +229,33 @@ export default function StudentNotificationsPage({ onLogout }) {
 
   return (
     <div className="student-notifications-page">
-      <NotificationsHero />
-      <section className="student-notifications-card" aria-label="All notifications" aria-busy={loading}>
+      <NotificationsHero t={t} />
+      <section className="student-notifications-card" aria-label={t('notifications.allNotificationsAria')} aria-busy={loading}>
         <div className="student-notifications-card__toolbar">
-          <span>{unreadCount ? `${unreadCount} unread` : ''}</span>
+          <span>{unreadCount ? t('notifications.unreadCountLabel', { count: formatNumber(unreadCount) }) : ''}</span>
           {unreadCount > 0 && (
             <button type="button" onClick={markAllAsRead} disabled={markingAll}>
               <NotificationIcon name="check" />
-              {markingAll ? 'Saving…' : 'Mark all as read'}
+              {markingAll ? t('common.saving') : t('notifications.markAllAsRead')}
             </button>
           )}
         </div>
         {error && (
           <div className="student-notifications__error" role="alert">
             <span>{error}</span>
-            <button type="button" onClick={() => void loadNotifications()}>Retry</button>
+            <button type="button" onClick={() => void loadNotifications()}>{t('common.retry')}</button>
           </div>
         )}
         {loading && notifications.length === 0 ? (
-          <div className="student-notifications__skeleton" role="status" aria-label="Loading notifications">
+          <div className="student-notifications__skeleton" role="status" aria-label={t('notifications.loadingAria')}>
             {[0, 1, 2].map((item) => <span key={item} />)}
           </div>
         ) : notifications.length === 0 && error ? null : notifications.length === 0 ? (
-          <p className="student-notifications__empty">No notifications</p>
+          <p className="student-notifications__empty">{t('notifications.noNotifications')}</p>
         ) : (
           <div className="student-notifications__groups">
             {groups.map((group) => (
-              <section className={`student-notifications__group is-${group.tone}`} key={group.title}>
+              <section className={`student-notifications__group is-${group.tone}`} key={group.tone}>
                 <h2><span>{group.title}</span></h2>
                 <ul>
                   {group.notifications.map((notification) => {
@@ -275,8 +277,8 @@ export default function StudentNotificationsPage({ onLogout }) {
                             <strong>{notification.title}</strong>
                             <span>{notification.message}</span>
                           </span>
-                          <time dateTime={notification.createdAt}>{notificationDate(notification.createdAt)}</time>
-                          {!notification.isRead && <span className="student-notifications__unread-dot" aria-label="Unread" />}
+                          <time dateTime={notification.createdAt}>{notificationDate(notification.createdAt, t, formatDate)}</time>
+                          {!notification.isRead && <span className="student-notifications__unread-dot" aria-label={t('notifications.unreadLabel')} />}
                         </button>
                       </li>
                     )

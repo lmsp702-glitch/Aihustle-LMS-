@@ -15,16 +15,17 @@ import {
   normalizeQuizDurationMinutes,
   remainingQuizSeconds,
 } from './quiz-duration.js'
+import { useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 
 function getQuizAttempts(quizId, attempts) {
   return attempts.filter((attempt) => String(attempt.quizId) === String(quizId))
 }
 
-function formatCooldown(seconds) {
+function formatCooldown(seconds, t) {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.floor((seconds % 3600) / 60)
   const remainder = seconds % 60
-  return `${hours}h ${minutes}m ${remainder}s`
+  return t('quiz.durationFormat', { hours, minutes, seconds: remainder })
 }
 
 export default function StudentQuizPanel({
@@ -37,6 +38,7 @@ export default function StudentQuizPanel({
   onLogout,
   showHeader = true,
 }) {
+  const { t, formatNumber } = useStudentLanguage()
   const quizAttempts = getQuizAttempts(quiz._id, attempts)
   const latestSubmittedAttempt = quizAttempts.find((attempt) => attempt.status !== 'started')
   const savedActiveAttempt = quizAttempts.find((attempt) => attempt.status === 'started')
@@ -175,7 +177,7 @@ export default function StudentQuizPanel({
           console.warn('Quiz attempt status endpoint is unavailable; using the loaded attempt history.')
           return
         }
-        if (!response.ok) throw new Error(result.message || 'Quiz attempt status could not be loaded.')
+        if (!response.ok) throw new Error(result.message || t('quiz.statusLoadError'))
         if (startVersion === quizStartVersion.current) {
           applyQuizStatus(result.quizStatus)
           if (result.attempt?.status === 'submitted') {
@@ -203,13 +205,13 @@ export default function StudentQuizPanel({
         }
       } catch (statusError) {
         if (statusError.name !== 'AbortError' && startVersion === quizStartVersion.current) {
-          setError(statusError instanceof Error ? statusError.message : 'Quiz attempt status could not be loaded.')
+          setError(statusError instanceof Error ? statusError.message : t('quiz.statusLoadError'))
         }
       }
     }
     void loadQuizStatus()
     return () => controller.abort()
-  }, [courseId, enrollmentId, quiz._id, statusRefresh, onLogout])
+  }, [courseId, enrollmentId, quiz._id, statusRefresh, onLogout, t])
 
   useEffect(() => {
     const currentAttempts = getQuizAttempts(quiz._id, attempts)
@@ -265,7 +267,7 @@ export default function StudentQuizPanel({
     if (!activeAttempt?._id || answerSaveLock.current || quizTimeExpired) return false
     const questionId = getQuestionKey(question)
     if (!/^[a-f\d]{24}$/.test(questionId)) {
-      setError('This question does not have a valid saved ID.')
+      setError(t('quiz.invalidQuestionId'))
       return false
     }
 
@@ -298,7 +300,7 @@ export default function StudentQuizPanel({
         onLogout()
         return false
       }
-      if (!response.ok) throw new Error(result.message || 'Your answer could not be saved.')
+      if (!response.ok) throw new Error(result.message || t('quiz.answerSaveError'))
       if (result.attempt?.status === 'submitted') {
         setActiveAttempt(result.attempt)
         setView('results')
@@ -318,17 +320,17 @@ export default function StudentQuizPanel({
         || confirmedSelection.length !== expectedSelection.length
         || !confirmedSelection.every((optionIndex, index) => optionIndex === expectedSelection[index])
       ) {
-        throw new Error('The server did not confirm that your answer was saved.')
+        throw new Error(t('quiz.answerSaveUnconfirmed'))
       }
       const saved = { ...savedAnswersRef.current, [questionId]: confirmedSelection }
       savedAnswersRef.current = saved
       setSavedAnswers(saved)
       setActiveAttempt(result.attempt)
-      setSaveFeedback('Answer saved successfully.')
+      setSaveFeedback(t('quiz.answerSaved'))
       onAttemptAdded(result.attempt)
       return true
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Your answer could not be saved.')
+      setError(saveError instanceof Error ? saveError.message : t('quiz.answerSaveError'))
       return false
     } finally {
       answerSaveLock.current = false
@@ -342,7 +344,7 @@ export default function StudentQuizPanel({
     try {
       next = updateQuizAnswerMap(answersRef.current, question, optionIndex)
     } catch (selectionError) {
-      setError(selectionError instanceof Error ? selectionError.message : 'The selected option is invalid.')
+      setError(selectionError instanceof Error ? selectionError.message : t('quiz.invalidOptionError'))
       return
     }
     answersRef.current = next
@@ -353,11 +355,11 @@ export default function StudentQuizPanel({
 
   async function startQuiz() {
     if (!quiz._id) {
-      setError('This quiz cannot be started because it has no saved ID.')
+      setError(t('quiz.missingQuizIdError'))
       return
     }
     if (!hasPassingPercentage) {
-      setError('The Admin must configure a valid passing percentage before this quiz can start.')
+      setError(t('quiz.missingPassingScoreError'))
       return
     }
     quizStartVersion.current += 1
@@ -390,14 +392,14 @@ export default function StudentQuizPanel({
       }
       if (result.quizStatus) applyQuizStatus(result.quizStatus)
       if (!response.ok) {
-        if (response.status !== 423) throw new Error(result.message || 'This quiz could not be started.')
+        if (response.status !== 423) throw new Error(result.message || t('quiz.startFailedError'))
         return
       }
       if (!result.attempt?._id || !result.attempt.startedAt) {
-        throw new Error('The server did not confirm the quiz attempt start.')
+        throw new Error(t('quiz.startUnconfirmedError'))
       }
       if (!Array.isArray(result.questions) || !result.questions.length) {
-        throw new Error('The server did not return the saved questions for this quiz attempt.')
+        throw new Error(t('quiz.missingQuestionsError'))
       }
       const questionValidation = validateQuizQuestions(result.questions)
       if (questionValidation.error) throw new Error(questionValidation.error)
@@ -424,7 +426,7 @@ export default function StudentQuizPanel({
       onAttemptAdded(result.attempt)
       onLearningDataChanged()
     } catch (startError) {
-      setError(startError instanceof Error ? startError.message : 'This quiz could not be started.')
+      setError(startError instanceof Error ? startError.message : t('quiz.startFailedError'))
     } finally {
       setSubmitting(false)
     }
@@ -441,7 +443,7 @@ export default function StudentQuizPanel({
     }
     if (
       !automatic
-      && !window.confirm('Submit this quiz now? You will not be able to change your answers afterward.')
+      && !window.confirm(t('quiz.submitConfirm'))
     ) {
       return
     }
@@ -470,17 +472,17 @@ export default function StudentQuizPanel({
         onLogout()
         return
       }
-      if (!response.ok) throw new Error(result.message || 'Your quiz answers could not be submitted.')
+      if (!response.ok) throw new Error(result.message || t('quiz.submitFailedError'))
       if (result.quizStatus) applyQuizStatus(result.quizStatus)
       if (!result.attempt?._id || result.attempt.status !== 'submitted') {
-        throw new Error('The server did not confirm your quiz submission.')
+        throw new Error(t('quiz.submitUnconfirmedError'))
       }
       setActiveAttempt(result.attempt)
       setView('results')
       onAttemptAdded(result.attempt, result.courseProgress)
       onLearningDataChanged()
     } catch (submitError) {
-      const message = submitError instanceof Error ? submitError.message : 'Your quiz answers could not be submitted.'
+      const message = submitError instanceof Error ? submitError.message : t('quiz.submitFailedError')
       setError(message)
       if (automatic) timerSubmissionRequested.current = false
     } finally {
@@ -563,8 +565,8 @@ export default function StudentQuizPanel({
     <section className="student-course-activity student-quiz-experience">
       {showHeader && (
         <header>
-          <span className="student-eyebrow">Quiz</span>
-          <h2>{quiz.title || 'Quiz'}</h2>
+          <span className="student-eyebrow">{t('quiz.eyebrow')}</span>
+          <h2>{quiz.title || t('quiz.defaultTitle')}</h2>
           {quiz.description && <p>{quiz.description}</p>}
         </header>
       )}
@@ -572,27 +574,27 @@ export default function StudentQuizPanel({
 
       {view === 'intro' && (
         <div className="student-quiz-intro">
-          <p className="student-eyebrow">Before you begin</p>
-          <h3>{quiz.title || 'Quiz'}</h3>
+          <p className="student-eyebrow">{t('quiz.beforeYouBegin')}</p>
+          <h3>{quiz.title || t('quiz.defaultTitle')}</h3>
           {quiz.description && <p>{quiz.description}</p>}
           <div className="student-quiz-intro__facts">
-            <span><small>Questions</small><strong>{questionCount}</strong></span>
-            <span><small>Time limit</small><strong>{timeLimitMinutes} minutes</strong></span>
-            <span><small>Passing score</small><strong>{hasPassingPercentage ? `${passingPercentage}%` : 'Not configured'}</strong></span>
-            <span><small>Attempts</small><strong>{quizStatus.attemptsRemaining} remaining of {maxAttempts}</strong></span>
+            <span><small>{t('quiz.questions')}</small><strong>{formatNumber(questionCount)}</strong></span>
+            <span><small>{t('quiz.timeLimit')}</small><strong>{t('quiz.minutesCount', { minutes: formatNumber(timeLimitMinutes) })}</strong></span>
+            <span><small>{t('quiz.passingScore')}</small><strong>{hasPassingPercentage ? `${passingPercentage}%` : t('quiz.notConfigured')}</strong></span>
+            <span><small>{t('quiz.attempts')}</small><strong>{t('quiz.attemptsRemainingOf', { remaining: formatNumber(quizStatus.attemptsRemaining), max: formatNumber(maxAttempts) })}</strong></span>
           </div>
           {isLocked && !quizStatus.passed && (
             <p className="student-quiz-lock" role="status">
-              You have used all {maxAttempts} completed attempts. You can try again in <strong>{formatCooldown(lockSecondsRemaining)}</strong>.
+              {t('quiz.lockedCooldown', { max: formatNumber(maxAttempts) })} <strong>{formatCooldown(lockSecondsRemaining, t)}</strong>.
             </p>
           )}
-          {quizStatus.passed && <p className="student-quiz-lock" role="status">You have passed this quiz.</p>}
+          {quizStatus.passed && <p className="student-quiz-lock" role="status">{t('quiz.passedNotice')}</p>}
           {!quizStatus.passed && !isLocked && quizStatus.attemptsRemaining === 0 && (
-            <p className="student-quiz-lock" role="status">No new attempts are available. Finish an active attempt or wait for the 24-hour cooldown.</p>
+            <p className="student-quiz-lock" role="status">{t('quiz.noAttemptsLeft')}</p>
           )}
           {hasAttemptsLeft && (
             <button className="student-button" type="button" onClick={startQuiz} disabled={submitting}>
-              {submitting ? 'Starting…' : 'Start Quiz'}
+              {submitting ? t('quiz.starting') : t('quiz.startQuiz')}
             </button>
           )}
         </div>
@@ -604,14 +606,14 @@ export default function StudentQuizPanel({
             <p className="student-courses__message is-error" role="alert">{questionValidation.error}</p>
           )}
           <div className="student-quiz-running__top">
-            <span>Question {questionIndex + 1} of {questionCount}</span>
+            <span>{t('quiz.questionOf', { current: formatNumber(questionIndex + 1), total: formatNumber(questionCount) })}</span>
             <strong className={secondsRemaining !== null && secondsRemaining <= 60 ? 'is-urgent' : ''}>
               {secondsRemaining === null
-                ? 'Syncing timer…'
-                : `Time remaining ${formatQuizTimer(secondsRemaining)}`}
+                ? t('quiz.syncingTimer')
+                : t('quiz.timeRemaining', { time: formatQuizTimer(secondsRemaining) })}
             </strong>
           </div>
-          <nav className="student-quiz-question-nav" aria-label="Quiz questions">
+          <nav className="student-quiz-question-nav" aria-label={t('quiz.questionsNavAria')}>
             {questions.map((question, index) => {
               const questionStatus = getQuizQuestionStatus(
                 question,
@@ -621,16 +623,16 @@ export default function StudentQuizPanel({
                 savedAnswers,
               )
               const statusLabel = questionStatus === 'saved'
-                ? 'answered and saved'
+                ? t('quiz.statusSaved')
                 : questionStatus === 'selected'
-                  ? 'answered, not saved'
-                  : questionStatus === 'opened' ? 'opened, unanswered' : 'not opened'
+                  ? t('quiz.statusSelected')
+                  : questionStatus === 'opened' ? t('quiz.statusOpened') : t('quiz.statusNotOpened')
               return (
                 <button
                   key={question._id || index}
                   type="button"
                   className={`is-${questionStatus}${index === questionIndex ? ' is-current' : ''}`}
-                  aria-label={`Question ${index + 1}, ${statusLabel}`}
+                  aria-label={t('quiz.questionStatusAria', { number: index + 1, status: statusLabel })}
                   aria-current={index === questionIndex ? 'step' : undefined}
                   disabled={submitting || quizTimeExpired || Boolean(questionValidation.error)}
                   onClick={() => openQuestion(index)}
@@ -641,8 +643,8 @@ export default function StudentQuizPanel({
             })}
           </nav>
           <div className="student-quiz-running__status">
-            <span>{answeredCount} answered</span>
-            <span>{questionCount - answeredCount} unanswered</span>
+            <span>{t('quiz.answeredCount', { count: formatNumber(answeredCount) })}</span>
+            <span>{t('quiz.unansweredCount', { count: formatNumber(questionCount - answeredCount) })}</span>
           </div>
           <fieldset className="student-quiz-question">
             <legend>{currentQuestion.prompt}</legend>
@@ -666,7 +668,7 @@ export default function StudentQuizPanel({
           </fieldset>
           <div className="student-quiz-running__actions">
             <button type="button" className="student-button student-button--secondary" disabled={submitting || quizTimeExpired || questionIndex === 0 || Boolean(questionValidation.error)} onClick={() => openQuestion(questionIndex - 1)}>
-              Previous
+              {t('common.previous')}
             </button>
             <div className="student-quiz-running__actions-group">
               {isFinalQuestion ? (
@@ -683,8 +685,8 @@ export default function StudentQuizPanel({
                   }
                 >
                   {savingQuestionId === currentQuestionKey
-                    ? 'Saving…'
-                    : submitting ? 'Submitting…' : 'Save & Submit'}
+                    ? t('common.saving')
+                    : submitting ? t('common.submitting') : t('quiz.saveAndSubmit')}
                 </button>
               ) : hasUnsavedCurrentSelection ? (
                 <button
@@ -698,7 +700,7 @@ export default function StudentQuizPanel({
                     || Boolean(questionValidation.error)
                   }
                 >
-                  {savingQuestionId === currentQuestionKey ? 'Saving…' : 'Save & Next'}
+                  {savingQuestionId === currentQuestionKey ? t('common.saving') : t('quiz.saveAndNext')}
                 </button>
               ) : (
                 <button
@@ -712,12 +714,12 @@ export default function StudentQuizPanel({
                     || Boolean(questionValidation.error)
                   }
                 >
-                  Next
+                  {t('common.next')}
                 </button>
               )}
             </div>
           </div>
-          <p className="student-quiz-running__hint">You can revisit any question and change your answers before submitting.</p>
+          <p className="student-quiz-running__hint">{t('quiz.revisitHint')}</p>
           {saveFeedback && (
             <p className="student-quiz-running__feedback" role="status">{saveFeedback}</p>
           )}
@@ -727,16 +729,16 @@ export default function StudentQuizPanel({
       {view === 'results' && latestResult && (
         <div className="student-quiz-results">
           <div className={`student-quiz-results__status${latestResult.passed ? ' is-passed' : ' is-failed'}`}>
-            <span>{latestResult.passed ? 'Passed' : 'Failed'}</span>
+            <span>{latestResult.passed ? t('quiz.passed') : t('quiz.failed')}</span>
             <strong>{latestResult.scorePercentage}%</strong>
           </div>
           <div className="student-quiz-results__summary">
-            <span><small>Score</small><strong>{earnedPoints}/{totalPoints} marks</strong></span>
-            <span><small>Correct answers</small><strong>{correctCount}</strong></span>
-            <span><small>Incorrect answers</small><strong>{latestResult.incorrectAnswers ?? questionCount - correctCount}</strong></span>
-            <span><small>Percentage</small><strong>{latestResult.scorePercentage}%</strong></span>
+            <span><small>{t('quiz.score')}</small><strong>{t('quiz.marksSummary', { earned: formatNumber(earnedPoints), total: formatNumber(totalPoints) })}</strong></span>
+            <span><small>{t('quiz.correctAnswers')}</small><strong>{formatNumber(correctCount)}</strong></span>
+            <span><small>{t('quiz.incorrectAnswers')}</small><strong>{formatNumber(latestResult.incorrectAnswers ?? questionCount - correctCount)}</strong></span>
+            <span><small>{t('quiz.percentage')}</small><strong>{latestResult.scorePercentage}%</strong></span>
           </div>
-          <h3>Answer review</h3>
+          <h3>{t('quiz.answerReview')}</h3>
           <div className="student-quiz-review">
             {questions.map((question, index) => {
               const savedAnswer = findSavedAnswer(latestResult, question)
@@ -751,7 +753,7 @@ export default function StudentQuizPanel({
                   <legend>
                     {index + 1}. {question.prompt}{' '}
                     <span className={`student-quiz-review__status${isCorrect ? ' is-correct' : ' is-incorrect'}`}>
-                      {isCorrect ? 'Correct' : 'Incorrect'}
+                      {isCorrect ? t('quiz.correct') : t('quiz.incorrect')}
                     </span>
                   </legend>
                   {(question.options || []).map((option, optionIndex) => {
@@ -773,12 +775,12 @@ export default function StudentQuizPanel({
                           readOnly
                         />
                         <span>{option}</span>
-                        {isIncorrectSelection && <small className="student-quiz-review__option-status">Your answer · Incorrect</small>}
-                        {isMissingCorrectOption && <small className="student-quiz-review__option-status">Correct answer · Missing</small>}
+                        {isIncorrectSelection && <small className="student-quiz-review__option-status">{t('quiz.yourAnswerIncorrect')}</small>}
+                        {isMissingCorrectOption && <small className="student-quiz-review__option-status">{t('quiz.correctAnswerMissing')}</small>}
                       </label>
                     )
                   })}
-                  {!selected.length && <p className="student-quiz-review__not-answered">Not answered</p>}
+                  {!selected.length && <p className="student-quiz-review__not-answered">{t('quiz.notAnswered')}</p>}
                   {savedAnswer?.explanation && <small className="student-quiz-review__explanation">{savedAnswer.explanation}</small>}
                 </fieldset>
               )
@@ -786,12 +788,12 @@ export default function StudentQuizPanel({
           </div>
           {hasAttemptsLeft && (
             <button className="student-button" type="button" onClick={startQuiz} disabled={submitting}>
-              {submitting ? 'Starting…' : 'Retake Quiz'}
+              {submitting ? t('quiz.starting') : t('quiz.retakeQuiz')}
             </button>
           )}
           {isLocked && !quizStatus.passed && (
             <p className="student-quiz-lock" role="status">
-              You have used all {maxAttempts} completed attempts. You can try again in <strong>{formatCooldown(lockSecondsRemaining)}</strong>.
+              {t('quiz.lockedCooldown', { max: formatNumber(maxAttempts) })} <strong>{formatCooldown(lockSecondsRemaining, t)}</strong>.
             </p>
           )}
         </div>

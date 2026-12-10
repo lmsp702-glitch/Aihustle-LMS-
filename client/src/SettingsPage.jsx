@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
 import AdminCertificateTemplateSettings from './AdminCertificateTemplateSettings.jsx'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './SettingsPage.css'
 
 const usernamePattern = /^[a-zA-Z0-9._-]{3,30}$/
@@ -13,21 +14,23 @@ function maskEmail(email) {
   return `${localPart[0]}${'*'.repeat(Math.max(3, Math.min(8, localPart.length - 1)))}@${domain}`
 }
 
-function getToken() {
+function getToken(t) {
   const storedAuth = sessionStorage.getItem('lms.auth')
   let token
   try {
     token = storedAuth ? JSON.parse(storedAuth)?.token : null
   } catch {
-    throw new Error('Your saved session is invalid. Please sign in again.')
+    throw new Error(t ? t('common.settingsSessionInvalid') : 'Your saved session is invalid. Please sign in again.')
   }
-  if (typeof token !== 'string' || !token) throw new Error('Your session has expired. Please sign in again.')
+  if (typeof token !== 'string' || !token) {
+    throw new Error(t ? t('common.settingsSessionExpired') : 'Your session has expired. Please sign in again.')
+  }
   return token
 }
 
-async function settingsRequest(path, options = {}) {
+async function settingsRequest(path, options = {}, t) {
   const headers = new Headers(options.headers)
-  headers.set('Authorization', `Bearer ${getToken()}`)
+  headers.set('Authorization', `Bearer ${getToken(t)}`)
   if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetchWithAuth(
     `${API_BASE_URL}/settings${path}`,
@@ -37,7 +40,7 @@ async function settingsRequest(path, options = {}) {
   )
   if (!response.ok) {
     const result = await response.json().catch(() => ({}))
-    const error = new Error(result.message || 'The settings request could not be completed.')
+    const error = new Error(result.message || (t ? t('settings.requestError') : 'The settings request could not be completed.'))
     error.status = response.status
     throw error
   }
@@ -56,8 +59,8 @@ function SettingsSection({ title, description, children, className = '' }) {
   )
 }
 
-function ComingSoon({ children }) {
-  return <p className="settings-coming-soon"><span>Coming soon</span>{children}</p>
+function ComingSoon({ label, children }) {
+  return <p className="settings-coming-soon"><span>{label}</span>{children}</p>
 }
 
 function SettingsPage({
@@ -68,6 +71,7 @@ function SettingsPage({
   onLogout,
   standalone = false,
 }) {
+  const { t, formatDate } = useOptionalStudentLanguage()
   const hasCachedAccount = Boolean(user?.id && user?.username && user?.email)
   const [account, setAccount] = useState(() => hasCachedAccount ? user : null)
   const isCollegeStudent = account?.accountType === 'College Student'
@@ -119,7 +123,7 @@ function SettingsPage({
 
   useEffect(() => {
     let active = true
-    settingsRequest('/')
+    settingsRequest('/', {}, t)
       .then((response) => response.json())
       .then(({ account: result }) => {
         if (active) {
@@ -142,13 +146,13 @@ function SettingsPage({
         }
       })
       .catch((error) => {
-        if (active) setPageError(error instanceof Error ? error.message : 'Account settings could not be loaded.')
+        if (active) setPageError(error instanceof Error ? error.message : t('settings.loadError'))
       })
       .finally(() => {
         if (active) setIsLoading(false)
       })
     return () => { active = false }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     if (!twoFactorChallenge || twoFactorResendCountdown <= 0) return undefined
@@ -186,11 +190,11 @@ function SettingsPage({
     const timeoutId = window.setTimeout(async () => {
       try {
         const query = new URLSearchParams({ username: normalized })
-        const response = await settingsRequest(`/username-availability?${query}`, { signal: controller.signal })
+        const response = await settingsRequest(`/username-availability?${query}`, { signal: controller.signal }, t)
         const result = await response.json()
         if (controller.signal.aborted) return
         if (typeof result.available !== 'boolean' || typeof result.isCurrent !== 'boolean') {
-          throw new Error('The server returned an invalid username availability response.')
+          throw new Error(t('settings.usernameInvalidResponse'))
         }
         setUsernameState(result.isCurrent ? 'current' : result.available ? 'available' : 'taken')
       } catch (error) {
@@ -201,23 +205,23 @@ function SettingsPage({
       window.clearTimeout(timeoutId)
       controller.abort()
     }
-  }, [username, account])
+  }, [username, account, t])
 
   async function saveProfile(event) {
     event.preventDefault()
     setProfileError('')
     setProfileNotice('')
     if (name.trim().length < 2 || name.trim().length > 120) {
-      setProfileError('Display name must be between 2 and 120 characters.')
+      setProfileError(t('settings.displayNameLengthError'))
       return
     }
     if (!isCollegeStudent) {
       if (!usernamePattern.test(username.trim())) {
-        setProfileError('Username must be 3–30 characters and use only letters, numbers, dots, underscores, or hyphens.')
+        setProfileError(t('settings.usernameValidationError'))
         return
       }
       if (!['available', 'current'].includes(usernameState)) {
-        setProfileError('Choose a username confirmed to be available before saving.')
+        setProfileError(t('settings.usernameConfirmAvailableError'))
         return
       }
     }
@@ -226,7 +230,7 @@ function SettingsPage({
       const response = await settingsRequest('/profile', {
         method: 'PATCH',
         body: JSON.stringify({ fullName: name, username }),
-      })
+      }, t)
       const result = await response.json()
       setAccount(result.account)
       setName(result.account.fullName)
@@ -234,9 +238,9 @@ function SettingsPage({
       setEmailInput(result.account.email)
       setPendingEmail(result.account.pendingEmail || '')
       onAccountUpdated?.(result.account)
-      setProfileNotice('Your account information has been saved.')
+      setProfileNotice(t('settings.profileSaved'))
     } catch (error) {
-      setProfileError(error instanceof Error ? error.message : 'Account information could not be saved.')
+      setProfileError(error instanceof Error ? error.message : t('settings.profileSaveError'))
     } finally {
       setIsSavingProfile(false)
     }
@@ -247,11 +251,11 @@ function SettingsPage({
     setEmailNotice('')
     const newEmail = emailInput.trim().toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail) || newEmail.length > 254) {
-      setEmailError('Enter a valid email address.')
+      setEmailError(t('settings.enterValidEmail'))
       return
     }
     if (newEmail === account?.email?.toLowerCase()) {
-      setEmailError('Enter a new email address to request a change.')
+      setEmailError(t('settings.enterNewEmail'))
       return
     }
     setIsRequestingEmailCode(true)
@@ -259,13 +263,13 @@ function SettingsPage({
       const response = await settingsRequest('/email-change/request', {
         method: 'POST',
         body: JSON.stringify({ email: newEmail }),
-      })
+      }, t)
       const result = await response.json()
       setPendingEmail(result.account.pendingEmail || '')
       setEmailNotice(result.message)
       setVerificationCode('')
     } catch (error) {
-      setEmailError(error instanceof Error ? error.message : 'The verification code could not be sent.')
+      setEmailError(error instanceof Error ? error.message : t('settings.codeSendError'))
     } finally {
       setIsRequestingEmailCode(false)
     }
@@ -275,7 +279,7 @@ function SettingsPage({
     setEmailError('')
     setEmailNotice('')
     if (!/^\d{8}$/.test(verificationCode.trim())) {
-      setEmailError('Enter the 8-digit verification code.')
+      setEmailError(t('settings.enterEightDigitCode'))
       return
     }
     setIsVerifyingEmail(true)
@@ -283,7 +287,7 @@ function SettingsPage({
       const response = await settingsRequest('/email-change/verify', {
         method: 'POST',
         body: JSON.stringify({ code: verificationCode.trim() }),
-      })
+      }, t)
       const result = await response.json()
       setAccount(result.account)
       setName(result.account.fullName)
@@ -295,7 +299,7 @@ function SettingsPage({
       onAccountUpdated?.(result.account)
       setEmailNotice(result.message)
     } catch (error) {
-      setEmailError(error instanceof Error ? error.message : 'The email address could not be verified.')
+      setEmailError(error instanceof Error ? error.message : t('settings.emailVerifyError'))
     } finally {
       setIsVerifyingEmail(false)
     }
@@ -306,15 +310,15 @@ function SettingsPage({
     setPasswordError('')
     setPasswordNotice('')
     if (newPassword.length < 8 || new TextEncoder().encode(newPassword).length > 72) {
-      setPasswordError('New password must be at least 8 characters and no more than 72 UTF-8 bytes.')
+      setPasswordError(t('settings.passwordLengthError'))
       return
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('The new passwords do not match.')
+      setPasswordError(t('settings.passwordMismatchError'))
       return
     }
     if (newPassword === currentPassword) {
-      setPasswordError('Choose a new password different from your current password.')
+      setPasswordError(t('settings.passwordSameError'))
       return
     }
     setIsSavingPassword(true)
@@ -322,21 +326,21 @@ function SettingsPage({
       const response = await settingsRequest('/password', {
         method: 'POST',
         body: JSON.stringify({ currentPassword, newPassword }),
-      })
+      }, t)
       const result = await response.json()
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
       setPasswordNotice(result.message)
     } catch (error) {
-      setPasswordError(error instanceof Error ? error.message : 'Password could not be changed.')
+      setPasswordError(error instanceof Error ? error.message : t('settings.passwordChangeError'))
     } finally {
       setIsSavingPassword(false)
     }
   }
 
   async function beginTwoFactorChange(action) {
-    if (action === 'disable' && !window.confirm('Disable email two-factor authentication for this account?')) return
+    if (action === 'disable' && !window.confirm(t('settings.disableConfirm'))) return
     setTwoFactorError('')
     setTwoFactorNotice('')
     setIsRequestingTwoFactor(true)
@@ -344,14 +348,14 @@ function SettingsPage({
       const response = await settingsRequest('/two-factor/challenge', {
         method: 'POST',
         body: JSON.stringify({ action }),
-      })
+      }, t)
       const result = await response.json()
       setTwoFactorChallenge(result)
       setTwoFactorCode('')
       setTwoFactorResendCountdown(result.resendAfterSeconds || 60)
       setTwoFactorEmail(result.maskedEmail || twoFactorEmail)
     } catch (error) {
-      setTwoFactorError(error instanceof Error ? error.message : 'The security code could not be sent.')
+      setTwoFactorError(error instanceof Error ? error.message : t('settings.twoFactorSendError'))
     } finally {
       setIsRequestingTwoFactor(false)
     }
@@ -366,14 +370,14 @@ function SettingsPage({
       const response = await settingsRequest('/two-factor/resend', {
         method: 'POST',
         body: JSON.stringify({ challengeToken: twoFactorChallenge.challengeToken }),
-      })
+      }, t)
       const result = await response.json()
       setTwoFactorChallenge(result)
       setTwoFactorResendCountdown(result.resendAfterSeconds || 60)
       setTwoFactorEmail(result.maskedEmail || twoFactorEmail)
       setTwoFactorCode('')
     } catch (error) {
-      setTwoFactorError(error instanceof Error ? error.message : 'The security code could not be resent.')
+      setTwoFactorError(error instanceof Error ? error.message : t('settings.twoFactorResendError'))
     } finally {
       setIsResendingTwoFactor(false)
     }
@@ -384,7 +388,7 @@ function SettingsPage({
     setTwoFactorError('')
     setTwoFactorNotice('')
     if (!/^\d{6}$/.test(twoFactorCode)) {
-      setTwoFactorError('Enter the 6-digit verification code.')
+      setTwoFactorError(t('settings.enterSixDigitCode'))
       return
     }
     setIsVerifyingTwoFactor(true)
@@ -395,7 +399,7 @@ function SettingsPage({
           challengeToken: twoFactorChallenge.challengeToken,
           code: twoFactorCode,
         }),
-      })
+      }, t)
       const result = await response.json()
       setTwoFactorEnabled(result.account.twoFactorEnabled)
       setTwoFactorEnabledAt(result.account.twoFactorEnabledAt)
@@ -408,7 +412,7 @@ function SettingsPage({
         twoFactorEnabledAt: result.account.twoFactorEnabledAt,
       })
     } catch (error) {
-      setTwoFactorError(error instanceof Error ? error.message : 'The security code could not be verified.')
+      setTwoFactorError(error instanceof Error ? error.message : t('settings.twoFactorVerifyError'))
     } finally {
       setIsVerifyingTwoFactor(false)
     }
@@ -421,7 +425,7 @@ function SettingsPage({
       await settingsRequest('/two-factor/cancel', {
         method: 'POST',
         body: JSON.stringify({ challengeToken: twoFactorChallenge.challengeToken }),
-      })
+      }, t)
       setTwoFactorChallenge(null)
       setTwoFactorCode('')
       setTwoFactorResendCountdown(0)
@@ -430,19 +434,19 @@ function SettingsPage({
         setTwoFactorChallenge(null)
         setTwoFactorCode('')
         setTwoFactorResendCountdown(0)
-        setTwoFactorError('The verification request expired. You can start again.')
+        setTwoFactorError(t('settings.twoFactorExpired'))
         return
       }
-      setTwoFactorError(error instanceof Error ? error.message : 'The security request could not be cancelled.')
+      setTwoFactorError(error instanceof Error ? error.message : t('settings.twoFactorCancelError'))
     }
   }
 
   async function downloadData() {
     setExportState({ loading: true, error: '', notice: '' })
     try {
-      const response = await settingsRequest('/data-export')
+      const response = await settingsRequest('/data-export', {}, t)
       const blob = await response.blob()
-      if (!blob.size) throw new Error('The data report was empty and could not be downloaded.')
+      if (!blob.size) throw new Error(t('settings.emptyDataReportError'))
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url
@@ -451,11 +455,11 @@ function SettingsPage({
       anchor.click()
       anchor.remove()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      setExportState({ loading: false, error: '', notice: 'Your account data report was generated and downloaded.' })
+      setExportState({ loading: false, error: '', notice: t('settings.dataReportSuccess') })
     } catch (error) {
       setExportState({
         loading: false,
-        error: error instanceof Error ? error.message : 'Your data report could not be generated.',
+        error: error instanceof Error ? error.message : t('settings.dataReportError'),
         notice: '',
       })
     }
@@ -482,12 +486,12 @@ function SettingsPage({
     if (isDeletingAccount) return
 
     if (account?.hasPassword && !deletePassword) {
-      setDeleteModalError('Please enter your password to confirm.')
+      setDeleteModalError(t('settings.deletePasswordRequired'))
       return
     }
 
     if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
-      setDeleteModalError('Please type DELETE to confirm.')
+      setDeleteModalError(t('settings.deleteTypeRequired'))
       return
     }
 
@@ -502,13 +506,13 @@ function SettingsPage({
           password: deletePassword,
           confirmText: deleteConfirmText.trim(),
         }),
-      })
+      }, t)
       const result = await response.json().catch(() => ({}))
 
       sessionStorage.removeItem('lms.auth')
       sessionStorage.setItem(
         'lms.account_deleted_notice',
-        result.message || 'Your account has been permanently deleted.',
+        result.message || t('settings.deleteAccountDeletedNotice'),
       )
 
       try {
@@ -526,7 +530,7 @@ function SettingsPage({
         window.location.replace('/')
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'The account could not be deleted.'
+      const message = error instanceof Error ? error.message : t('settings.deleteAccountError')
       setDeleteModalError(message)
       setDeleteError(message)
       setIsDeletingAccount(false)
@@ -535,21 +539,27 @@ function SettingsPage({
 
   const savedAccount = account || user
   const usernameMessage = {
-    checking: 'Checking username availability…',
-    available: 'Username available',
-    taken: 'Username already taken',
-    invalid: 'Use 3–30 letters, numbers, dots, underscores, or hyphens.',
-    error: 'Could not check username availability. Try again.',
+    checking: t('settings.usernameChecking'),
+    available: t('settings.usernameAvailable'),
+    taken: t('settings.usernameTaken'),
+    invalid: t('settings.usernameInvalid'),
+    error: t('settings.usernameError'),
   }[usernameState]
-  const accountType = account?.accountType === 'hustler'
-    ? 'Hustler'
-    : account?.accountType === 'college'
-      ? 'College Student'
-      : account?.accountType || (
-    user?.role === 'main_admin' || user?.role === 'college_admin'
-      ? user.collegeId ? 'College Admin' : 'Platform Admin'
-      : user?.studentType === 'college' ? 'College Student' : 'Hustler'
-  )
+  const rawAccountType = account?.accountType
+  const isCollegeAccount = isCollegeStudent || account?.studentType === 'college' || user?.role === 'college_admin'
+  const accountType = rawAccountType === 'hustler' || rawAccountType === 'Hustler'
+    ? t('common.hustler')
+    : rawAccountType === 'college' || rawAccountType === 'College Student'
+      ? t('common.collegeStudent')
+      : rawAccountType === 'College Admin'
+        ? t('common.collegeAdmin')
+        : rawAccountType === 'Platform Admin'
+          ? t('common.platformAdmin')
+          : rawAccountType || (
+            user?.role === 'main_admin' || user?.role === 'college_admin'
+              ? user.collegeId ? t('common.collegeAdmin') : t('common.platformAdmin')
+              : user?.studentType === 'college' ? t('common.collegeStudent') : t('common.hustler')
+          )
   const dashboardPath = {
     student: '/student/dashboard',
     main_admin: '/admin/dashboard',
@@ -561,45 +571,45 @@ function SettingsPage({
       {standalone && (
         <>
           <Link className="admin-back-dashboard" to={dashboardPath}>
-            <span aria-hidden="true">←</span> Back to Dashboard
+            <span aria-hidden="true">←</span> {t('common.backToDashboard')}
           </Link>
           <header className="settings-page__standalone-heading">
-          <span className="student-eyebrow">ACCOUNT PREFERENCES</span>
-          <h1>Settings</h1>
-          <p>Manage your account and security.</p>
+          <span className="student-eyebrow">{t('settings.standaloneEyebrow')}</span>
+          <h1>{t('settings.title')}</h1>
+          <p>{t('settings.standaloneSubtitle')}</p>
           </header>
         </>
       )}
       <div className={standalone ? 'main-admin-settings__content-card' : undefined}>
-      {isLoading ? <p className="settings-loading" role="status">Loading account settings…</p> : !account ? (
+      {isLoading ? <p className="settings-loading" role="status">{t('settings.loading')}</p> : !account ? (
         <p className="settings-message is-error" role="alert">
-          {pageError || 'Account details could not be loaded. Refresh the page or sign in again before changing settings.'}
+          {pageError || t('settings.loadFallbackError')}
         </p>
       ) : (
         <>
           <SettingsSection
-            title="Account Information"
+            title={t('settings.accountInfoTitle')}
             description={user?.role === 'student'
               ? isCollegeStudent
-                ? 'Update your display name. Your username is set from your Student ID. Email changes take effect after verification.'
-                : 'Update your display name and username. Email changes take effect after verification.'
-              : 'Review and update your account details. Your email and account permissions are managed by the platform.'}
+                ? t('settings.collegeStudentDesc')
+                : t('settings.studentDesc')
+              : t('settings.adminDesc')}
           >
             <form className="settings-form" onSubmit={saveProfile} noValidate>
               <div className="settings-account-summary">
                 <div className="settings-avatar" aria-hidden="true">
                   {(savedAccount?.fullName || 'U').trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}
                 </div>
-                <div><strong>{savedAccount?.fullName || 'Account holder'}</strong><span>{savedAccount?.email || 'Email unavailable'}</span></div>
+                <div><strong>{savedAccount?.fullName || t('settings.accountHolderFallback')}</strong><span>{savedAccount?.email || t('common.emailUnavailable')}</span></div>
                 <span className="settings-account-type">{accountType}</span>
               </div>
               <div className="settings-form__grid">
                 <div className="settings-field-group settings-account-field--name">
-                  <label htmlFor="settings-display-name">Display name</label>
+                  <label htmlFor="settings-display-name">{t('settings.displayNameLabel')}</label>
                   <input id="settings-display-name" value={name} onChange={(event) => { setName(event.currentTarget.value); setProfileNotice('') }} autoComplete="name" required minLength={2} maxLength={120} />
                 </div>
                 <div className="settings-field-group settings-account-field--username">
-                  <label htmlFor="settings-username">{isCollegeStudent ? 'Username (Student ID)' : 'Username'}</label>
+                  <label htmlFor="settings-username">{isCollegeStudent ? t('settings.usernameCollegeLabel') : t('settings.usernameLabel')}</label>
                   <input
                     id="settings-username"
                     value={username}
@@ -612,12 +622,12 @@ function SettingsPage({
                     aria-describedby={isCollegeStudent ? undefined : usernameMessage ? 'settings-username-status' : undefined}
                   />
                   {isCollegeStudent
-                    ? <small>Your username matches your Student ID.</small>
+                    ? <small>{t('settings.usernameMatchesIdNote')}</small>
                     : usernameMessage && <small id="settings-username-status" className={`settings-field-status is-${usernameState}`} role="status">{usernameMessage}</small>}
                 </div>
                 {user?.role === 'student' ? (
                   <div className="settings-field-group settings-account-field--email">
-                    <label htmlFor="settings-email">Email</label>
+                    <label htmlFor="settings-email">{t('settings.emailLabel')}</label>
                     <input
                       id="settings-email"
                       type="email"
@@ -631,10 +641,10 @@ function SettingsPage({
                       aria-describedby="settings-email-note"
                     />
                     <small id="settings-email-note">
-                      {pendingEmail ? `Verification code sent to ${pendingEmail}. It expires in 15 minutes; your current email stays active until verification.` : 'A verification code is required before a new email becomes active.'}
+                      {pendingEmail ? t('settings.pendingEmailNote', { email: pendingEmail }) : t('settings.emailNoteDefault')}
                     </small>
                     <button className="settings-secondary-button" type="button" onClick={requestEmailChange} disabled={isRequestingEmailCode || isVerifyingEmail}>
-                      {isRequestingEmailCode ? 'Sending code…' : 'Send verification code'}
+                      {isRequestingEmailCode ? t('settings.sendingCode') : t('settings.sendVerificationCode')}
                     </button>
                     {pendingEmail && (
                       <span className="settings-email-verification">
@@ -643,90 +653,90 @@ function SettingsPage({
                           autoComplete="one-time-code"
                           value={verificationCode}
                           onChange={(event) => setVerificationCode(event.currentTarget.value.replace(/\D/g, '').slice(0, 8))}
-                          placeholder="8-digit code"
-                          aria-label="Email verification code"
+                          placeholder={t('settings.eightDigitPlaceholder')}
+                          aria-label={t('settings.emailCodeAria')}
                           maxLength={8}
                         />
                         <button className="settings-secondary-button" type="button" onClick={verifyEmailChange} disabled={isRequestingEmailCode || isVerifyingEmail}>
-                          {isVerifyingEmail ? 'Verifying…' : 'Verify email'}
+                          {isVerifyingEmail ? t('common.verifying') : t('settings.verifyEmail')}
                         </button>
                       </span>
                     )}
                   </div>
                 ) : (
                   <div className="settings-field-group settings-account-field--email">
-                    <label htmlFor="settings-email-readonly">Email</label>
+                    <label htmlFor="settings-email-readonly">{t('settings.emailLabel')}</label>
                     <input id="settings-email-readonly" value={savedAccount?.email || ''} readOnly />
                   </div>
                 )}
                 <div className="settings-field-group settings-account-field--type">
-                  <label htmlFor="settings-account-type">Account type</label>
-                  <input id="settings-account-type" value={accountType || 'Not available'} readOnly />
+                  <label htmlFor="settings-account-type">{t('settings.accountTypeLabel')}</label>
+                  <input id="settings-account-type" value={accountType || t('common.notAvailable')} readOnly />
                 </div>
-                {accountType?.startsWith('College') && (
-                  <label>College<input value={account?.collegeName || 'College name not available'} readOnly /></label>
+                {isCollegeAccount && (
+                  <label>{t('settings.collegeLabel')}<input value={account?.collegeName || t('settings.collegeNameUnavailable')} readOnly /></label>
                 )}
               </div>
               <div className="settings-photo-row">
-                <div><strong>Profile photo</strong><span>Profile image storage is not configured for this application.</span></div>
-                <span className="settings-pill">Coming soon</span>
+                <div><strong>{t('settings.profilePhotoLabel')}</strong><span>{t('settings.profilePhotoNote')}</span></div>
+                <span className="settings-pill">{t('common.comingSoon')}</span>
               </div>
               {profileError && <p className="settings-message is-error" role="alert">{profileError}</p>}
               {profileNotice && <p className="settings-message is-success" role="status">{profileNotice}</p>}
               {emailError && <p className="settings-message is-error" role="alert">{emailError}</p>}
               {emailNotice && <p className="settings-message is-success" role="status">{emailNotice}</p>}
               <button className="student-button" type="submit" disabled={isSavingProfile || isLoading || (!isCollegeStudent && !['available', 'current'].includes(usernameState))}>
-                {isSavingProfile ? 'Saving…' : 'Save account information'}
+                {isSavingProfile ? t('common.saving') : t('settings.saveAccountInfo')}
               </button>
             </form>
           </SettingsSection>
 
           {user?.role === 'main_admin' && (
             <SettingsSection
-              title="Certificate Management"
-              description="Upload, preview, and replace the background used on automatically generated student certificates."
+              title={t('settings.certificateManagementTitle')}
+              description={t('settings.certificateManagementDesc')}
             >
               <AdminCertificateTemplateSettings onLogout={onLogout} />
             </SettingsSection>
           )}
 
-          <SettingsSection title="Change Password" description="Use a unique password. Passwords must be at least 8 characters and are securely hashed.">
+          <SettingsSection title={t('settings.changePasswordTitle')} description={t('settings.changePasswordDesc')}>
             {account?.hasPassword ? (
               <form className="settings-form settings-password-form" onSubmit={changePassword}>
-                <label>Current password<input type={showPasswords ? 'text' : 'password'} value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" required /></label>
-                <label>New password<input type={showPasswords ? 'text' : 'password'} value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" minLength={8} required /></label>
-                <label>Confirm new password<input type={showPasswords ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.currentTarget.value)} autoComplete="new-password" required /></label>
-                <label className="settings-checkbox"><input type="checkbox" checked={showPasswords} onChange={(event) => setShowPasswords(event.currentTarget.checked)} />Show passwords</label>
-                <ul className="settings-password-rules"><li className={newPassword.length >= 8 ? 'is-met' : ''}>At least 8 characters</li><li className={newPassword && newPassword === confirmPassword ? 'is-met' : ''}>New passwords match</li><li>Maximum 72 UTF-8 bytes</li></ul>
+                <label>{t('settings.currentPasswordLabel')}<input type={showPasswords ? 'text' : 'password'} value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" required /></label>
+                <label>{t('settings.newPasswordLabel')}<input type={showPasswords ? 'text' : 'password'} value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" minLength={8} required /></label>
+                <label>{t('settings.confirmNewPasswordLabel')}<input type={showPasswords ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.currentTarget.value)} autoComplete="new-password" required /></label>
+                <label className="settings-checkbox"><input type="checkbox" checked={showPasswords} onChange={(event) => setShowPasswords(event.currentTarget.checked)} />{t('settings.showPasswords')}</label>
+                <ul className="settings-password-rules"><li className={newPassword.length >= 8 ? 'is-met' : ''}>{t('settings.ruleMinLength')}</li><li className={newPassword && newPassword === confirmPassword ? 'is-met' : ''}>{t('settings.ruleMatch')}</li><li>{t('settings.ruleMaxBytes')}</li></ul>
                 {passwordError && <p className="settings-message is-error" role="alert">{passwordError}</p>}
                 {passwordNotice && <p className="settings-message is-success" role="status">{passwordNotice}</p>}
-                <button className="student-button" type="submit" disabled={isSavingPassword}>{isSavingPassword ? 'Updating…' : 'Change password'}</button>
+                <button className="student-button" type="submit" disabled={isSavingPassword}>{isSavingPassword ? t('settings.updating') : t('settings.changePasswordButton')}</button>
               </form>
-            ) : <ComingSoon>This Google-connected account does not have a password. Secure password setup for Google-only accounts is not available yet.</ComingSoon>}
+            ) : <ComingSoon label={t('common.comingSoon')}>{t('settings.googleNoPasswordNote')}</ComingSoon>}
           </SettingsSection>
 
           {user?.role === 'student' && (
             <SettingsSection
-              title="Two-Factor Authentication"
-              description="When enabled, we’ll email a one-time security code after your password or Google sign-in."
+              title={t('settings.twoFactorTitle')}
+              description={t('settings.twoFactorDesc')}
             >
               <div className="settings-two-factor">
                 <div className="settings-two-factor__summary">
                   <div>
-                    <strong>Registered email</strong>
-                    <span>{twoFactorEmail || 'Email unavailable'}</span>
+                    <strong>{t('settings.registeredEmail')}</strong>
+                    <span>{twoFactorEmail || t('common.emailUnavailable')}</span>
                   </div>
                   <span className={`settings-pill${twoFactorEnabled ? ' is-connected' : ''}`}>
-                    {twoFactorEnabled === null ? 'Checking status…' : twoFactorEnabled ? 'Enabled' : 'Disabled'}
+                    {twoFactorEnabled === null ? t('settings.checkingStatus') : twoFactorEnabled ? t('settings.enabled') : t('settings.disabled')}
                   </span>
                 </div>
                 {twoFactorChallenge ? (
                   <form className="settings-two-factor__verification" onSubmit={verifyTwoFactorChange}>
                     <p>
-                      Enter the 6-digit code sent to <strong>{twoFactorChallenge.maskedEmail || twoFactorEmail}</strong>.
-                      The code expires in 5 minutes.
+                      {t('settings.enterSixDigitPrompt')} <strong>{twoFactorChallenge.maskedEmail || twoFactorEmail}</strong>.{' '}
+                      {t('settings.codeExpiresFiveMinutes')}
                     </p>
-                    <label htmlFor="settings-two-factor-code">Email verification code</label>
+                    <label htmlFor="settings-two-factor-code">{t('settings.emailCodeAria')}</label>
                     <input
                       id="settings-two-factor-code"
                       inputMode="numeric"
@@ -736,13 +746,13 @@ function SettingsPage({
                         setTwoFactorCode(event.currentTarget.value.replace(/\D/g, '').slice(0, 6))
                         setTwoFactorError('')
                       }}
-                      placeholder="6-digit code"
+                      placeholder={t('settings.sixDigitPlaceholder')}
                       maxLength={6}
                       required
                     />
                     <div className="settings-two-factor__actions">
                       <button className="student-button" type="submit" disabled={isVerifyingTwoFactor || isResendingTwoFactor}>
-                        {isVerifyingTwoFactor ? 'Verifying…' : 'Verify code'}
+                        {isVerifyingTwoFactor ? t('common.verifying') : t('settings.verifyCode')}
                       </button>
                       <button
                         className="settings-secondary-button"
@@ -750,10 +760,14 @@ function SettingsPage({
                         onClick={resendTwoFactorCode}
                         disabled={isVerifyingTwoFactor || isResendingTwoFactor || twoFactorResendCountdown > 0}
                       >
-                        {isResendingTwoFactor ? 'Sending…' : twoFactorResendCountdown > 0 ? `Resend code in ${twoFactorResendCountdown}s` : 'Resend code'}
+                        {isResendingTwoFactor
+                          ? t('common.sending')
+                          : twoFactorResendCountdown > 0
+                            ? t('settings.resendIn', { seconds: twoFactorResendCountdown })
+                            : t('settings.resendCode')}
                       </button>
                       <button className="settings-secondary-button" type="button" onClick={cancelTwoFactorChange} disabled={isVerifyingTwoFactor || isResendingTwoFactor}>
-                        Cancel
+                        {t('common.cancel')}
                       </button>
                     </div>
                   </form>
@@ -766,14 +780,18 @@ function SettingsPage({
                       onChange={(event) => beginTwoFactorChange(event.currentTarget.checked ? 'enable' : 'disable')}
                     />
                     <span>
-                      <strong>{twoFactorEnabled ? 'Two-factor authentication is on' : 'Enable email two-factor authentication'}</strong>
+                      <strong>{twoFactorEnabled ? t('settings.twoFactorIsOn') : t('settings.enableTwoFactor')}</strong>
                       <small>
                         {twoFactorEnabled
-                          ? `A security code is required at every login${twoFactorEnabledAt ? ` · enabled ${new Date(twoFactorEnabledAt).toLocaleDateString()}` : ''}.`
-                          : 'A 6-digit security code will be required at each login.'}
+                          ? t('settings.twoFactorActiveDetail', {
+                            datePart: twoFactorEnabledAt
+                              ? t('settings.twoFactorEnabledDatePart', { date: formatDate(twoFactorEnabledAt) })
+                              : '',
+                          })
+                          : t('settings.twoFactorInactiveDetail')}
                       </small>
                     </span>
-                    {isRequestingTwoFactor && <span className="settings-two-factor__spinner" role="status">Sending…</span>}
+                    {isRequestingTwoFactor && <span className="settings-two-factor__spinner" role="status">{t('common.sending')}</span>}
                   </label>
                 )}
                 {twoFactorError && <p className="settings-message is-error" role="alert">{twoFactorError}</p>}
@@ -784,55 +802,53 @@ function SettingsPage({
 
           {user?.role !== 'main_admin' && user?.role !== 'student' && (
             <>
-              <SettingsSection title="Connected Accounts" description="Only linked authentication providers are shown.">
+              <SettingsSection title={t('settings.connectedAccountsTitle')} description={t('settings.connectedAccountsDesc')}>
                 <div className="settings-connected-account">
                   <span className="settings-google-mark" aria-hidden="true">G</span>
-                  <div><strong>Google</strong><span>{account?.googleConnected ? `Connected${account.googleEmail ? ` · ${account.googleEmail}` : ''}` : 'Not connected'}</span></div>
-                  <span className={`settings-pill${account?.googleConnected ? ' is-connected' : ''}`}>{account?.googleConnected ? 'Connected' : 'Not connected'}</span>
+                  <div><strong>Google</strong><span>{account?.googleConnected ? `${t('settings.connected')}${account.googleEmail ? ` · ${account.googleEmail}` : ''}` : t('settings.notConnected')}</span></div>
+                  <span className={`settings-pill${account?.googleConnected ? ' is-connected' : ''}`}>{account?.googleConnected ? t('settings.connected') : t('settings.notConnected')}</span>
                 </div>
-                <p className="settings-note">Account linking and unlinking are managed securely during sign-in. Settings does not offer unlinking.</p>
+                <p className="settings-note">{t('settings.connectedAccountsNote')}</p>
               </SettingsSection>
 
-              <SettingsSection title="Active Sessions" description="Your current sign-in uses a stateless access token.">
-                <ComingSoon>The platform does not yet track or revoke individual device sessions. No device or location data is shown.</ComingSoon>
+              <SettingsSection title={t('settings.activeSessionsTitle')} description={t('settings.activeSessionsDesc')}>
+                <ComingSoon label={t('common.comingSoon')}>{t('settings.activeSessionsComingSoon')}</ComingSoon>
               </SettingsSection>
 
-              <SettingsSection title="Your LMS Data" description="Generate a copy of account details and LMS records currently available for your account.">
-                <p className="settings-note">The report includes your account information and support requests, when available. Enrollment, course-progress, purchase, and achievement records are not currently connected.</p>
+              <SettingsSection title={t('settings.yourDataTitle')} description={t('settings.yourDataDesc')}>
+                <p className="settings-note">{t('settings.yourDataNote')}</p>
                 {exportState.error && <p className="settings-message is-error" role="alert">{exportState.error}</p>}
                 {exportState.notice && <p className="settings-message is-success" role="status">{exportState.notice}</p>}
                 <button className="student-button student-button--quiet" type="button" onClick={downloadData} disabled={exportState.loading || isLoading}>
-                  {exportState.loading ? 'Preparing report…' : 'Download my data'}
+                  {exportState.loading ? t('settings.preparingReport') : t('settings.downloadMyData')}
                 </button>
               </SettingsSection>
             </>
           )}
 
           {user?.role === 'main_admin' ? (
-            <SettingsSection title="Delete Account" description="Platform administrator accounts cannot be deleted." className="settings-delete-section">
+            <SettingsSection title={t('settings.deleteAccountTitle')} description={t('settings.deleteAdminDesc')} className="settings-delete-section">
               <div className="settings-delete-warning">
-                <strong>Platform administrator account</strong>
-                <p>Root platform administrator accounts cannot be deleted from self-service settings.</p>
+                <strong>{t('settings.deleteAdminHeading')}</strong>
+                <p>{t('settings.deleteAdminBody')}</p>
               </div>
             </SettingsSection>
           ) : user?.role === 'college_admin' ? (
-            <SettingsSection title="Delete Account" description="College administrator accounts cannot be deleted." className="settings-delete-section">
+            <SettingsSection title={t('settings.deleteAccountTitle')} description={t('settings.deleteCollegeAdminDesc')} className="settings-delete-section">
               <div className="settings-delete-warning">
-                <strong>College administrator account</strong>
-                <p>College administrator accounts cannot be self-deleted. Contact the platform administrator if your access needs to be changed.</p>
+                <strong>{t('settings.deleteCollegeAdminHeading')}</strong>
+                <p>{t('settings.deleteCollegeAdminBody')}</p>
               </div>
             </SettingsSection>
           ) : (
             <SettingsSection
-              title="Delete Account"
-              description="Permanently delete your account and all associated learning records."
+              title={t('settings.deleteAccountTitle')}
+              description={t('settings.deleteStudentDesc')}
               className="settings-delete-section"
             >
               <div className="settings-delete-warning">
-                <strong>Warning: Account deletion is permanent</strong>
-                <p>
-                  Deleting your account will permanently remove your profile, enrollments, course progress, quiz attempts, and certificates. This action cannot be undone.
-                </p>
+                <strong>{t('settings.deleteWarningHeading')}</strong>
+                <p>{t('settings.deleteWarningBody')}</p>
                 {deleteError && <p className="settings-message is-error" role="alert">{deleteError}</p>}
                 <button
                   type="button"
@@ -840,7 +856,7 @@ function SettingsPage({
                   onClick={openDeleteDialog}
                   disabled={isDeletingAccount}
                 >
-                  Delete Account
+                  {t('settings.deleteAccountButton')}
                 </button>
               </div>
             </SettingsSection>
@@ -857,21 +873,19 @@ function SettingsPage({
               }}
             >
               <div className="settings-delete-confirm-modal">
-                <h3 id="delete-account-title">Delete Account Permanently</h3>
-                <p>
-                  Are you sure you want to delete your account? All of your personal details, course progress, quiz attempts, assignment submissions, certificates, and achievements will be permanently erased.
-                </p>
+                <h3 id="delete-account-title">{t('settings.deleteModalTitle')}</h3>
+                <p>{t('settings.deleteModalBody')}</p>
 
                 <form onSubmit={handleDeleteAccount}>
                   {account?.hasPassword && (
                     <div className="settings-form-group">
-                      <label htmlFor="settings-delete-password">Current Password</label>
+                      <label htmlFor="settings-delete-password">{t('settings.deletePasswordLabel')}</label>
                       <input
                         id="settings-delete-password"
                         type="password"
                         value={deletePassword}
                         onChange={(e) => setDeletePassword(e.target.value)}
-                        placeholder="Enter your current password"
+                        placeholder={t('settings.deletePasswordPlaceholder')}
                         autoComplete="current-password"
                         disabled={isDeletingAccount}
                         required
@@ -881,14 +895,14 @@ function SettingsPage({
 
                   <div className="settings-form-group">
                     <label htmlFor="settings-delete-confirm-text">
-                      Type <strong>DELETE</strong> to confirm
+                      {t('settings.deleteTypePromptBefore')} <strong>{t('settings.deleteTypeKeyword')}</strong> {t('settings.deleteTypePromptAfter')}
                     </label>
                     <input
                       id="settings-delete-confirm-text"
                       type="text"
                       value={deleteConfirmText}
                       onChange={(e) => setDeleteConfirmText(e.target.value)}
-                      placeholder="DELETE"
+                      placeholder={t('settings.deleteTypeKeyword')}
                       disabled={isDeletingAccount}
                       required
                     />
@@ -907,7 +921,7 @@ function SettingsPage({
                       onClick={closeDeleteDialog}
                       disabled={isDeletingAccount}
                     >
-                      Cancel
+                      {t('common.cancel')}
                     </button>
                     <button
                       type="submit"
@@ -918,7 +932,7 @@ function SettingsPage({
                         deleteConfirmText.trim().toUpperCase() !== 'DELETE'
                       }
                     >
-                      {isDeletingAccount ? 'Deleting account…' : 'Permanently Delete Account'}
+                      {isDeletingAccount ? t('settings.deletingAccount') : t('settings.permanentlyDeleteButton')}
                     </button>
                   </div>
                 </form>

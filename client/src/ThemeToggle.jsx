@@ -1,11 +1,13 @@
 import React from 'react'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 
 function ThemeToggle({ isDark, onToggle, className = '' }) {
+  const { t } = useOptionalStudentLanguage()
   return (
     <button
       className={`theme-toggle ${className}`.trim()}
       type="button"
-      aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}
+      aria-label={isDark ? t('theme.switchToLight') : t('theme.switchToDark')}
       aria-pressed={isDark}
       onClick={onToggle}
     >
@@ -19,7 +21,7 @@ function ThemeToggle({ isDark, onToggle, className = '' }) {
           <path d="M16.8 12.2A7.3 7.3 0 0 1 7.8 3.2a7.3 7.3 0 1 0 9 9Z" />
         </svg>
       )}
-      <span className="theme-toggle__label">{isDark ? 'Light mode' : 'Dark mode'}</span>
+      <span className="theme-toggle__label">{isDark ? t('theme.lightMode') : t('theme.darkMode')}</span>
     </button>
   )
 }

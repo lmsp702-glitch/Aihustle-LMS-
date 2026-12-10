@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
+import { useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './StudentProfile.css'
 
 function ProfileIcon({ name, size = 16 }) {
@@ -80,6 +81,7 @@ function ensureSafeUrl(url) {
 }
 
 export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
+  const { t, formatDate, formatNumber } = useStudentLanguage()
   const [profileData, setProfileData] = useState(null)
   const [accountData, setAccountData] = useState(null)
   const [platformCerts, setPlatformCerts] = useState([])
@@ -135,7 +137,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       }
 
       if (!profileRes.ok) {
-        throw new Error(profileJson.message || 'Profile could not be loaded.')
+        throw new Error(profileJson.message || t('profile.loadError'))
       }
 
       setProfileData(profileJson.profile || {})
@@ -149,7 +151,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         setLearningSummary(summaryJson.summary || null)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Profile could not be loaded.')
+      setError(err instanceof Error ? err.message : t('profile.loadError'))
     } finally {
       setIsLoading(false)
     }
@@ -177,17 +179,17 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         body: formData,
       }, API_BASE_URL, auth.token)
       const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Could not upload avatar.')
+      if (!response.ok) throw new Error(result.message || t('profile.avatarUploadError'))
 
       setAccountData((prev) => ({ ...prev, avatarUrl: result.avatarUrl }))
       if (onAccountUpdated) {
         onAccountUpdated({ ...user, avatarUrl: result.avatarUrl })
       }
-      setStatusMessage('Profile picture updated.')
+      setStatusMessage(t('profile.avatarUpdated'))
       setTimeout(() => setStatusMessage(''), 3000)
       loadProfile()
     } catch (uploadErr) {
-      setError(uploadErr instanceof Error ? uploadErr.message : 'Avatar upload failed.')
+      setError(uploadErr instanceof Error ? uploadErr.message : t('profile.avatarUploadFailed'))
     } finally {
       setIsUploadingAvatar(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
@@ -205,17 +207,17 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         headers: { Authorization: `Bearer ${auth.token}` },
       }, API_BASE_URL, auth.token)
       const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Could not remove avatar.')
+      if (!response.ok) throw new Error(result.message || t('profile.avatarRemoveError'))
 
       setAccountData((prev) => ({ ...prev, avatarUrl: '' }))
       if (onAccountUpdated) {
         onAccountUpdated({ ...user, avatarUrl: '' })
       }
-      setStatusMessage('Profile picture removed.')
+      setStatusMessage(t('profile.avatarRemoved'))
       setTimeout(() => setStatusMessage(''), 3000)
       loadProfile()
     } catch (delErr) {
-      setError(delErr instanceof Error ? delErr.message : 'Avatar removal failed.')
+      setError(delErr instanceof Error ? delErr.message : t('profile.avatarRemoveFailed'))
     } finally {
       setIsUploadingAvatar(false)
     }
@@ -233,7 +235,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 
       if (!response.ok) {
         const errorJson = await response.json().catch(() => ({}))
-        throw new Error(errorJson.message || 'Could not generate resume.')
+        throw new Error(errorJson.message || t('profile.resumeError'))
       }
 
       const blob = await response.blob()
@@ -245,10 +247,10 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       a.click()
       window.URL.revokeObjectURL(url)
       document.body.removeChild(a)
-      setStatusMessage('Resume downloaded successfully!')
+      setStatusMessage(t('profile.resumeDownloaded'))
       setTimeout(() => setStatusMessage(''), 3000)
     } catch (resumeErr) {
-      setError(resumeErr instanceof Error ? resumeErr.message : 'Failed to download resume.')
+      setError(resumeErr instanceof Error ? resumeErr.message : t('profile.resumeFailed'))
     } finally {
       setIsDownloadingResume(false)
     }
@@ -269,7 +271,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       }, API_BASE_URL, auth.token)
 
       const result = await response.json()
-      if (!response.ok) throw new Error(result.message || 'Failed to update profile.')
+      if (!response.ok) throw new Error(result.message || t('profile.updateError'))
 
       setProfileData(result.profile)
       if (result.account) {
@@ -281,10 +283,10 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       if (result.completion) setCompletion(result.completion)
       setActiveModal(null)
       setEditingItem(null)
-      setStatusMessage('Profile updated successfully.')
+      setStatusMessage(t('profile.profileUpdated'))
       setTimeout(() => setStatusMessage(''), 3000)
     } catch (patchErr) {
-      setError(patchErr instanceof Error ? patchErr.message : 'Update failed.')
+      setError(patchErr instanceof Error ? patchErr.message : t('profile.updateFailed'))
     }
   }
 
@@ -374,7 +376,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
   }
 
   const currentUser = accountData || user
-  const fullName = currentUser?.fullName || 'Student'
+  const fullName = currentUser?.fullName || t('common.student')
   const initials = fullName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase() || 'S'
   const avatarUrl = currentUser?.avatarUrl || ''
   const headline = profileData?.headline || currentUser?.headline || ''
@@ -404,7 +406,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
     return (
       <div className="student-state-card" aria-live="polite">
         <span className="student-spinner" aria-hidden="true" />
-        <p>Loading your student profile & portfolio…</p>
+        <p>{t('profile.loading')}</p>
       </div>
     )
   }
@@ -422,7 +424,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         </div>
       )}
 
-      <section className="student-overview-hero" aria-label="Student Profile">
+      <section className="student-overview-hero" aria-label={t('profile.heroAria')}>
         <div className="student-overview-hero__identity">
           <div className="student-overview-avatar-wrap">
             <div className="student-overview-avatar">
@@ -433,7 +435,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
               className="student-overview-avatar__camera"
               onClick={() => fileInputRef.current?.click()}
               disabled={isUploadingAvatar}
-              aria-label={isUploadingAvatar ? 'Uploading profile photo' : 'Change profile photo'}
+              aria-label={isUploadingAvatar ? t('profile.uploadingPhotoAria') : t('profile.changePhotoAria')}
             >
               <ProfileIcon name="camera" size={17} />
             </button>
@@ -449,7 +451,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 
           <div className="student-overview-hero__details">
             <h1>{fullName}</h1>
-            <p className="student-overview-hero__role">Student</p>
+            <p className="student-overview-hero__role">{t('common.student')}</p>
             <div className="student-overview-hero__contacts">
               {location && <span><ProfileIcon name="pin" size={17} />{location}</span>}
               {currentUser?.email && <span><ProfileIcon name="mail" size={17} />{currentUser.email}</span>}
@@ -477,19 +479,19 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           className="student-overview-edit-btn"
           onClick={() => setActiveModal('editBasic')}
         >
-          <ProfileIcon name="edit" size={16} /> Edit Profile
+          <ProfileIcon name="edit" size={16} /> {t('profile.editProfile')}
         </button>
       </section>
 
       {/* Tabs Navigation */}
-      <nav className="student-portfolio-nav" aria-label="Profile sections">
+      <nav className="student-portfolio-nav" aria-label={t('profile.tabsAria')}>
         <button
           type="button"
           className={`student-portfolio-tab${activeTab === 'overview' ? ' is-active' : ''}`}
           onClick={() => setActiveTab('overview')}
           aria-pressed={activeTab === 'overview'}
         >
-          <ProfileIcon name="book" size={16} /> Overview
+          <ProfileIcon name="book" size={16} /> {t('profile.tabOverview')}
         </button>
         <button
           type="button"
@@ -497,7 +499,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           onClick={() => setActiveTab('certifications')}
           aria-pressed={activeTab === 'certifications'}
         >
-          <ProfileIcon name="award" size={16} /> Certifications
+          <ProfileIcon name="award" size={16} /> {t('profile.tabCertifications')}
         </button>
         <button
           type="button"
@@ -505,7 +507,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           onClick={() => setActiveTab('activity')}
           aria-pressed={activeTab === 'activity'}
         >
-          <ProfileIcon name="activity" size={16} /> Learning Activity
+          <ProfileIcon name="activity" size={16} /> {t('profile.tabActivity')}
         </button>
         <button
           type="button"
@@ -513,7 +515,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
           onClick={() => setActiveTab('account')}
           aria-pressed={activeTab === 'account'}
         >
-          <ProfileIcon name="settings" size={16} /> Account & Settings
+          <ProfileIcon name="settings" size={16} /> {t('profile.tabAccount')}
         </button>
       </nav>
 
@@ -523,31 +525,31 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         {activeTab === 'overview' && (
           <>
             <div className="student-overview-grid">
-              <section className="student-overview-card student-overview-card--about" aria-label="About Me">
+              <section className="student-overview-card student-overview-card--about" aria-label={t('profile.aboutMeTitle')}>
                 <header className="student-overview-card__header">
                   <div className="student-overview-card__title">
                     <span className="student-overview-card__icon"><ProfileIcon name="user" size={21} /></span>
-                    <h2>About Me</h2>
+                    <h2>{t('profile.aboutMeTitle')}</h2>
                   </div>
                   <button
                     type="button"
                     className="student-overview-card__edit"
                     onClick={() => setActiveModal('editBasic')}
-                    aria-label="Edit About Me"
+                    aria-label={t('profile.editAboutMeAria')}
                   >
                     <ProfileIcon name="edit" size={17} />
                   </button>
                 </header>
                 <p className="student-overview-about">
-                  {bio || 'Add a short introduction to tell others about yourself and your learning goals.'}
+                  {bio || t('profile.aboutMePlaceholder')}
                 </p>
               </section>
 
-              <section className="student-overview-card student-overview-card--skills" aria-label="Skills">
+              <section className="student-overview-card student-overview-card--skills" aria-label={t('profile.skillsTitle')}>
                 <header className="student-overview-card__header">
                   <div className="student-overview-card__title">
                     <span className="student-overview-card__icon"><ProfileIcon name="layers" size={21} /></span>
-                    <h2>Skills</h2>
+                    <h2>{t('profile.skillsTitle')}</h2>
                   </div>
                   <button
                     type="button"
@@ -557,7 +559,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                       setActiveModal('skill')
                     }}
                   >
-                    <ProfileIcon name="plus" size={15} /> Add Skill
+                    <ProfileIcon name="plus" size={15} /> {t('profile.addSkill')}
                   </button>
                 </header>
                 {skills.length ? (
@@ -571,7 +573,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             setEditingItem(skill)
                             setActiveModal('skill')
                           }}
-                          title={`Edit ${skill.name}`}
+                          title={t('profile.editSkillTitle', { name: skill.name })}
                         >
                           <span className="student-overview-skill__mark" aria-hidden="true">
                             {skill.name.slice(0, 2).toUpperCase()}
@@ -582,7 +584,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                           type="button"
                           className="student-overview-skill__remove"
                           onClick={() => handleDeleteSkill(skill._id)}
-                          aria-label={`Remove ${skill.name}`}
+                          aria-label={t('profile.removeSkillAria', { name: skill.name })}
                         >
                           ×
                         </button>
@@ -594,20 +596,20 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                         className="student-overview-skill-more"
                         onClick={() => setShowAllSkills((value) => !value)}
                       >
-                        {showAllSkills ? 'Show less' : `+${skills.length - 6} more`}
+                        {showAllSkills ? t('profile.showLess') : t('profile.moreCount', { count: formatNumber(skills.length - 6) })}
                       </button>
                     )}
                   </div>
                 ) : (
-                  <p className="student-overview-empty">Add skills to show what you are learning.</p>
+                  <p className="student-overview-empty">{t('profile.skillsEmpty')}</p>
                 )}
               </section>
 
-              <section className="student-overview-card student-overview-card--summary" aria-label="Learning Summary">
+              <section className="student-overview-card student-overview-card--summary" aria-label={t('profile.learningSummaryTitle')}>
                 <header className="student-overview-card__header">
                   <div className="student-overview-card__title">
                     <span className="student-overview-card__icon"><ProfileIcon name="chart" size={21} /></span>
-                    <h2>Learning Summary</h2>
+                    <h2>{t('profile.learningSummaryTitle')}</h2>
                   </div>
                 </header>
                 <div className="student-overview-summary">
@@ -615,32 +617,32 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     className="student-overview-donut"
                     style={{ background: `conic-gradient(#57a27e ${lessonProgress}%, #deded7 ${lessonProgress}% 100%)` }}
                     role="img"
-                    aria-label={`${lessonProgress}% overall progress`}
+                    aria-label={t('profile.overallProgressAria', { percentage: lessonProgress })}
                   >
                     <div className="student-overview-donut__center">
                       <strong>{lessonProgress}%</strong>
-                      <span>Overall Progress</span>
+                      <span>{t('profile.overallProgress')}</span>
                     </div>
                   </div>
                   <ul className="student-overview-legend">
-                    <li><span className="student-overview-legend__dot is-complete" />Completed lessons<strong>{completedLessons}</strong></li>
-                    <li><span className="student-overview-legend__dot is-progress" />Lessons in progress<strong>{inProgressLessons}</strong></li>
-                    <li><span className="student-overview-legend__dot is-not-started" />Lessons not started<strong>{notStartedLessons}</strong></li>
+                    <li><span className="student-overview-legend__dot is-complete" />{t('progress.completedLessons')}<strong>{formatNumber(completedLessons)}</strong></li>
+                    <li><span className="student-overview-legend__dot is-progress" />{t('progress.inProgressLessons')}<strong>{formatNumber(inProgressLessons)}</strong></li>
+                    <li><span className="student-overview-legend__dot is-not-started" />{t('progress.notStartedLessons')}<strong>{formatNumber(notStartedLessons)}</strong></li>
                   </ul>
                 </div>
               </section>
 
-              <section className="student-overview-card student-overview-card--interests" aria-label="Learning Interests">
+              <section className="student-overview-card student-overview-card--interests" aria-label={t('profile.interestsTitle')}>
                 <header className="student-overview-card__header">
                   <div className="student-overview-card__title">
                     <span className="student-overview-card__icon"><ProfileIcon name="tag" size={21} /></span>
-                    <h2>Learning Interests</h2>
+                    <h2>{t('profile.interestsTitle')}</h2>
                   </div>
                   <button
                     type="button"
                     className="student-overview-card__edit"
                     onClick={() => setActiveModal('careerSocial')}
-                    aria-label="Edit learning interests"
+                    aria-label={t('profile.editInterestsAria')}
                   >
                     <ProfileIcon name="edit" size={17} />
                   </button>
@@ -652,19 +654,19 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     ))}
                   </div>
                 ) : (
-                  <p className="student-overview-empty">Add technologies and topics you are interested in learning.</p>
+                  <p className="student-overview-empty">{t('profile.interestsEmpty')}</p>
                 )}
               </section>
             </div>
 
             {/* Portfolio and experience */}
-            <section className="student-portfolio-card" aria-label="Projects & Portfolio">
+            <section className="student-portfolio-card" aria-label={t('profile.projectsTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="spark" size={20} />
                   <div>
-                    <h3>Projects & Practical Work</h3>
-                    <p>Showcase applications, systems, and creative solutions you've developed.</p>
+                    <h3>{t('profile.projectsTitle')}</h3>
+                    <p>{t('profile.projectsSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -675,15 +677,15 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     setActiveModal('project')
                   }}
                 >
-                  <ProfileIcon name="plus" size={14} /> Add Project
+                  <ProfileIcon name="plus" size={14} /> {t('profile.addProject')}
                 </button>
               </header>
 
               {(!profileData?.projects || profileData.projects.length === 0) ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="spark" size={22} /></span>
-                  <h3>No projects showcased yet</h3>
-                  <p>Add projects you've built with links to GitHub repos and live demonstrations.</p>
+                  <h3>{t('profile.noProjectsTitle')}</h3>
+                  <p>{t('profile.noProjectsDescription')}</p>
                 </div>
               ) : (
                 <div className="student-projects-grid">
@@ -702,7 +704,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               setEditingItem(proj)
                               setActiveModal('project')
                             }}
-                            title="Edit project"
+                            title={t('profile.editProjectTitle')}
                           >
                             <ProfileIcon name="edit" size={14} />
                           </button>
@@ -710,7 +712,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             type="button"
                             className="student-icon-action-btn is-delete"
                             onClick={() => handleDeleteProject(proj._id)}
-                            title="Delete project"
+                            title={t('profile.deleteProjectTitle')}
                           >
                             <ProfileIcon name="trash" size={14} />
                           </button>
@@ -736,7 +738,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               rel="noopener noreferrer"
                               className="student-project-link"
                             >
-                              <ProfileIcon name="github" size={14} /> GitHub
+                              <ProfileIcon name="github" size={14} /> {t('profile.githubLink')}
                             </a>
                           )}
                           {proj.liveUrl && (
@@ -746,7 +748,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               rel="noopener noreferrer"
                               className="student-project-link"
                             >
-                              <ProfileIcon name="external" size={14} /> Live Demo
+                              <ProfileIcon name="external" size={14} /> {t('profile.liveDemoLink')}
                             </a>
                           )}
                         </div>
@@ -763,13 +765,13 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
             </section>
 
             {/* 3. Professional Experience */}
-            <section className="student-portfolio-card" aria-label="Professional Experience">
+            <section className="student-portfolio-card" aria-label={t('profile.experienceTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="briefcase" size={20} />
                   <div>
-                    <h3>Professional Experience</h3>
-                    <p>Internships, full-time positions, freelance contracts, and leadership roles.</p>
+                    <h3>{t('profile.experienceTitle')}</h3>
+                    <p>{t('profile.experienceSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -780,15 +782,15 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     setActiveModal('experience')
                   }}
                 >
-                  <ProfileIcon name="plus" size={14} /> Add Experience
+                  <ProfileIcon name="plus" size={14} /> {t('profile.addExperience')}
                 </button>
               </header>
 
               {(!profileData?.experience || profileData.experience.length === 0) ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="briefcase" size={22} /></span>
-                  <h3>No experience entries yet</h3>
-                  <p>Document your internships, freelancing, volunteering, and campus leadership.</p>
+                  <h3>{t('profile.noExperienceTitle')}</h3>
+                  <p>{t('profile.noExperienceDescription')}</p>
                 </div>
               ) : (
                 <div className="student-timeline-list">
@@ -807,7 +809,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               setEditingItem(exp)
                               setActiveModal('experience')
                             }}
-                            title="Edit experience"
+                            title={t('profile.editExperienceTitle')}
                           >
                             <ProfileIcon name="edit" size={14} />
                           </button>
@@ -815,7 +817,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             type="button"
                             className="student-icon-action-btn is-delete"
                             onClick={() => handleDeleteExperience(exp._id)}
-                            title="Delete experience"
+                            title={t('profile.deleteExperienceTitle')}
                           >
                             <ProfileIcon name="trash" size={14} />
                           </button>
@@ -823,9 +825,11 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                       </div>
 
                       <div className="student-timeline-item__meta">
-                        <span className="student-portfolio-pill">{exp.employmentType}</span>
+                        <span className="student-portfolio-pill">
+                          {t(`profile.employmentTypes.${exp.employmentType}`, undefined, exp.employmentType)}
+                        </span>
                         <span>
-                          {exp.startDate} – {exp.isCurrent ? 'Present' : (exp.endDate || 'Present')}
+                          {exp.startDate} – {exp.isCurrent ? t('profile.present') : (exp.endDate || t('profile.present'))}
                         </span>
                       </div>
 
@@ -839,13 +843,13 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
             </section>
 
             {/* 4. Education */}
-            <section className="student-portfolio-card" aria-label="Education">
+            <section className="student-portfolio-card" aria-label={t('profile.educationTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="graduation" size={20} />
                   <div>
-                    <h3>Education</h3>
-                    <p>Degree, university/college, graduation timeline, and academic standing.</p>
+                    <h3>{t('profile.educationTitle')}</h3>
+                    <p>{t('profile.educationSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -856,15 +860,15 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     setActiveModal('education')
                   }}
                 >
-                  <ProfileIcon name="plus" size={14} /> Add Education
+                  <ProfileIcon name="plus" size={14} /> {t('profile.addEducation')}
                 </button>
               </header>
 
               {(!profileData?.education || profileData.education.length === 0) ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="graduation" size={22} /></span>
-                  <h3>No education details added</h3>
-                  <p>Add your college degree, department, and expected graduation year.</p>
+                  <h3>{t('profile.noEducationTitle')}</h3>
+                  <p>{t('profile.noEducationDescription')}</p>
                 </div>
               ) : (
                 <div className="student-timeline-list">
@@ -886,7 +890,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               setEditingItem(edu)
                               setActiveModal('education')
                             }}
-                            title="Edit education"
+                            title={t('profile.editEducationTitle')}
                           >
                             <ProfileIcon name="edit" size={14} />
                           </button>
@@ -894,7 +898,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             type="button"
                             className="student-icon-action-btn is-delete"
                             onClick={() => handleDeleteEducation(edu._id)}
-                            title="Delete education"
+                            title={t('profile.deleteEducationTitle')}
                           >
                             <ProfileIcon name="trash" size={14} />
                           </button>
@@ -904,7 +908,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                       <div className="student-timeline-item__meta">
                         <span>
                           {edu.startYear ? `${edu.startYear} – ` : ''}
-                          {edu.isCurrent ? 'Currently Studying' : (edu.endYear || 'Present')}
+                          {edu.isCurrent ? t('profile.currentlyStudying') : (edu.endYear || t('profile.present'))}
                         </span>
                         {edu.academicDetails && <span>• {edu.academicDetails}</span>}
                       </div>
@@ -920,25 +924,25 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         {activeTab === 'certifications' && (
           <>
             {/* aiHustle Platform Certificates */}
-            <section className="student-portfolio-card" aria-label="Platform Certificates">
+            <section className="student-portfolio-card" aria-label={t('profile.platformCertsTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="award" size={20} />
                   <div>
-                    <h3>aiHustle Course Certificates</h3>
-                    <p>Verified certificates earned by completing LMS courses, quizzes, and projects.</p>
+                    <h3>{t('profile.platformCertsTitle')}</h3>
+                    <p>{t('profile.platformCertsSubtitle')}</p>
                   </div>
                 </div>
                 <Link to="/student/certificates" className="student-portfolio-add-btn">
-                  View All Certificates →
+                  {t('profile.viewAllCertificates')}
                 </Link>
               </header>
 
               {platformCerts.length === 0 ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="award" size={22} /></span>
-                  <h3>No certificates earned yet</h3>
-                  <p>Complete course lessons, pass required quizzes, and submit assignments to earn certificates.</p>
+                  <h3>{t('profile.noCertsTitle')}</h3>
+                  <p>{t('profile.noCertsDescription')}</p>
                 </div>
               ) : (
                 <div className="student-certs-grid">
@@ -947,12 +951,12 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                       <div className="student-cert-card__top">
                         <h4>{cert.courseName}</h4>
                         <span className="student-cert-badge is-platform">
-                          <ProfileIcon name="check" size={11} /> Platform Verified
+                          <ProfileIcon name="check" size={11} /> {t('profile.platformVerified')}
                         </span>
                       </div>
-                      <div className="student-cert-card__id">ID: {cert.certificateId}</div>
+                      <div className="student-cert-card__id">{t('profile.certIdPrefix')} {cert.certificateId}</div>
                       <div className="student-cert-card__meta">
-                        Issued: {new Date(cert.completedAt || cert.issuedAt).toLocaleDateString()}
+                        {t('profile.issuedPrefix')} {formatDate(cert.completedAt || cert.issuedAt)}
                       </div>
                       <div style={{ marginTop: 'auto', display: 'flex', gap: '8px', paddingTop: '8px' }}>
                         <Link
@@ -960,7 +964,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                           className="student-portfolio-btn student-portfolio-btn--secondary"
                           style={{ fontSize: '11.5px', padding: '4px 10px' }}
                         >
-                          View Certificate
+                          {t('profile.viewCertificate')}
                         </Link>
                       </div>
                     </article>
@@ -970,13 +974,13 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
             </section>
 
             {/* Achievements & Milestones */}
-            <section className="student-portfolio-card" aria-label="Learning Milestones">
+            <section className="student-portfolio-card" aria-label={t('profile.milestonesTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="spark" size={20} />
                   <div>
-                    <h3>Learning Milestones & Badges</h3>
-                    <p>Real LMS milestones unlocked through consistent learning and course progression.</p>
+                    <h3>{t('profile.milestonesTitle')}</h3>
+                    <p>{t('profile.milestonesSubtitle')}</p>
                   </div>
                 </div>
               </header>
@@ -985,45 +989,45 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                 <div className={`student-achievement-card${completedCount > 0 ? '' : ' is-unearned'}`}>
                   <div className="student-achievement-card__icon"><ProfileIcon name="award" size={22} /></div>
                   <div>
-                    <h4>Course Completer</h4>
-                    <p>{completedCount > 0 ? `Finished ${completedCount} course(s)` : 'Finish your first course'}</p>
+                    <h4>{t('profile.milestoneCompleterTitle')}</h4>
+                    <p>{completedCount > 0 ? t('profile.milestoneCompleterEarned', { count: formatNumber(completedCount) }) : t('profile.milestoneCompleterPending')}</p>
                   </div>
                 </div>
 
                 <div className={`student-achievement-card${enrolledCount > 0 ? '' : ' is-unearned'}`}>
                   <div className="student-achievement-card__icon"><ProfileIcon name="book" size={22} /></div>
                   <div>
-                    <h4>Active Learner</h4>
-                    <p>{enrolledCount > 0 ? `${enrolledCount} course(s) enrolled` : 'Enroll in a course'}</p>
+                    <h4>{t('profile.milestoneLearnerTitle')}</h4>
+                    <p>{enrolledCount > 0 ? t('profile.milestoneLearnerEarned', { count: formatNumber(enrolledCount) }) : t('profile.milestoneLearnerPending')}</p>
                   </div>
                 </div>
 
                 <div className={`student-achievement-card${streakDays >= 3 ? '' : ' is-unearned'}`}>
                   <div className="student-achievement-card__icon"><ProfileIcon name="spark" size={22} /></div>
                   <div>
-                    <h4>Dedicated Streak</h4>
-                    <p>{streakDays > 0 ? `${streakDays} day streak active` : 'Study 3 days in a row'}</p>
+                    <h4>{t('profile.milestoneStreakTitle')}</h4>
+                    <p>{streakDays > 0 ? t('profile.milestoneStreakEarned', { days: formatNumber(streakDays) }) : t('profile.milestoneStreakPending')}</p>
                   </div>
                 </div>
 
                 <div className={`student-achievement-card${progressPercent >= 50 ? '' : ' is-unearned'}`}>
                   <div className="student-achievement-card__icon"><ProfileIcon name="chart" size={22} /></div>
                   <div>
-                    <h4>Milestone Achiever</h4>
-                    <p>{progressPercent >= 50 ? `${progressPercent}% overall completed` : 'Reach 50% course progress'}</p>
+                    <h4>{t('profile.milestoneAchieverTitle')}</h4>
+                    <p>{progressPercent >= 50 ? t('profile.milestoneAchieverEarned', { percentage: progressPercent }) : t('profile.milestoneAchieverPending')}</p>
                   </div>
                 </div>
               </div>
             </section>
 
             {/* External Certifications */}
-            <section className="student-portfolio-card" aria-label="External Credentials">
+            <section className="student-portfolio-card" aria-label={t('profile.externalCertsTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="graduation" size={20} />
                   <div>
-                    <h3>External Certifications</h3>
-                    <p>Credentials earned from AWS, Google Cloud, Coursera, HackerRank, or other providers.</p>
+                    <h3>{t('profile.externalCertsTitle')}</h3>
+                    <p>{t('profile.externalCertsSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -1034,15 +1038,15 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     setActiveModal('externalCert')
                   }}
                 >
-                  <ProfileIcon name="plus" size={14} /> Add Credential
+                  <ProfileIcon name="plus" size={14} /> {t('profile.addCredential')}
                 </button>
               </header>
 
               {(!profileData?.externalCertifications || profileData.externalCertifications.length === 0) ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="graduation" size={22} /></span>
-                  <h3>No external certifications added</h3>
-                  <p>Add industry certifications to strengthen your professional portfolio.</p>
+                  <h3>{t('profile.noExternalCertsTitle')}</h3>
+                  <p>{t('profile.noExternalCertsDescription')}</p>
                 </div>
               ) : (
                 <div className="student-certs-grid">
@@ -1058,7 +1062,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                               setEditingItem(cert)
                               setActiveModal('externalCert')
                             }}
-                            title="Edit certificate"
+                            title={t('profile.editCertificateTitle')}
                           >
                             <ProfileIcon name="edit" size={14} />
                           </button>
@@ -1066,7 +1070,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             type="button"
                             className="student-icon-action-btn is-delete"
                             onClick={() => handleDeleteExternalCert(cert._id)}
-                            title="Delete certificate"
+                            title={t('profile.deleteCertificateTitle')}
                           >
                             <ProfileIcon name="trash" size={14} />
                           </button>
@@ -1075,7 +1079,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 
                       <div className="student-cert-card__id">{cert.issuingOrganization}</div>
                       {cert.issueDate && (
-                        <div className="student-cert-card__meta">Issued: {cert.issueDate}</div>
+                        <div className="student-cert-card__meta">{t('profile.issuedPrefix')} {cert.issueDate}</div>
                       )}
 
                       {cert.credentialUrl && (
@@ -1086,7 +1090,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                             rel="noopener noreferrer"
                             className="student-project-link"
                           >
-                            <ProfileIcon name="external" size={13} /> Verify Credential
+                            <ProfileIcon name="external" size={13} /> {t('profile.verifyCredential')}
                           </a>
                         </div>
                       )}
@@ -1101,13 +1105,13 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         {/* TAB 4: ACCOUNT & SETTINGS */}
         {activeTab === 'account' && (
           <div className="student-career-grid">
-            <section className="student-portfolio-card" aria-label="Career Interests">
+            <section className="student-portfolio-card" aria-label={t('profile.careerInterestsTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="briefcase" size={20} />
                   <div>
-                    <h3>Career Interests & Goals</h3>
-                    <p>Desired roles, industries, and technical ambitions.</p>
+                    <h3>{t('profile.careerInterestsTitle')}</h3>
+                    <p>{t('profile.careerInterestsSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -1115,43 +1119,43 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                   className="student-portfolio-add-btn"
                   onClick={() => setActiveModal('careerSocial')}
                 >
-                  <ProfileIcon name="edit" size={14} /> Edit
+                  <ProfileIcon name="edit" size={14} /> {t('common.edit')}
                 </button>
               </header>
 
               <dl>
                 <div className="student-career-field">
-                  <dt>Desired Job Role</dt>
-                  <dd>{profileData?.careerInterests?.desiredRole || 'Not specified'}</dd>
+                  <dt>{t('profile.desiredJobRole')}</dt>
+                  <dd>{profileData?.careerInterests?.desiredRole || t('common.notSpecified')}</dd>
                 </div>
                 <div className="student-career-field">
-                  <dt>Preferred Industry</dt>
-                  <dd>{profileData?.careerInterests?.preferredIndustry || 'Not specified'}</dd>
+                  <dt>{t('profile.preferredIndustry')}</dt>
+                  <dd>{profileData?.careerInterests?.preferredIndustry || t('common.notSpecified')}</dd>
                 </div>
                 <div className="student-career-field">
-                  <dt>Target Technologies</dt>
+                  <dt>{t('profile.targetTechnologies')}</dt>
                   <dd>
                     {Array.isArray(profileData?.careerInterests?.interestedTechnologies) && profileData.careerInterests.interestedTechnologies.length > 0
                       ? profileData.careerInterests.interestedTechnologies.join(', ')
-                      : 'Not specified'}
+                      : t('common.notSpecified')}
                   </dd>
                 </div>
                 <div className="student-career-field">
-                  <dt>Career Goals & Vision</dt>
+                  <dt>{t('profile.careerGoalsVision')}</dt>
                   <dd style={{ fontWeight: 400, lineHeight: 1.5 }}>
-                    {profileData?.careerInterests?.careerGoals || 'Not specified yet. Add your 1-year and 3-year career objectives.'}
+                    {profileData?.careerInterests?.careerGoals || t('profile.careerGoalsEmpty')}
                   </dd>
                 </div>
               </dl>
             </section>
 
-            <section className="student-portfolio-card" aria-label="Social & Professional Profiles">
+            <section className="student-portfolio-card" aria-label={t('profile.socialLinksTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="link" size={20} />
                   <div>
-                    <h3>Social & Professional Links</h3>
-                    <p>Online presence and verified developer profiles.</p>
+                    <h3>{t('profile.socialLinksTitle')}</h3>
+                    <p>{t('profile.socialLinksSubtitle')}</p>
                   </div>
                 </div>
                 <button
@@ -1159,52 +1163,52 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                   className="student-portfolio-add-btn"
                   onClick={() => setActiveModal('careerSocial')}
                 >
-                  <ProfileIcon name="edit" size={14} /> Edit
+                  <ProfileIcon name="edit" size={14} /> {t('common.edit')}
                 </button>
               </header>
 
               <div className="student-social-links-list">
                 <div className="student-social-link-row">
-                  <strong>LinkedIn</strong>
+                  <strong>{t('profile.linkedinLabel')}</strong>
                   {profileData?.socialLinks?.linkedin ? (
                     <a href={ensureSafeUrl(profileData.socialLinks.linkedin)} target="_blank" rel="noopener noreferrer">
                       {profileData.socialLinks.linkedin}
                     </a>
                   ) : (
-                    <span style={{ color: 'var(--student-muted)' }}>Not connected</span>
+                    <span style={{ color: 'var(--student-muted)' }}>{t('profile.notConnected')}</span>
                   )}
                 </div>
 
                 <div className="student-social-link-row">
-                  <strong>GitHub</strong>
+                  <strong>{t('profile.githubLabel')}</strong>
                   {profileData?.socialLinks?.github ? (
                     <a href={ensureSafeUrl(profileData.socialLinks.github)} target="_blank" rel="noopener noreferrer">
                       {profileData.socialLinks.github}
                     </a>
                   ) : (
-                    <span style={{ color: 'var(--student-muted)' }}>Not connected</span>
+                    <span style={{ color: 'var(--student-muted)' }}>{t('profile.notConnected')}</span>
                   )}
                 </div>
 
                 <div className="student-social-link-row">
-                  <strong>Portfolio</strong>
+                  <strong>{t('profile.portfolioLabel')}</strong>
                   {profileData?.socialLinks?.portfolio ? (
                     <a href={ensureSafeUrl(profileData.socialLinks.portfolio)} target="_blank" rel="noopener noreferrer">
                       {profileData.socialLinks.portfolio}
                     </a>
                   ) : (
-                    <span style={{ color: 'var(--student-muted)' }}>Not connected</span>
+                    <span style={{ color: 'var(--student-muted)' }}>{t('profile.notConnected')}</span>
                   )}
                 </div>
 
                 <div className="student-social-link-row">
-                  <strong>Other Link</strong>
+                  <strong>{t('profile.otherLinkLabel')}</strong>
                   {profileData?.socialLinks?.other ? (
                     <a href={ensureSafeUrl(profileData.socialLinks.other)} target="_blank" rel="noopener noreferrer">
                       {profileData.socialLinks.other}
                     </a>
                   ) : (
-                    <span style={{ color: 'var(--student-muted)' }}>Not connected</span>
+                    <span style={{ color: 'var(--student-muted)' }}>{t('profile.notConnected')}</span>
                   )}
                 </div>
               </div>
@@ -1215,13 +1219,13 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         {/* ACCOUNT DETAILS */}
         {activeTab === 'account' && (
           <>
-            <section className="student-portfolio-card" aria-label="Account Information">
+            <section className="student-portfolio-card" aria-label={t('profile.accountInfoTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="user" size={20} />
                   <div>
-                    <h3>Account Information</h3>
-                    <p>Primary LMS credentials and university affiliation.</p>
+                    <h3>{t('profile.accountInfoTitle')}</h3>
+                    <p>{t('profile.accountInfoSubtitle')}</p>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
@@ -1233,7 +1237,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                       onClick={handleAvatarDelete}
                       disabled={isUploadingAvatar}
                     >
-                      <ProfileIcon name="trash" size={14} /> Remove Photo
+                      <ProfileIcon name="trash" size={14} /> {t('profile.removePhoto')}
                     </button>
                   )}
                   <button
@@ -1242,14 +1246,14 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     style={{ fontSize: '12px', padding: '6px 12px' }}
                     onClick={() => setActiveModal('editBasic')}
                   >
-                    <ProfileIcon name="edit" size={14} /> Edit Info
+                    <ProfileIcon name="edit" size={14} /> {t('profile.editInfo')}
                   </button>
                   <Link
                     to="/student/settings"
                     className="student-portfolio-btn student-portfolio-btn--secondary"
                     style={{ fontSize: '12px', padding: '6px 12px' }}
                   >
-                    Account Settings →
+                    {t('profile.accountSettingsLink')}
                   </Link>
                   <button
                     type="button"
@@ -1259,46 +1263,46 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     disabled={isDownloadingResume}
                   >
                     <ProfileIcon name="download" size={14} />
-                    {isDownloadingResume ? 'Generating…' : 'Download Resume'}
+                    {isDownloadingResume ? t('profile.generatingResume') : t('profile.downloadResume')}
                   </button>
                 </div>
               </header>
 
               <dl className="student-profile-details">
-                <div><dt>Full name</dt><dd>{fullName}</dd></div>
-                <div><dt>Username</dt><dd>{currentUser?.username || 'Not available'}</dd></div>
-                <div><dt>Email</dt><dd>{currentUser?.email || 'Not available'}</dd></div>
+                <div><dt>{t('profile.fullNameLabel')}</dt><dd>{fullName}</dd></div>
+                <div><dt>{t('profile.usernameLabel')}</dt><dd>{currentUser?.username || t('common.notAvailable')}</dd></div>
+                <div><dt>{t('profile.emailLabel')}</dt><dd>{currentUser?.email || t('common.notAvailable')}</dd></div>
                 <div>
-                  <dt>Email verification</dt>
+                  <dt>{t('profile.emailVerificationLabel')}</dt>
                   <dd>
                     <span className="student-portfolio-pill is-verified">
                       <ProfileIcon name="check" size={12} />
-                      {currentUser?.emailVerified ? 'Verified' : 'Registered'}
+                      {currentUser?.emailVerified ? t('profile.verifiedBadge') : t('profile.registeredBadge')}
                     </span>
                   </dd>
                 </div>
                 <div>
-                  <dt>Account type</dt>
-                  <dd>{currentUser?.studentType === 'college' ? 'College Student' : 'Hustler'}</dd>
+                  <dt>{t('profile.accountTypeLabel')}</dt>
+                  <dd>{currentUser?.studentType === 'college' ? t('common.collegeStudent') : t('common.hustler')}</dd>
                 </div>
                 {currentUser?.studentType === 'college' && (
                   <>
-                    <div><dt>College</dt><dd>{collegeName || 'Not recorded'}</dd></div>
-                    {department && <div><dt>Department</dt><dd>{department}</dd></div>}
-                    {batch && <div><dt>Batch</dt><dd>{batch}</dd></div>}
+                    <div><dt>{t('profile.collegeLabel')}</dt><dd>{collegeName || t('common.notRecorded')}</dd></div>
+                    {department && <div><dt>{t('profile.departmentLabel')}</dt><dd>{department}</dd></div>}
+                    {batch && <div><dt>{t('profile.batchLabel')}</dt><dd>{batch}</dd></div>}
                   </>
                 )}
-                <div><dt>Phone number</dt><dd>{phone || 'Not provided'}</dd></div>
+                <div><dt>{t('profile.phoneNumberLabel')}</dt><dd>{phone || t('common.notProvided')}</dd></div>
               </dl>
             </section>
 
-            <section className="student-portfolio-card" aria-label="Profile completion">
+            <section className="student-portfolio-card" aria-label={t('profile.profileStrengthTitle', { percentage: completion.percentage })}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="chart" size={20} />
                   <div>
-                    <h3>Profile Strength: {completion.percentage}%</h3>
-                    <p>Complete your profile to help others learn more about you.</p>
+                    <h3>{t('profile.profileStrengthTitle', { percentage: completion.percentage })}</h3>
+                    <p>{t('profile.profileStrengthSubtitle')}</p>
                   </div>
                 </div>
                 {completion.suggestions?.length > 0 && (
@@ -1307,11 +1311,11 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     className="student-portfolio-add-btn"
                     onClick={() => setShowSuggestions((value) => !value)}
                   >
-                    {showSuggestions ? 'Hide suggestions' : 'View suggestions'}
+                    {showSuggestions ? t('profile.hideSuggestions') : t('profile.viewSuggestions')}
                   </button>
                 )}
               </header>
-              <div className="student-portfolio-completion__track" aria-label={`${completion.percentage}% complete`}>
+              <div className="student-portfolio-completion__track" aria-label={t('profile.percentCompleteAria', { percentage: completion.percentage })}>
                 <div
                   className="student-portfolio-completion__fill"
                   style={{ width: `${completion.percentage}%` }}
@@ -1319,7 +1323,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
               </div>
               {showSuggestions && completion.suggestions?.length > 0 && (
                 <div className="student-portfolio-suggestions">
-                  <h4>Recommended next steps</h4>
+                  <h4>{t('profile.recommendedNextSteps')}</h4>
                   <ul>
                     {completion.suggestions.map((suggestion, index) => (
                       <li key={`${suggestion}-${index}`}>{suggestion}</li>
@@ -1334,56 +1338,56 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         {/* TAB 3: LEARNING ACTIVITY */}
         {activeTab === 'activity' && (
           <>
-            <section className="student-portfolio-card" aria-label="Learning Overview">
+            <section className="student-portfolio-card" aria-label={t('profile.learningOverviewTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="book" size={20} />
                   <div>
-                    <h3>Learning Overview</h3>
-                    <p>Live stats from your enrolled courses, completions, and streak.</p>
+                    <h3>{t('profile.learningOverviewTitle')}</h3>
+                    <p>{t('profile.learningOverviewSubtitle')}</p>
                   </div>
                 </div>
               </header>
 
-              <div className="student-stats" aria-label="Learning stats">
+              <div className="student-stats" aria-label={t('profile.learningStatsAria')}>
                 <Link className="student-stat is-peach student-profile-stat-link" to="/student/courses?filter=enrolled">
                   <span className="student-stat__icon is-peach"><ProfileIcon name="book" size={19} /></span>
-                  <span className="student-stat__label">Enrolled Courses</span>
-                  <strong className="student-stat__value">{enrolledCount}</strong>
-                  <small>Open enrolled courses</small>
+                  <span className="student-stat__label">{t('profile.enrolledCoursesCard')}</span>
+                  <strong className="student-stat__value">{formatNumber(enrolledCount)}</strong>
+                  <small>{t('profile.openEnrolledCourses')}</small>
                 </Link>
 
                 <Link className="student-stat is-mint student-profile-stat-link" to="/student/courses?filter=completed">
                   <span className="student-stat__icon is-mint"><ProfileIcon name="award" size={19} /></span>
-                  <span className="student-stat__label">Completed Courses</span>
-                  <strong className="student-stat__value">{completedCount}</strong>
-                  <small>View completed courses</small>
+                  <span className="student-stat__label">{t('profile.completedCoursesCard')}</span>
+                  <strong className="student-stat__value">{formatNumber(completedCount)}</strong>
+                  <small>{t('profile.viewCompletedCourses')}</small>
                 </Link>
 
                 <Link className="student-stat is-gold student-profile-stat-link" to="/student/courses?filter=active">
                   <span className="student-stat__icon is-gold"><ProfileIcon name="chart" size={19} /></span>
-                  <span className="student-stat__label">In Progress</span>
-                  <strong className="student-stat__value">{inProgressCount}</strong>
-                  <small>Continue current learning</small>
+                  <span className="student-stat__label">{t('profile.inProgressCard')}</span>
+                  <strong className="student-stat__value">{formatNumber(inProgressCount)}</strong>
+                  <small>{t('profile.continueCurrentLearning')}</small>
                 </Link>
 
                 <Link className="student-stat is-blue student-profile-stat-link" to="/student/learning-activity">
                   <span className="student-stat__icon is-blue"><ProfileIcon name="spark" size={19} /></span>
-                  <span className="student-stat__label">Learning Streak</span>
-                  <strong className="student-stat__value">{streakDays} days</strong>
-                  <small>View daily activity</small>
+                  <span className="student-stat__label">{t('profile.learningStreakCard')}</span>
+                  <strong className="student-stat__value">{t('profile.daysCount', { count: formatNumber(streakDays) })}</strong>
+                  <small>{t('profile.viewDailyActivity')}</small>
                 </Link>
               </div>
             </section>
 
             {/* Recent Learning Activity (Replaces empty Updates) */}
-            <section className="student-portfolio-card" aria-label="Recent Learning Activity">
+            <section className="student-portfolio-card" aria-label={t('profile.recentActivityTitle')}>
               <header className="student-portfolio-card__header">
                 <div className="student-portfolio-card__header-left">
                   <ProfileIcon name="spark" size={20} />
                   <div>
-                    <h3>Recent Learning Activity</h3>
-                    <p>Recent courses and certificates recorded on the aiHustle platform.</p>
+                    <h3>{t('profile.recentActivityTitle')}</h3>
+                    <p>{t('profile.recentActivitySubtitle')}</p>
                   </div>
                 </div>
               </header>
@@ -1391,8 +1395,8 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
               {enrollments.length === 0 ? (
                 <div className="student-empty">
                   <span className="student-empty__icon"><ProfileIcon name="spark" size={22} /></span>
-                  <h3>No learning activity yet</h3>
-                  <p>Start learning any course from your dashboard to see your activity stream here.</p>
+                  <h3>{t('profile.noActivityTitle')}</h3>
+                  <p>{t('profile.noActivityDescription')}</p>
                 </div>
               ) : (
                 <div className="student-activity-list">
@@ -1405,10 +1409,12 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                           <ProfileIcon name={isDone ? 'award' : 'book'} size={18} />
                         </div>
                         <div className="student-activity-item__details">
-                          <strong>{course?.title || 'Course'}</strong>
+                          <strong>{course?.title || t('common.course')}</strong>
                           <small>
-                            Status: {isDone ? 'Completed' : 'In Progress'} • Updated:{' '}
-                            {new Date(enr.updatedAt || enr.createdAt).toLocaleDateString()}
+                            {t('profile.activityItemMeta', {
+                              status: isDone ? t('courses.completed') : t('courses.inProgress'),
+                              date: formatDate(enr.updatedAt || enr.createdAt),
+                            })}
                           </small>
                         </div>
                         <Link
@@ -1416,7 +1422,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                           className="student-portfolio-btn student-portfolio-btn--secondary"
                           style={{ fontSize: '11px', padding: '4px 10px' }}
                         >
-                          {isDone ? 'Review' : 'Continue'}
+                          {isDone ? t('profile.reviewButton') : t('profile.continueButton')}
                         </Link>
                       </div>
                     )
@@ -1439,6 +1445,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
             location,
             phone,
           }}
+          t={t}
           onClose={() => setActiveModal(null)}
           onSave={(values) => saveProfilePatch(values)}
         />
@@ -1448,6 +1455,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       {activeModal === 'skill' && (
         <SkillModal
           initialValues={editingItem}
+          t={t}
           onClose={() => {
             setActiveModal(null)
             setEditingItem(null)
@@ -1460,6 +1468,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       {activeModal === 'project' && (
         <ProjectModal
           initialValues={editingItem}
+          t={t}
           onClose={() => {
             setActiveModal(null)
             setEditingItem(null)
@@ -1472,6 +1481,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       {activeModal === 'experience' && (
         <ExperienceModal
           initialValues={editingItem}
+          t={t}
           onClose={() => {
             setActiveModal(null)
             setEditingItem(null)
@@ -1484,6 +1494,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       {activeModal === 'education' && (
         <EducationModal
           initialValues={editingItem}
+          t={t}
           onClose={() => {
             setActiveModal(null)
             setEditingItem(null)
@@ -1496,6 +1507,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
       {activeModal === 'externalCert' && (
         <ExternalCertModal
           initialValues={editingItem}
+          t={t}
           onClose={() => {
             setActiveModal(null)
             setEditingItem(null)
@@ -1511,6 +1523,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
             careerInterests: profileData?.careerInterests || {},
             socialLinks: profileData?.socialLinks || {},
           }}
+          t={t}
           onClose={() => setActiveModal(null)}
           onSave={(values) => saveProfilePatch(values)}
         />
@@ -1520,7 +1533,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 }
 
 // Modal Components
-function EditBasicModal({ initialValues, onClose, onSave }) {
+function EditBasicModal({ initialValues, onClose, onSave, t }) {
   const [fullName, setFullName] = useState(initialValues.fullName || '')
   const [headline, setHeadline] = useState(initialValues.headline || '')
   const [bio, setBio] = useState(initialValues.bio || '')
@@ -1536,13 +1549,13 @@ function EditBasicModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>Edit Personal & Professional Details</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{t('profile.modals.editBasicTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Full Name *</label>
+              <label>{t('profile.modals.fullNameRequired')}</label>
               <input
                 type="text"
                 value={fullName}
@@ -1552,54 +1565,54 @@ function EditBasicModal({ initialValues, onClose, onSave }) {
               />
             </div>
             <div className="student-form-group">
-              <label>Professional Headline (e.g. Aspiring Full Stack Developer)</label>
+              <label>{t('profile.modals.headlineLabel')}</label>
               <input
                 type="text"
                 value={headline}
                 onChange={(e) => setHeadline(e.target.value)}
                 maxLength={160}
-                placeholder="Aspiring Software Engineer | React, Node.js"
+                placeholder={t('profile.modals.headlinePlaceholder')}
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Location (City, Country)</label>
+                <label>{t('profile.modals.locationLabel')}</label>
                 <input
                   type="text"
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
                   maxLength={120}
-                  placeholder="e.g. San Francisco, CA"
+                  placeholder={t('profile.modals.locationPlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Phone Number</label>
+                <label>{t('profile.modals.phoneLabel')}</label>
                 <input
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   maxLength={40}
-                  placeholder="+1 (555) 000-0000"
+                  placeholder={t('profile.modals.phonePlaceholder')}
                 />
               </div>
             </div>
             <div className="student-form-group">
-              <label>Professional Bio</label>
+              <label>{t('profile.modals.bioLabel')}</label>
               <textarea
                 rows={4}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
                 maxLength={2000}
-                placeholder="Brief summary of your background, learning focus, and goals..."
+                placeholder={t('profile.modals.bioPlaceholder')}
               />
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Changes
+              {t('profile.modals.saveChanges')}
             </button>
           </div>
         </form>
@@ -1608,7 +1621,7 @@ function EditBasicModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function SkillModal({ initialValues, onClose, onSave }) {
+function SkillModal({ initialValues, onClose, onSave, t }) {
   const [name, setName] = useState(initialValues?.name || '')
   const [category, setCategory] = useState(initialValues?.category || 'Programming Languages')
   const [proficiency, setProficiency] = useState(initialValues?.proficiency || 'Intermediate')
@@ -1628,46 +1641,46 @@ function SkillModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>{initialValues ? 'Edit Technical Skill' : 'Add Technical Skill'}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{initialValues ? t('profile.modals.editSkillTitle') : t('profile.modals.addSkillTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Skill Name *</label>
+              <label>{t('profile.modals.skillNameRequired')}</label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
                 maxLength={80}
-                placeholder="e.g. JavaScript, Docker, React, MongoDB"
+                placeholder={t('profile.modals.skillNamePlaceholder')}
                 autoFocus
               />
             </div>
             <div className="student-form-group">
-              <label>Category *</label>
+              <label>{t('profile.modals.categoryRequired')}</label>
               <select value={category} onChange={(e) => setCategory(e.target.value)}>
                 {SKILL_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>{cat}</option>
+                  <option key={cat} value={cat}>{t(`profile.skillCategories.${cat}`, undefined, cat)}</option>
                 ))}
               </select>
             </div>
             <div className="student-form-group">
-              <label>Proficiency Level *</label>
+              <label>{t('profile.modals.proficiencyRequired')}</label>
               <select value={proficiency} onChange={(e) => setProficiency(e.target.value)}>
                 {PROFICIENCY_LEVELS.map((lvl) => (
-                  <option key={lvl} value={lvl}>{lvl}</option>
+                  <option key={lvl} value={lvl}>{t(`profile.proficiencyLevels.${lvl}`, undefined, lvl)}</option>
                 ))}
               </select>
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Skill
+              {t('profile.modals.saveSkill')}
             </button>
           </div>
         </form>
@@ -1676,7 +1689,7 @@ function SkillModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function ProjectModal({ initialValues, onClose, onSave }) {
+function ProjectModal({ initialValues, onClose, onSave, t }) {
   const [title, setTitle] = useState(initialValues?.title || '')
   const [role, setRole] = useState(initialValues?.role || '')
   const [completionDate, setCompletionDate] = useState(initialValues?.completionDate || '')
@@ -1695,7 +1708,7 @@ function ProjectModal({ initialValues, onClose, onSave }) {
       title: title.trim(),
       role: role.trim(),
       completionDate: completionDate.trim(),
-      technologies: technologies.split(',').map((t) => t.trim()).filter(Boolean),
+      technologies: technologies.split(',').map((item) => item.trim()).filter(Boolean),
       githubUrl: githubUrl.trim(),
       liveUrl: liveUrl.trim(),
       description: description.trim(),
@@ -1706,57 +1719,57 @@ function ProjectModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>{initialValues ? 'Edit Project' : 'Add Project to Portfolio'}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{initialValues ? t('profile.modals.editProjectTitle') : t('profile.modals.addProjectTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Project Title *</label>
+              <label>{t('profile.modals.projectTitleRequired')}</label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 required
                 maxLength={120}
-                placeholder="e.g. E-Commerce Microservices Platform"
+                placeholder={t('profile.modals.projectTitlePlaceholder')}
                 autoFocus
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Your Role</label>
+                <label>{t('profile.modals.yourRoleLabel')}</label>
                 <input
                   type="text"
                   value={role}
                   onChange={(e) => setRole(e.target.value)}
                   maxLength={120}
-                  placeholder="e.g. Full Stack Developer"
+                  placeholder={t('profile.modals.yourRolePlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Completion Date</label>
+                <label>{t('profile.modals.completionDateLabel')}</label>
                 <input
                   type="text"
                   value={completionDate}
                   onChange={(e) => setCompletionDate(e.target.value)}
                   maxLength={60}
-                  placeholder="e.g. Oct 2026"
+                  placeholder={t('profile.modals.completionDatePlaceholder')}
                 />
               </div>
             </div>
             <div className="student-form-group">
-              <label>Technologies Used (comma-separated)</label>
+              <label>{t('profile.modals.technologiesUsedLabel')}</label>
               <input
                 type="text"
                 value={technologies}
                 onChange={(e) => setTechnologies(e.target.value)}
-                placeholder="e.g. React, Node.js, Express, MongoDB, Tailwind"
+                placeholder={t('profile.modals.technologiesUsedPlaceholder')}
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>GitHub Repository URL</label>
+                <label>{t('profile.modals.githubUrlLabel')}</label>
                 <input
                   type="url"
                   value={githubUrl}
@@ -1765,7 +1778,7 @@ function ProjectModal({ initialValues, onClose, onSave }) {
                 />
               </div>
               <div className="student-form-group">
-                <label>Live Demo URL</label>
+                <label>{t('profile.modals.liveUrlLabel')}</label>
                 <input
                   type="url"
                   value={liveUrl}
@@ -1775,22 +1788,22 @@ function ProjectModal({ initialValues, onClose, onSave }) {
               </div>
             </div>
             <div className="student-form-group">
-              <label>Description & Contributions</label>
+              <label>{t('profile.modals.projectDescLabel')}</label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 maxLength={2000}
-                placeholder="Explain the problem solved, architectural choices, and key outcomes..."
+                placeholder={t('profile.modals.projectDescPlaceholder')}
               />
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Project
+              {t('profile.modals.saveProject')}
             </button>
           </div>
         </form>
@@ -1799,7 +1812,7 @@ function ProjectModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function ExperienceModal({ initialValues, onClose, onSave }) {
+function ExperienceModal({ initialValues, onClose, onSave, t }) {
   const [organization, setOrganization] = useState(initialValues?.organization || '')
   const [position, setPosition] = useState(initialValues?.position || '')
   const [employmentType, setEmploymentType] = useState(initialValues?.employmentType || 'Internship')
@@ -1827,63 +1840,63 @@ function ExperienceModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>{initialValues ? 'Edit Experience' : 'Add Professional Experience'}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{initialValues ? t('profile.modals.editExperienceTitle') : t('profile.modals.addExperienceTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Organization / Company *</label>
+              <label>{t('profile.modals.orgRequired')}</label>
               <input
                 type="text"
                 value={organization}
                 onChange={(e) => setOrganization(e.target.value)}
                 required
                 maxLength={140}
-                placeholder="e.g. Google, Innovate Labs, Freelance"
+                placeholder={t('profile.modals.orgPlaceholder')}
                 autoFocus
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Position / Role *</label>
+                <label>{t('profile.modals.positionRequired')}</label>
                 <input
                   type="text"
                   value={position}
                   onChange={(e) => setPosition(e.target.value)}
                   required
                   maxLength={120}
-                  placeholder="e.g. Software Engineering Intern"
+                  placeholder={t('profile.modals.positionPlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Employment Type *</label>
+                <label>{t('profile.modals.employmentTypeRequired')}</label>
                 <select value={employmentType} onChange={(e) => setEmploymentType(e.target.value)}>
                   {EMPLOYMENT_TYPES.map((type) => (
-                    <option key={type} value={type}>{type}</option>
+                    <option key={type} value={type}>{t(`profile.employmentTypes.${type}`, undefined, type)}</option>
                   ))}
                 </select>
               </div>
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Start Date *</label>
+                <label>{t('profile.modals.startDateRequired')}</label>
                 <input
                   type="text"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
                   required
-                  placeholder="e.g. June 2025"
+                  placeholder={t('profile.modals.startDatePlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>End Date</label>
+                <label>{t('profile.modals.endDateLabel')}</label>
                 <input
                   type="text"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   disabled={isCurrent}
-                  placeholder={isCurrent ? 'Present' : 'e.g. August 2025'}
+                  placeholder={isCurrent ? t('profile.present') : t('profile.modals.endDatePlaceholder')}
                 />
               </div>
             </div>
@@ -1893,25 +1906,25 @@ function ExperienceModal({ initialValues, onClose, onSave }) {
                 checked={isCurrent}
                 onChange={(e) => setIsCurrent(e.target.checked)}
               />
-              <span>I currently work here</span>
+              <span>{t('profile.modals.currentlyWorkHere')}</span>
             </label>
             <div className="student-form-group">
-              <label>Responsibilities & Contributions</label>
+              <label>{t('profile.modals.responsibilitiesLabel')}</label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 maxLength={2000}
-                placeholder="Describe your role, key projects delivered, and technologies used..."
+                placeholder={t('profile.modals.responsibilitiesPlaceholder')}
               />
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Experience
+              {t('profile.modals.saveExperience')}
             </button>
           </div>
         </form>
@@ -1920,7 +1933,7 @@ function ExperienceModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function EducationModal({ initialValues, onClose, onSave }) {
+function EducationModal({ initialValues, onClose, onSave, t }) {
   const [institution, setInstitution] = useState(initialValues?.institution || '')
   const [degree, setDegree] = useState(initialValues?.degree || 'Bachelor of Technology')
   const [fieldOfStudy, setFieldOfStudy] = useState(initialValues?.fieldOfStudy || '')
@@ -1948,64 +1961,64 @@ function EducationModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>{initialValues ? 'Edit Education' : 'Add Education Entry'}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{initialValues ? t('profile.modals.editEducationTitle') : t('profile.modals.addEducationTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Institution / College *</label>
+              <label>{t('profile.modals.institutionRequired')}</label>
               <input
                 type="text"
                 value={institution}
                 onChange={(e) => setInstitution(e.target.value)}
                 required
                 maxLength={160}
-                placeholder="e.g. Stanford University, ABC College of Engineering"
+                placeholder={t('profile.modals.institutionPlaceholder')}
                 autoFocus
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Degree / Qualification *</label>
+                <label>{t('profile.modals.degreeRequired')}</label>
                 <input
                   type="text"
                   value={degree}
                   onChange={(e) => setDegree(e.target.value)}
                   required
                   maxLength={120}
-                  placeholder="e.g. B.Tech, B.S., M.S., Diploma"
+                  placeholder={t('profile.modals.degreePlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Department / Field of Study</label>
+                <label>{t('profile.modals.fieldOfStudyLabel')}</label>
                 <input
                   type="text"
                   value={fieldOfStudy}
                   onChange={(e) => setFieldOfStudy(e.target.value)}
                   maxLength={120}
-                  placeholder="e.g. Computer Science & Engineering"
+                  placeholder={t('profile.modals.fieldOfStudyPlaceholder')}
                 />
               </div>
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Start Year</label>
+                <label>{t('profile.modals.startYearLabel')}</label>
                 <input
                   type="text"
                   value={startYear}
                   onChange={(e) => setStartYear(e.target.value)}
-                  placeholder="e.g. 2022"
+                  placeholder={t('profile.modals.startYearPlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Graduation Year</label>
+                <label>{t('profile.modals.endYearLabel')}</label>
                 <input
                   type="text"
                   value={endYear}
                   onChange={(e) => setEndYear(e.target.value)}
                   disabled={isCurrent}
-                  placeholder={isCurrent ? 'Present' : 'e.g. 2026'}
+                  placeholder={isCurrent ? t('profile.present') : t('profile.modals.endYearPlaceholder')}
                 />
               </div>
             </div>
@@ -2015,25 +2028,25 @@ function EducationModal({ initialValues, onClose, onSave }) {
                 checked={isCurrent}
                 onChange={(e) => setIsCurrent(e.target.checked)}
               />
-              <span>Currently Studying (Expected graduation)</span>
+              <span>{t('profile.modals.currentlyStudyingLabel')}</span>
             </label>
             <div className="student-form-group">
-              <label>Academic Standing / Details (Optional)</label>
+              <label>{t('profile.modals.academicDetailsLabel')}</label>
               <input
                 type="text"
                 value={academicDetails}
                 onChange={(e) => setAcademicDetails(e.target.value)}
                 maxLength={200}
-                placeholder="e.g. CGPA: 8.8 / 10 · Dean's Honor Roll"
+                placeholder={t('profile.modals.academicDetailsPlaceholder')}
               />
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Education
+              {t('profile.modals.saveEducation')}
             </button>
           </div>
         </form>
@@ -2042,7 +2055,7 @@ function EducationModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function ExternalCertModal({ initialValues, onClose, onSave }) {
+function ExternalCertModal({ initialValues, onClose, onSave, t }) {
   const [name, setName] = useState(initialValues?.name || '')
   const [issuingOrganization, setIssuingOrganization] = useState(initialValues?.issuingOrganization || '')
   const [issueDate, setIssueDate] = useState(initialValues?.issueDate || '')
@@ -2064,46 +2077,46 @@ function ExternalCertModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>{initialValues ? 'Edit External Certification' : 'Add External Certification'}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{initialValues ? t('profile.modals.editExternalCertTitle') : t('profile.modals.addExternalCertTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
             <div className="student-form-group">
-              <label>Certificate Name *</label>
+              <label>{t('profile.modals.certNameRequired')}</label>
               <input
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
                 maxLength={160}
-                placeholder="e.g. AWS Certified Solutions Architect"
+                placeholder={t('profile.modals.certNamePlaceholder')}
                 autoFocus
               />
             </div>
             <div className="student-form-group">
-              <label>Issuing Organization *</label>
+              <label>{t('profile.modals.issuingOrgRequired')}</label>
               <input
                 type="text"
                 value={issuingOrganization}
                 onChange={(e) => setIssuingOrganization(e.target.value)}
                 required
                 maxLength={140}
-                placeholder="e.g. Amazon Web Services, Google, Coursera, Meta"
+                placeholder={t('profile.modals.issuingOrgPlaceholder')}
               />
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Issue Date</label>
+                <label>{t('profile.modals.issueDateLabel')}</label>
                 <input
                   type="text"
                   value={issueDate}
                   onChange={(e) => setIssueDate(e.target.value)}
-                  placeholder="e.g. August 2025"
+                  placeholder={t('profile.modals.issueDatePlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Credential Verification URL</label>
+                <label>{t('profile.modals.credentialUrlLabel')}</label>
                 <input
                   type="url"
                   value={credentialUrl}
@@ -2115,10 +2128,10 @@ function ExternalCertModal({ initialValues, onClose, onSave }) {
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Credential
+              {t('profile.modals.saveCredential')}
             </button>
           </div>
         </form>
@@ -2127,7 +2140,7 @@ function ExternalCertModal({ initialValues, onClose, onSave }) {
   )
 }
 
-function CareerSocialModal({ initialValues, onClose, onSave }) {
+function CareerSocialModal({ initialValues, onClose, onSave, t }) {
   const [desiredRole, setDesiredRole] = useState(initialValues?.careerInterests?.desiredRole || '')
   const [preferredIndustry, setPreferredIndustry] = useState(initialValues?.careerInterests?.preferredIndustry || '')
   const [interestedTechnologies, setInterestedTechnologies] = useState(
@@ -2148,7 +2161,7 @@ function CareerSocialModal({ initialValues, onClose, onSave }) {
       careerInterests: {
         desiredRole: desiredRole.trim(),
         preferredIndustry: preferredIndustry.trim(),
-        interestedTechnologies: interestedTechnologies.split(',').map((t) => t.trim()).filter(Boolean),
+        interestedTechnologies: interestedTechnologies.split(',').map((item) => item.trim()).filter(Boolean),
         careerGoals: careerGoals.trim(),
       },
       socialLinks: {
@@ -2164,54 +2177,54 @@ function CareerSocialModal({ initialValues, onClose, onSave }) {
     <div className="student-modal-overlay" onClick={onClose}>
       <div className="student-modal" onClick={(e) => e.stopPropagation()}>
         <div className="student-modal__header">
-          <h3>Edit Career Goals & Social Links</h3>
-          <button type="button" className="student-modal__close" onClick={onClose}>✕</button>
+          <h3>{t('profile.modals.editCareerSocialTitle')}</h3>
+          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <form onSubmit={handleSubmit}>
           <div className="student-modal__body">
-            <h4 style={{ margin: '0 0 6px 0', fontSize: '13px', color: 'var(--student-ink)' }}>Career Goals & Interests</h4>
+            <h4 style={{ margin: '0 0 6px 0', fontSize: '13px', color: 'var(--student-ink)' }}>{t('profile.modals.careerGoalsHeading')}</h4>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Desired Job Role</label>
+                <label>{t('profile.desiredJobRole')}</label>
                 <input
                   type="text"
                   value={desiredRole}
                   onChange={(e) => setDesiredRole(e.target.value)}
-                  placeholder="e.g. Full Stack Developer, DevOps Engineer"
+                  placeholder={t('profile.modals.desiredRolePlaceholder')}
                 />
               </div>
               <div className="student-form-group">
-                <label>Preferred Industry</label>
+                <label>{t('profile.preferredIndustry')}</label>
                 <input
                   type="text"
                   value={preferredIndustry}
                   onChange={(e) => setPreferredIndustry(e.target.value)}
-                  placeholder="e.g. FinTech, AI/ML, EdTech"
+                  placeholder={t('profile.modals.preferredIndustryPlaceholder')}
                 />
               </div>
             </div>
             <div className="student-form-group">
-              <label>Target Technologies (comma-separated)</label>
+              <label>{t('profile.modals.targetTechLabel')}</label>
               <input
                 type="text"
                 value={interestedTechnologies}
                 onChange={(e) => setInterestedTechnologies(e.target.value)}
-                placeholder="e.g. Next.js, Kubernetes, Rust, GraphQL"
+                placeholder={t('profile.modals.targetTechPlaceholder')}
               />
             </div>
             <div className="student-form-group">
-              <label>Career Goals & Vision</label>
+              <label>{t('profile.careerGoalsVision')}</label>
               <textarea
                 rows={3}
                 value={careerGoals}
                 onChange={(e) => setCareerGoals(e.target.value)}
-                placeholder="Summarize your near-term and long-term professional aspirations..."
+                placeholder={t('profile.modals.careerVisionPlaceholder')}
               />
             </div>
 
-            <h4 style={{ margin: '12px 0 6px 0', fontSize: '13px', color: 'var(--student-ink)' }}>Professional Links</h4>
+            <h4 style={{ margin: '12px 0 6px 0', fontSize: '13px', color: 'var(--student-ink)' }}>{t('profile.modals.professionalLinksHeading')}</h4>
             <div className="student-form-group">
-              <label>LinkedIn Profile URL</label>
+              <label>{t('profile.modals.linkedinUrlLabel')}</label>
               <input
                 type="url"
                 value={linkedin}
@@ -2220,7 +2233,7 @@ function CareerSocialModal({ initialValues, onClose, onSave }) {
               />
             </div>
             <div className="student-form-group">
-              <label>GitHub Profile URL</label>
+              <label>{t('profile.modals.githubProfileUrlLabel')}</label>
               <input
                 type="url"
                 value={github}
@@ -2230,7 +2243,7 @@ function CareerSocialModal({ initialValues, onClose, onSave }) {
             </div>
             <div className="student-form-row">
               <div className="student-form-group">
-                <label>Personal Portfolio URL</label>
+                <label>{t('profile.modals.personalPortfolioUrlLabel')}</label>
                 <input
                   type="url"
                   value={portfolio}
@@ -2239,22 +2252,22 @@ function CareerSocialModal({ initialValues, onClose, onSave }) {
                 />
               </div>
               <div className="student-form-group">
-                <label>Other Professional Link</label>
+                <label>{t('profile.modals.otherProfessionalLinkLabel')}</label>
                 <input
                   type="url"
                   value={other}
                   onChange={(e) => setOther(e.target.value)}
-                  placeholder="e.g. LeetCode, Medium, Substack"
+                  placeholder={t('profile.modals.otherProfessionalPlaceholder')}
                 />
               </div>
             </div>
           </div>
           <div className="student-modal__footer">
             <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              Save Changes
+              {t('profile.modals.saveChanges')}
             </button>
           </div>
         </form>

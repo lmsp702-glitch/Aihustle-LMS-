@@ -6,15 +6,19 @@ function getVisitKey(studentId) {
     : ''
 }
 
-export function getStudentWelcomeGreeting(studentId, storage = globalThis.localStorage) {
+export function isReturningStudentVisit(studentId, storage = globalThis.localStorage) {
   const key = getVisitKey(studentId)
-  if (!key || !storage) return 'Welcome'
+  if (!key || !storage) return false
   try {
-    return storage.getItem(key) === 'true' ? 'Welcome back' : 'Welcome'
+    return storage.getItem(key) === 'true'
   } catch (error) {
     console.warn('Student dashboard welcome state could not be read.', error)
-    return 'Welcome'
+    return false
   }
+}
+
+export function getStudentWelcomeGreeting(studentId, storage = globalThis.localStorage) {
+  return isReturningStudentVisit(studentId, storage) ? 'Welcome back' : 'Welcome'
 }
 
 export function recordStudentDashboardVisit(studentId, storage = globalThis.localStorage) {

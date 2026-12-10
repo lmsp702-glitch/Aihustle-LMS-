@@ -7,6 +7,7 @@ import {
   getLatestAdminReply,
   readSupportErrorMessage,
 } from './support-helpers.js'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './SupportCenter.css'
 
 const ticketCategories = [
@@ -18,25 +19,24 @@ const ticketCategories = [
   'Other',
 ]
 const priorities = ['Low', 'Medium', 'High']
-const ticketStatuses = ['Open', 'In Progress', 'Waiting for User', 'Resolved', 'Closed']
 
-function getToken() {
+function getToken(t) {
   const storedAuth = sessionStorage.getItem('lms.auth')
   let token
   try {
     token = storedAuth ? JSON.parse(storedAuth)?.token : null
   } catch {
-    throw new Error('Your saved session is invalid. Please sign in again.')
+    throw new Error(t ? t('common.settingsSessionInvalid') : 'Your saved session is invalid. Please sign in again.')
   }
   if (typeof token !== 'string' || !token) {
-    throw new Error('Your session has expired. Please sign in again.')
+    throw new Error(t ? t('common.settingsSessionExpired') : 'Your session has expired. Please sign in again.')
   }
   return token
 }
 
-async function supportRequest(path, options = {}) {
+async function supportRequest(path, options = {}, t) {
   const headers = new Headers(options.headers)
-  const token = getToken()
+  const token = getToken(t)
   headers.set('Authorization', `Bearer ${token}`)
   if (options.body && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
@@ -55,17 +55,17 @@ async function supportRequest(path, options = {}) {
   try {
     result = await response.json()
   } catch {
-    throw new Error('The server returned an invalid response. Please try again.')
+    throw new Error(t ? t('common.serverInvalidResponse') : 'The server returned an invalid response. Please try again.')
   }
   if (!response.ok) {
-    throw new Error(readSupportErrorMessage(result, 'The support request failed.'))
+    throw new Error(readSupportErrorMessage(result, t ? t('support.supportRequestFailed') : 'The support request failed.'))
   }
   return result
 }
 
-async function complaintRequest(path, options = {}) {
+async function complaintRequest(path, options = {}, t) {
   const headers = new Headers(options.headers)
-  const token = getToken()
+  const token = getToken(t)
   headers.set('Authorization', `Bearer ${token}`)
   if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetchWithAuth(
@@ -82,17 +82,17 @@ async function complaintRequest(path, options = {}) {
   try {
     result = await response.json()
   } catch {
-    throw new Error('The server returned an invalid response. Please try again.')
+    throw new Error(t ? t('common.serverInvalidResponse') : 'The server returned an invalid response. Please try again.')
   }
   if (!response.ok) {
-    throw new Error(readSupportErrorMessage(result, 'The complaint request failed.'))
+    throw new Error(readSupportErrorMessage(result, t ? t('support.complaintRequestFailed') : 'The complaint request failed.'))
   }
   return result
 }
 
-async function feedbackRequest(path, options = {}) {
+async function feedbackRequest(path, options = {}, t) {
   const headers = new Headers(options.headers)
-  const token = getToken()
+  const token = getToken(t)
   headers.set('Authorization', `Bearer ${token}`)
   if (options.body) headers.set('Content-Type', 'application/json')
   const response = await fetchWithAuth(
@@ -109,10 +109,10 @@ async function feedbackRequest(path, options = {}) {
   try {
     result = await response.json()
   } catch {
-    throw new Error('The server returned an invalid response. Please try again.')
+    throw new Error(t ? t('common.serverInvalidResponse') : 'The server returned an invalid response. Please try again.')
   }
   if (!response.ok) {
-    throw new Error(readSupportErrorMessage(result, 'The feedback request failed.'))
+    throw new Error(readSupportErrorMessage(result, t ? t('support.feedbackRequestFailed') : 'The feedback request failed.'))
   }
   return result
 }
@@ -143,10 +143,12 @@ function Icon({ name }) {
   )
 }
 
-function SupportPage({ eyebrow, title, children, backTo = '/student/help', backLabel = 'Back to Help Center', className = '' }) {
+function SupportPage({ eyebrow, title, children, backTo = '/student/help', backLabel, className = '' }) {
+  const { t } = useOptionalStudentLanguage()
+  const resolvedBackLabel = backLabel || t('support.backToHelpCenter')
   return (
     <div className="support-center-page">
-      <Link className="support-back-link" to={backTo}><span aria-hidden="true">←</span> {backLabel}</Link>
+      <Link className="support-back-link" to={backTo}><span aria-hidden="true">←</span> {resolvedBackLabel}</Link>
       <section className={`student-panel student-route-page support-page-panel ${className}`}>
         <div className="student-section-heading">
           <div>
@@ -171,24 +173,25 @@ function SupportEmptyState({ title, description }) {
 }
 
 export function HelpCenterHome() {
+  const { t } = useOptionalStudentLanguage()
   const cards = [
-    { title: 'Email Support', description: 'Send a support request to the LMS team.', icon: 'email', to: '/student/help/email' },
-    { title: 'Submit a Support Ticket', description: 'Report an issue and track its status.', icon: 'ticket', to: '/student/help/submit-ticket' },
-    { title: 'Send Feedback', description: 'Share feedback and view administrator replies.', icon: 'message', to: '/student/help/feedback' },
-    { title: 'Browse FAQs', description: 'Find answers to common questions.', icon: 'faq', to: '/student/help/faqs' },
-    { title: 'My Support Requests', description: 'View previous tickets and replies.', icon: 'list', to: '/student/help/requests' },
+    { title: t('support.cardEmailTitle'), description: t('support.cardEmailDesc'), icon: 'email', to: '/student/help/email' },
+    { title: t('support.cardTicketTitle'), description: t('support.cardTicketDesc'), icon: 'ticket', to: '/student/help/submit-ticket' },
+    { title: t('support.cardFeedbackTitle'), description: t('support.cardFeedbackDesc'), icon: 'message', to: '/student/help/feedback' },
+    { title: t('support.cardFaqsTitle'), description: t('support.cardFaqsDesc'), icon: 'faq', to: '/student/help/faqs' },
+    { title: t('support.cardRequestsTitle'), description: t('support.cardRequestsDesc'), icon: 'list', to: '/student/help/requests' },
   ]
 
   return (
     <div className="support-center-page">
       <section className="support-center-hero">
-        <span className="student-eyebrow">SUPPORT AND GUIDANCE</span>
-        <h1>How can we help you?</h1>
-        <p>Choose how you'd like to get assistance with your LMS account.</p>
+        <span className="student-eyebrow">{t('support.heroEyebrow')}</span>
+        <h1>{t('support.heroTitle')}</h1>
+        <p>{t('support.heroSubtitle')}</p>
       </section>
       <div className="support-center-options">
         {cards.map((card) => (
-          <Link className="student-panel support-option-card" to={card.to} key={card.title}>
+          <Link className="student-panel support-option-card" to={card.to} key={card.to}>
             <span className="support-option-card__icon"><Icon name={card.icon} /></span>
             <span className="support-option-card__copy">
               <strong>{card.title}</strong>
@@ -203,6 +206,7 @@ export function HelpCenterHome() {
 }
 
 export function EmailSupportPage({ user }) {
+  const { t } = useOptionalStudentLanguage()
   const [profile, setProfile] = useState({
     fullName: user?.fullName || '',
     email: user?.email || '',
@@ -221,9 +225,9 @@ export function EmailSupportPage({ user }) {
 
   useEffect(() => {
     let active = true
-    complaintRequest('/profile')
+    complaintRequest('/profile', {}, t)
       .then((result) => {
-        if (!result.student) throw new Error('Your student profile could not be loaded.')
+        if (!result.student) throw new Error(t('support.profileLoadError'))
         if (active) {
           setProfile(result.student)
           if (typeof result.supportEmail === 'string' && result.supportEmail.trim()) {
@@ -235,14 +239,14 @@ export function EmailSupportPage({ user }) {
         if (active) {
           setProfileError(profileRequestError instanceof Error
             ? profileRequestError.message
-            : 'Your student profile could not be loaded.')
+            : t('support.profileLoadError'))
         }
       })
       .finally(() => {
         if (active) setIsLoadingProfile(false)
       })
     return () => { active = false }
-  }, [])
+  }, [t])
 
   async function submitEmail(event) {
     event.preventDefault()
@@ -259,7 +263,7 @@ export function EmailSupportPage({ user }) {
       const result = await complaintRequest('/email-support', {
         method: 'POST',
         body: JSON.stringify({ subject: draftSubject, message: draftMessage }),
-      })
+      }, t)
       const resolvedSupportEmail = typeof result.supportEmail === 'string' && result.supportEmail.trim()
         ? result.supportEmail.trim()
         : supportEmail
@@ -269,13 +273,13 @@ export function EmailSupportPage({ user }) {
       const requestId = result.complaint?.complaintId || ''
       setSavedRequestId(requestId)
       if (result.emailSent === false) {
-        setError(result.message || 'Your message was saved, but its email notification could not be sent. Please do not resubmit.')
+        setError(result.message || t('support.emailSavedNoticeFallback'))
         setMailtoFallbackHref(buildMailtoHref(resolvedSupportEmail, draftSubject, draftMessage, profile))
       } else {
-        setNotice(`Your support message ${requestId} was sent successfully.`.trim())
+        setNotice(t('support.emailSentSuccess', { id: requestId }).replace(/\s{2,}/g, ' ').trim())
       }
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Your support message could not be submitted.')
+      setError(requestError instanceof Error ? requestError.message : t('support.emailSubmitError'))
       if (supportEmail) {
         setMailtoFallbackHref(buildMailtoHref(supportEmail, draftSubject, draftMessage, profile))
       }
@@ -288,17 +292,17 @@ export function EmailSupportPage({ user }) {
   const directMailtoHref = buildMailtoHref(supportEmail, subject, message, profile)
 
   return (
-    <SupportPage eyebrow="CONTACT THE LMS TEAM" title="Email Support">
+    <SupportPage eyebrow={t('support.emailEyebrow')} title={t('support.cardEmailTitle')}>
       <p className="support-page-intro">
-        Your account name and email are securely added from your student profile.
-        {supportEmail ? <> Support emails are sent to <strong>{supportEmail}</strong>.</> : null}
+        {t('support.emailIntro')}
+        {supportEmail ? <> {t('support.emailSentTo')} <strong>{supportEmail}</strong>.</> : null}
       </p>
-      {isLoadingProfile ? <p className="support-loading" role="status">Loading your profile…</p> : profileError ? (
+      {isLoadingProfile ? <p className="support-loading" role="status">{t('support.loadingProfile')}</p> : profileError ? (
         <div className="support-notice is-error" role="alert">
           <p>{profileError}</p>
           {directMailtoHref ? (
             <p className="support-mailto-fallback">
-              You can still reach support directly via your email app:{' '}
+              {t('support.reachViaEmailApp')}{' '}
               <a href={directMailtoHref}>{supportEmail}</a>
             </p>
           ) : null}
@@ -306,14 +310,14 @@ export function EmailSupportPage({ user }) {
       ) : (
         <form className="support-form" onSubmit={submitEmail}>
           <div className="support-form__grid">
-            <label>Name<input autoComplete="name" value={profile.fullName || ''} readOnly required /></label>
-            <label>Email<input type="email" autoComplete="email" value={profile.email || ''} readOnly required /></label>
+            <label>{t('support.nameLabel')}<input autoComplete="name" value={profile.fullName || ''} readOnly required /></label>
+            <label>{t('support.emailLabel')}<input type="email" autoComplete="email" value={profile.email || ''} readOnly required /></label>
           </div>
-          <label>Subject<input value={subject} onChange={(event) => {
+          <label>{t('support.subjectLabel')}<input value={subject} onChange={(event) => {
             setSubject(event.currentTarget.value)
             setError('')
           }} required minLength={3} maxLength={160} disabled={isSubmitting} /></label>
-          <label>Message<textarea value={message} onChange={(event) => {
+          <label>{t('support.messageLabel')}<textarea value={message} onChange={(event) => {
             setMessage(event.currentTarget.value)
             setError('')
           }} required minLength={10} maxLength={10000} rows={7} disabled={isSubmitting} /></label>
@@ -322,8 +326,8 @@ export function EmailSupportPage({ user }) {
               <p>{error}</p>
               {mailtoFallbackHref && (
                 <p className="support-mailto-fallback">
-                  Or open your email application:{' '}
-                  <a href={mailtoFallbackHref}>Email {supportEmail}</a>
+                  {t('support.openEmailAppPrompt')}{' '}
+                  <a href={mailtoFallbackHref}>{t('support.emailTarget', { email: supportEmail })}</a>
                 </p>
               )}
             </div>
@@ -333,18 +337,18 @@ export function EmailSupportPage({ user }) {
               <p>{notice}</p>
               {savedRequestId && (
                 <p className="support-mailto-fallback">
-                  <Link to="/student/help/requests">View in My Support Requests</Link>
+                  <Link to="/student/help/requests">{t('support.viewInRequests')}</Link>
                 </p>
               )}
             </div>
           )}
           <div className="support-email-actions">
             <button className="student-button" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Sending…' : 'Send support message'}
+              {isSubmitting ? t('common.sending') : t('support.sendSupportMessage')}
             </button>
             {directMailtoHref && (
               <a className="support-text-button" href={directMailtoHref}>
-                Open in email app ({supportEmail})
+                {t('support.openInEmailApp', { email: supportEmail })}
               </a>
             )}
           </div>
@@ -354,22 +358,23 @@ export function EmailSupportPage({ user }) {
   )
 }
 
-function fileAsBase64(file) {
+function fileAsBase64(file, t) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
       if (typeof reader.result !== 'string') {
-        reject(new Error('The attachment could not be read.'))
+        reject(new Error(t('support.attachmentReadError')))
         return
       }
       resolve(reader.result.slice(reader.result.indexOf(',') + 1))
     }
-    reader.onerror = () => reject(new Error('The attachment could not be read.'))
+    reader.onerror = () => reject(new Error(t('support.attachmentReadError')))
     reader.readAsDataURL(file)
   })
 }
 
 export function SubmitSupportTicketPage() {
+  const { t, formatNumber } = useOptionalStudentLanguage()
   const navigate = useNavigate()
   const fileInputRef = useRef(null)
   const [values, setValues] = useState({ subject: '', category: '', priority: 'Medium', description: '' })
@@ -395,7 +400,7 @@ export function SubmitSupportTicketPage() {
       setFile(null)
       if (input) input.value = ''
       else if (fileInputRef.current) fileInputRef.current.value = ''
-      setError('Choose a PNG, JPEG, WebP, or PDF file no larger than 5 MB.')
+      setError(t('support.fileSizeTypeError'))
       return
     }
     setFile(selected)
@@ -418,67 +423,75 @@ export function SubmitSupportTicketPage() {
     event.preventDefault()
     const otherDetails = values.category === 'Other' ? otherCategoryDetail.trim() : ''
     if (values.category === 'Other' && !otherDetails) {
-      setError('Describe the other category before submitting.')
+      setError(t('support.otherCategoryRequired'))
       return
     }
     const description = otherDetails
       ? `${values.description.trim()}\n\nOther category: ${otherDetails}`
       : values.description.trim()
     if (description.length > 10000) {
-      setError('The description and other category details cannot exceed 10,000 characters.')
+      setError(t('support.descriptionLengthError'))
       return
     }
     setIsSubmitting(true)
     setError('')
     try {
       const attachment = file
-        ? { fileName: file.name, contentType: file.type, data: await fileAsBase64(file) }
+        ? { fileName: file.name, contentType: file.type, data: await fileAsBase64(file, t) }
         : undefined
       const result = await supportRequest('/tickets', {
         method: 'POST',
         body: JSON.stringify({ ...values, description, ...(attachment ? { attachment } : {}) }),
-      })
+      }, t)
       navigate(`/student/help/requests/${encodeURIComponent(result.ticket.ticketId)}`, {
         replace: true,
         state: { created: true },
       })
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Your support ticket could not be submitted.')
+      setError(requestError instanceof Error ? requestError.message : t('support.ticketSubmitError'))
     } finally {
       setIsSubmitting(false)
     }
   }
 
   return (
-    <SupportPage eyebrow="WE'RE HERE TO HELP" title="Submit a Support Ticket" className="support-ticket-page-panel">
+    <SupportPage eyebrow={t('support.ticketEyebrow')} title={t('support.ticketTitle')} className="support-ticket-page-panel">
       <div className="support-ticket-layout">
         <form className="support-form support-ticket-form" onSubmit={submitTicket}>
-          <h3 className="support-ticket-form-heading">Support Ticket</h3>
+          <h3 className="support-ticket-form-heading">{t('support.ticketFormHeading')}</h3>
           <label className="support-ticket-field">
-            <span className="support-ticket-label">Subject <b>*</b></span>
+            <span className="support-ticket-label">{t('support.subjectLabel')} <b>*</b></span>
             <span className="support-ticket-control">
               <Icon name="tag" />
-              <input name="subject" autoComplete="off" value={values.subject} onChange={updateValue} required minLength={3} maxLength={160} placeholder="Briefly describe your issue" />
+              <input name="subject" autoComplete="off" value={values.subject} onChange={updateValue} required minLength={3} maxLength={160} placeholder={t('support.subjectPlaceholder')} />
             </span>
           </label>
           <div className="support-form__grid">
             <label className="support-ticket-field">
-              <span className="support-ticket-label">Category <b>*</b></span>
+              <span className="support-ticket-label">{t('support.categoryLabel')} <b>*</b></span>
               <span className="support-ticket-control">
                 <Icon name="grid" />
                 <select name="category" value={values.category} onChange={updateValue} required>
-                  <option value="">Choose a category</option>
-                  {ticketCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                  <option value="">{t('support.chooseCategory')}</option>
+                  {ticketCategories.map((category) => (
+                    <option key={category} value={category}>
+                      {t(`support.categories.${category}`, undefined, category)}
+                    </option>
+                  ))}
                 </select>
                 <span className="support-ticket-chevron" aria-hidden="true" />
               </span>
             </label>
             <label className="support-ticket-field">
-              <span className="support-ticket-label">Priority <b>*</b></span>
+              <span className="support-ticket-label">{t('support.priorityLabel')} <b>*</b></span>
               <span className="support-ticket-control">
                 <Icon name="flag" />
                 <select name="priority" value={values.priority} onChange={updateValue} required>
-                  {priorities.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
+                  {priorities.map((priority) => (
+                    <option key={priority} value={priority}>
+                      {t(`support.priorities.${priority}`, undefined, priority)}
+                    </option>
+                  ))}
                 </select>
                 <span className="support-ticket-chevron" aria-hidden="true" />
               </span>
@@ -486,7 +499,7 @@ export function SubmitSupportTicketPage() {
           </div>
           {values.category === 'Other' && (
             <label className="support-ticket-field">
-              <span className="support-ticket-label">What other category? <b>*</b></span>
+              <span className="support-ticket-label">{t('support.otherCategoryLabel')} <b>*</b></span>
               <span className="support-ticket-control">
                 <Icon name="message" />
                 <input
@@ -495,18 +508,18 @@ export function SubmitSupportTicketPage() {
                   onChange={updateOtherCategoryDetail}
                   required
                   maxLength={500}
-                  placeholder="Please specify"
+                  placeholder={t('support.pleaseSpecify')}
                 />
               </span>
             </label>
           )}
           <label className="support-ticket-field">
-            <span className="support-ticket-label">Detailed description <b>*</b></span>
+            <span className="support-ticket-label">{t('support.detailedDescriptionLabel')} <b>*</b></span>
             <span className="support-ticket-textarea-wrap">
               <Icon name="document" />
-              <textarea name="description" value={values.description} onChange={updateValue} required minLength={10} maxLength={10000} rows={5} placeholder="Provide more details about the issue..." />
+              <textarea name="description" value={values.description} onChange={updateValue} required minLength={10} maxLength={10000} rows={5} placeholder={t('support.descriptionPlaceholder')} />
             </span>
-            <span className="support-ticket-character-count">{values.description.length} / 10000</span>
+            <span className="support-ticket-character-count">{formatNumber(values.description.length)} / {formatNumber(10000)}</span>
           </label>
           <label
             className="support-ticket-upload"
@@ -519,17 +532,17 @@ export function SubmitSupportTicketPage() {
             <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,application/pdf" onChange={updateFile} />
             <Icon name="cloudUpload" />
             <span className="support-ticket-upload__copy">
-              <span><strong>Click to upload</strong> or drag and drop</span>
-              <small>PNG, JPEG, WebP or PDF · Maximum 5 MB{file ? ` · Selected: ${file.name}` : ''}</small>
+              <span><strong>{t('support.clickToUpload')}</strong> {t('support.dragAndDrop')}</span>
+              <small>{t('support.attachmentHint')}{file ? ` · ${t('support.selectedFile', { name: file.name })}` : ''}</small>
             </span>
           </label>
           {error && <div className="support-notice is-error" role="alert">{error}</div>}
           <div className="support-ticket-actions">
             <button className="student-button support-ticket-submit" type="submit" disabled={isSubmitting}>
-              <Icon name="send" /> {isSubmitting ? 'Submitting…' : 'Submit Ticket'}
+              <Icon name="send" /> {isSubmitting ? t('common.submitting') : t('support.submitTicketButton')}
             </button>
             <button className="support-ticket-reset" type="button" onClick={resetTicketForm} disabled={isSubmitting}>
-              <Icon name="reset" /> Reset
+              <Icon name="reset" /> {t('support.resetButton')}
             </button>
           </div>
         </form>
@@ -539,6 +552,7 @@ export function SubmitSupportTicketPage() {
 }
 
 export function SubmitComplaintPage() {
+  const { t } = useOptionalStudentLanguage()
   const [profile, setProfile] = useState(null)
   const [isLoadingProfile, setIsLoadingProfile] = useState(true)
   const [profileError, setProfileError] = useState('')
@@ -549,23 +563,23 @@ export function SubmitComplaintPage() {
 
   useEffect(() => {
     let active = true
-    complaintRequest('/profile')
+    complaintRequest('/profile', {}, t)
       .then((result) => {
-        if (!result.student) throw new Error('Your student profile could not be loaded.')
+        if (!result.student) throw new Error(t('support.profileLoadError'))
         if (active) setProfile(result.student)
       })
       .catch((requestError) => {
         if (active) {
           setProfileError(requestError instanceof Error
             ? requestError.message
-            : 'Your student profile could not be loaded.')
+            : t('support.profileLoadError'))
         }
       })
       .finally(() => {
         if (active) setIsLoadingProfile(false)
       })
     return () => { active = false }
-  }, [])
+  }, [t])
 
   function updateValue(event) {
     const { name, value } = event.currentTarget
@@ -583,45 +597,49 @@ export function SubmitComplaintPage() {
       const result = await complaintRequest('/', {
         method: 'POST',
         body: JSON.stringify(values),
-      })
+      }, t)
       setValues({ subject: '', category: '', description: '' })
-      setNotice(`Complaint ${result.complaint?.complaintId || ''} submitted successfully.`.trim())
+      setNotice(t('support.complaintSubmitted', { id: result.complaint?.complaintId || '' }).replace(/\s{2,}/g, ' ').trim())
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Your complaint could not be submitted.')
+      setError(requestError instanceof Error ? requestError.message : t('support.complaintSubmitError'))
     } finally {
       setIsSubmitting(false)
     }
   }
 
   return (
-    <SupportPage eyebrow="STUDENT COMPLAINTS" title="Submit a Complaint">
-      <p className="support-page-intro">Your account details are securely added from your student profile.</p>
-      {isLoadingProfile ? <p className="support-loading" role="status">Loading your profile…</p> : profileError ? (
+    <SupportPage eyebrow={t('support.complaintEyebrow')} title={t('support.complaintTitle')}>
+      <p className="support-page-intro">{t('support.complaintIntro')}</p>
+      {isLoadingProfile ? <p className="support-loading" role="status">{t('support.loadingProfile')}</p> : profileError ? (
         <div className="support-notice is-error" role="alert">{profileError}</div>
       ) : profile ? (
         <form className="support-form" onSubmit={submitComplaint}>
           <div className="support-form__grid">
-            <label>Full name<input value={profile.fullName || 'Not available'} readOnly /></label>
-            <label>Email<input value={profile.email || 'Not available'} readOnly /></label>
+            <label>{t('support.fullNameLabel')}<input value={profile.fullName || t('common.notAvailable')} readOnly /></label>
+            <label>{t('support.emailLabel')}<input value={profile.email || t('common.notAvailable')} readOnly /></label>
             {profile.studentType === 'college' && (
               <>
-                <label>Student ID<input value={profile.studentId || 'Not available'} readOnly /></label>
-                <label>College ID<input value={profile.collegeId || 'Not available'} readOnly /></label>
+                <label>{t('support.studentIdLabel')}<input value={profile.studentId || t('common.notAvailable')} readOnly /></label>
+                <label>{t('support.collegeIdLabel')}<input value={profile.collegeId || t('common.notAvailable')} readOnly /></label>
               </>
             )}
           </div>
-          <label>Subject<input name="subject" value={values.subject} onChange={updateValue} required minLength={3} maxLength={160} /></label>
-          <label>Category
+          <label>{t('support.subjectLabel')}<input name="subject" value={values.subject} onChange={updateValue} required minLength={3} maxLength={160} /></label>
+          <label>{t('support.categoryLabel')}
             <select name="category" value={values.category} onChange={updateValue} required>
-              <option value="">Choose a category</option>
-              {ticketCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+              <option value="">{t('support.chooseCategory')}</option>
+              {ticketCategories.map((category) => (
+                <option key={category} value={category}>
+                  {t(`support.categories.${category}`, undefined, category)}
+                </option>
+              ))}
             </select>
           </label>
-          <label>Detailed description<textarea name="description" value={values.description} onChange={updateValue} required minLength={10} maxLength={10000} rows={7} /></label>
+          <label>{t('support.detailedDescriptionLabel')}<textarea name="description" value={values.description} onChange={updateValue} required minLength={10} maxLength={10000} rows={7} /></label>
           {error && <div className="support-notice is-error" role="alert">{error}</div>}
           {notice && <div className="support-notice is-success" role="status">{notice}</div>}
           <button className="student-button" type="submit" disabled={isSubmitting}>
-            {isSubmitting ? 'Submitting…' : 'Submit complaint'}
+            {isSubmitting ? t('common.submitting') : t('support.submitComplaintButton')}
           </button>
         </form>
       ) : null}
@@ -630,6 +648,7 @@ export function SubmitComplaintPage() {
 }
 
 export function SupportRequestsPage() {
+  const { t, formatDate } = useOptionalStudentLanguage()
   const [tickets, setTickets] = useState([])
   const [complaints, setComplaints] = useState([])
   const [loading, setLoading] = useState(true)
@@ -639,8 +658,8 @@ export function SupportRequestsPage() {
     setLoading(true)
     setError('')
     const [ticketsResult, complaintsResult] = await Promise.allSettled([
-      supportRequest('/tickets/mine'),
-      complaintRequest('/mine'),
+      supportRequest('/tickets/mine', {}, t),
+      complaintRequest('/mine', {}, t),
     ])
     if (!isActive()) return
     if (ticketsResult.status === 'fulfilled') {
@@ -651,13 +670,13 @@ export function SupportRequestsPage() {
     }
     if (ticketsResult.status === 'rejected' && complaintsResult.status === 'rejected') {
       const reason = ticketsResult.reason
-      setError(reason instanceof Error ? reason.message : 'Support requests could not be loaded.')
+      setError(reason instanceof Error ? reason.message : t('support.loadRequestsError'))
     } else if (ticketsResult.status === 'rejected') {
       const reason = ticketsResult.reason
-      setError(reason instanceof Error ? reason.message : 'Support tickets could not be loaded.')
+      setError(reason instanceof Error ? reason.message : t('support.loadTicketsError'))
     }
     setLoading(false)
-  }, [])
+  }, [t])
 
   useEffect(() => {
     let active = true
@@ -668,10 +687,10 @@ export function SupportRequestsPage() {
   const hasRequests = tickets.length > 0 || complaints.length > 0
 
   return (
-    <SupportPage eyebrow="YOUR ACCOUNT" title="My Support Requests">
+    <SupportPage eyebrow={t('support.requestsEyebrow')} title={t('support.requestsTitle')}>
       <div className="support-requests-toolbar">
         <Link className="student-button" to="/student/help/submit-ticket">
-          Submit a Support Ticket
+          {t('support.cardTicketTitle')}
         </Link>
         <button
           className="student-button student-button--quiet"
@@ -679,13 +698,13 @@ export function SupportRequestsPage() {
           onClick={() => loadRequests()}
           disabled={loading}
         >
-          {loading ? 'Refreshing…' : 'Refresh'}
+          {loading ? t('common.refreshing') : t('common.refresh')}
         </button>
       </div>
-      {loading ? <p className="support-loading" role="status">Loading your requests…</p> : error && !hasRequests ? (
+      {loading ? <p className="support-loading" role="status">{t('support.loadingRequests')}</p> : error && !hasRequests ? (
         <div className="support-notice is-error" role="alert">{error}</div>
       ) : !hasRequests ? (
-        <SupportEmptyState title="You haven't submitted any support requests yet." description="Submit a ticket and it will appear here with its status and replies." />
+        <SupportEmptyState title={t('support.noRequestsTitle')} description={t('support.noRequestsDescription')} />
       ) : (
         <div className="support-requests-sections">
           {error && <div className="support-notice is-error" role="alert">{error}</div>}
@@ -693,23 +712,26 @@ export function SupportRequestsPage() {
             <div className="support-ticket-list">
               {tickets.map((ticket) => {
                 const latestAdminReply = getLatestAdminReply(ticket.replies)
+                const translatedCategory = t(`support.categories.${ticket.category}`, undefined, ticket.category)
+                const translatedPriority = t(`support.priorities.${ticket.priority}`, undefined, ticket.priority)
+                const translatedStatus = t(`support.statuses.${ticket.status}`, undefined, ticket.status)
                 return (
                   <Link className="support-ticket-row" to={`/student/help/requests/${encodeURIComponent(ticket.ticketId)}`} key={ticket.ticketId}>
                     <span className="support-ticket-row__main">
                       <strong>{ticket.subject}</strong>
-                      <small>{ticket.ticketId} · {ticket.category} · {ticket.priority} priority</small>
+                      <small>{ticket.ticketId} · {translatedCategory} · {t('support.priorityTag', { priority: translatedPriority })}</small>
                       {ticket.description && (
                         <span className="support-ticket-row__description">{ticket.description}</span>
                       )}
                       {latestAdminReply && (
                         <span className="support-ticket-row__reply">
-                          Support reply: {latestAdminReply.message}
+                          {t('support.supportReplyPrefix')} {latestAdminReply.message}
                         </span>
                       )}
                     </span>
                     <span className="support-ticket-row__meta">
-                      <span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{ticket.status}</span>
-                      <small>{new Date(ticket.createdAt).toLocaleString()}</small>
+                      <span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{translatedStatus}</span>
+                      <small>{formatDate(ticket.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</small>
                     </span>
                   </Link>
                 )
@@ -718,29 +740,34 @@ export function SupportRequestsPage() {
           )}
           {complaints.length > 0 && (
             <section className="support-complaints-history">
-              <h3>Email Support &amp; Complaints</h3>
+              <h3>{t('support.emailSupportAndComplaints')}</h3>
               <div className="support-ticket-list">
                 {complaints.map((item) => {
                   const latestReply = getLatestAdminReply(item.replies)
+                  const rawStatus = item.status || 'Unsolved'
+                  const translatedStatus = t(`support.statuses.${rawStatus}`, undefined, rawStatus)
+                  const sourceLabel = item.source === 'Email Support'
+                    ? t('support.cardEmailTitle')
+                    : t(`support.categories.${item.category}`, undefined, item.category)
                   return (
                     <article className="support-ticket-row support-ticket-row--static" key={item.complaintId || item.id}>
                       <span className="support-ticket-row__main">
                         <strong>{item.subject}</strong>
-                        <small>{item.complaintId} · {item.source === 'Email Support' ? 'Email Support' : item.category}</small>
+                        <small>{item.complaintId} · {sourceLabel}</small>
                         {item.description && (
                           <span className="support-ticket-row__description">{item.description}</span>
                         )}
                         {latestReply && (
                           <span className="support-ticket-row__reply">
-                            Support reply: {latestReply.message}
+                            {t('support.supportReplyPrefix')} {latestReply.message}
                           </span>
                         )}
                       </span>
                       <span className="support-ticket-row__meta">
-                        <span className={`support-status is-${String(item.status || 'Unsolved').toLowerCase().replaceAll(' ', '-')}`}>
-                          {item.status || 'Unsolved'}
+                        <span className={`support-status is-${String(rawStatus).toLowerCase().replaceAll(' ', '-')}`}>
+                          {translatedStatus}
                         </span>
-                        <small>{new Date(item.createdAt).toLocaleString()}</small>
+                        <small>{formatDate(item.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</small>
                       </span>
                     </article>
                   )
@@ -755,6 +782,7 @@ export function SupportRequestsPage() {
 }
 
 export function SupportTicketDetailPage() {
+  const { t, formatDate } = useOptionalStudentLanguage()
   const { ticketId } = useParams()
   const navigate = useNavigate()
   const [ticket, setTicket] = useState(null)
@@ -768,18 +796,18 @@ export function SupportTicketDetailPage() {
     let active = true
     setLoading(true)
     setError('')
-    supportRequest(`/tickets/mine/${encodeURIComponent(ticketId)}`)
+    supportRequest(`/tickets/mine/${encodeURIComponent(ticketId)}`, {}, t)
       .then((result) => {
         if (active) setTicket(result.ticket)
       })
       .catch((requestError) => {
-        if (active) setError(requestError instanceof Error ? requestError.message : 'Support request could not be loaded.')
+        if (active) setError(requestError instanceof Error ? requestError.message : t('support.loadRequestError'))
       })
       .finally(() => {
         if (active) setLoading(false)
       })
     return () => { active = false }
-  }, [ticketId])
+  }, [ticketId, t])
 
   async function sendReply(event) {
     event.preventDefault()
@@ -789,12 +817,12 @@ export function SupportTicketDetailPage() {
       const result = await supportRequest(`/tickets/mine/${encodeURIComponent(ticketId)}/replies`, {
         method: 'POST',
         body: JSON.stringify({ message: reply }),
-      })
+      }, t)
       setTicket(result.ticket)
       setReply('')
-      setNotice('Your reply was added.')
+      setNotice(t('support.replyAdded'))
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Your reply could not be sent.')
+      setError(requestError instanceof Error ? requestError.message : t('support.replyError'))
     } finally {
       setIsSubmitting(false)
     }
@@ -802,15 +830,16 @@ export function SupportTicketDetailPage() {
 
   async function downloadAttachment() {
     try {
+      const token = getToken(t)
       const response = await fetchWithAuth(
         `${API_BASE_URL}/support/tickets/mine/${encodeURIComponent(ticketId)}/attachment?id=${encodeURIComponent(ticket.attachment.id)}`,
-        { headers: { Authorization: `Bearer ${getToken()}` } },
+        { headers: { Authorization: `Bearer ${token}` } },
         API_BASE_URL,
-        getToken(),
+        token,
       )
       if (!response.ok) {
         const result = await response.json().catch(() => ({}))
-        throw new Error(result.message || 'The attachment could not be downloaded.')
+        throw new Error(result.message || t('support.attachmentDownloadError'))
       }
       const url = URL.createObjectURL(await response.blob())
       const anchor = document.createElement('a')
@@ -819,7 +848,7 @@ export function SupportTicketDetailPage() {
       anchor.click()
       URL.revokeObjectURL(url)
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'The attachment could not be downloaded.')
+      setError(requestError instanceof Error ? requestError.message : t('support.attachmentDownloadError'))
     }
   }
 
@@ -827,112 +856,67 @@ export function SupportTicketDetailPage() {
   const created = window.history.state?.usr?.created
 
   return (
-    <SupportPage eyebrow={ticket?.ticketId || 'SUPPORT REQUEST'} title={ticket?.subject || 'Support Request'}>
-      {loading ? <p className="support-loading" role="status">Loading support request…</p> : error && !ticket ? (
+    <SupportPage eyebrow={ticket?.ticketId || t('support.detailEyebrowFallback')} title={ticket?.subject || t('support.detailTitleFallback')}>
+      {loading ? <p className="support-loading" role="status">{t('support.loadingRequest')}</p> : error && !ticket ? (
         <div className="support-notice is-error" role="alert">{error}</div>
       ) : ticket ? (
         <div className="support-ticket-detail">
-          {created && <div className="support-notice is-success" role="status">Your support request was submitted. Ticket ID: <strong>{ticket.ticketId}</strong></div>}
+          {created && <div className="support-notice is-success" role="status">{t('support.requestSubmittedBanner')} <strong>{ticket.ticketId}</strong></div>}
           {notice && <div className="support-notice is-success" role="status">{notice}</div>}
           {error && <div className="support-notice is-error" role="alert">{error}</div>}
           <div className="support-ticket-summary">
-            <span><strong>Category</strong>{ticket.category}</span>
-            <span><strong>Priority</strong>{ticket.priority}</span>
-            <span><strong>Status</strong><span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{ticket.status}</span></span>
-            <span><strong>Submitted</strong>{new Date(ticket.createdAt).toLocaleString()}</span>
+            <span><strong>{t('support.categoryLabel')}</strong>{t(`support.categories.${ticket.category}`, undefined, ticket.category)}</span>
+            <span><strong>{t('support.priorityLabel')}</strong>{t(`support.priorities.${ticket.priority}`, undefined, ticket.priority)}</span>
+            <span><strong>{t('results.colStatus')}</strong><span className={`support-status is-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{t(`support.statuses.${ticket.status}`, undefined, ticket.status)}</span></span>
+            <span><strong>{t('support.submittedLabel')}</strong>{formatDate(ticket.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</span>
           </div>
           <section className="support-ticket-description">
-            <h3>Request details</h3>
+            <h3>{t('support.requestDetailsHeading')}</h3>
             <p>{ticket.description}</p>
             {ticket.attachment && (
               <button className="support-text-button" type="button" onClick={downloadAttachment}>
-                <Icon name="download" /> Download {ticket.attachment.fileName}
+                <Icon name="download" /> {t('support.downloadAttachment', { fileName: ticket.attachment.fileName })}
               </button>
             )}
           </section>
           <section className="support-conversation">
-            <h3>Conversation</h3>
+            <h3>{t('support.conversationHeading')}</h3>
             {ticket.replies?.length ? ticket.replies.map((item) => (
               <article className={`support-message is-${item.authorRole}`} key={item._id}>
-                <div><strong>{item.authorRole === 'admin' || item.authorRole === 'main_admin' ? 'Support team' : 'You'}</strong><time>{new Date(item.createdAt).toLocaleString()}</time></div>
+                <div><strong>{item.authorRole === 'admin' || item.authorRole === 'main_admin' ? t('support.supportTeam') : t('support.youLabel')}</strong><time>{formatDate(item.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</time></div>
                 <p>{item.message}</p>
               </article>
-            )) : <p className="support-muted">No replies yet.</p>}
+            )) : <p className="support-muted">{t('support.noRepliesYet')}</p>}
           </section>
           <section className="support-status-history">
-            <h3>Status history</h3>
+            <h3>{t('support.statusHistoryHeading')}</h3>
             {ticket.statusHistory?.length ? (
               <ol>{ticket.statusHistory.map((entry) => (
                 <li key={entry._id}>
-                  <span>{entry.from ? `${entry.from} → ` : ''}{entry.to}</span>
-                  <time>{new Date(entry.createdAt).toLocaleString()}</time>
+                  <span>{entry.from ? `${t(`support.statuses.${entry.from}`, undefined, entry.from)} → ` : ''}{t(`support.statuses.${entry.to}`, undefined, entry.to)}</span>
+                  <time>{formatDate(entry.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</time>
                 </li>
               ))}</ol>
-            ) : <p className="support-muted">No status changes recorded.</p>}
+            ) : <p className="support-muted">{t('support.noStatusChanges')}</p>}
           </section>
           {canReply && (
             <form className="support-form support-reply-form" onSubmit={sendReply}>
-              <label>Reply<textarea value={reply} onChange={(event) => setReply(event.currentTarget.value)} required maxLength={5000} rows={4} /></label>
-              <button className="student-button" type="submit" disabled={isSubmitting}>{isSubmitting ? 'Sending…' : 'Send reply'}</button>
+              <label>{t('support.replyLabel')}<textarea value={reply} onChange={(event) => setReply(event.currentTarget.value)} required maxLength={5000} rows={4} /></label>
+              <button className="student-button" type="submit" disabled={isSubmitting}>{isSubmitting ? t('common.sending') : t('support.sendReply')}</button>
             </form>
           )}
-          <button className="student-button student-button--quiet" type="button" onClick={() => navigate('/student/help/requests')}>Back to My Support Requests</button>
+          <button className="student-button student-button--quiet" type="button" onClick={() => navigate('/student/help/requests')}>{t('support.backToMyRequests')}</button>
         </div>
       ) : null}
     </SupportPage>
   )
 }
 
-const faqsByCategory = [
-  {
-    category: 'Account and Registration',
-    items: [
-      ['How do I create an account?', 'Public registration currently supports Hustler accounts. Use the Register option on the login page and complete the required account details.'],
-      ['Can I change my username?', 'Username changes are not currently available from the student dashboard. Contact support if you need help with your account identity.'],
-    ],
-  },
-  {
-    category: 'Login and Security',
-    items: [
-      ['How do I sign in?', 'Sign in with the username or email address and password associated with your account. Google sign-in is available for existing accounts linked to that Google identity.'],
-      ['Can I reset my password?', 'Password reset is not currently connected in the LMS. Do not share your password in a support request.'],
-    ],
-  },
-  {
-    category: 'Courses and Learning',
-    items: [
-      ['Where do I find course content?', 'Use My Courses to view enrolled courses. Course enrollment and lesson data are not currently connected to this account.'],
-    ],
-  },
-  {
-    category: 'Enrollments',
-    items: [
-      ['How can I enroll in a course?', 'Course enrollment and purchasing workflows are not currently available in the student dashboard.'],
-    ],
-  },
-  {
-    category: 'Assignments and Results',
-    items: [
-      ['Where are my assignments and grades?', 'Assignment and assessment results are not connected to the current account yet, so the dashboard cannot show personal results at this time.'],
-    ],
-  },
-  {
-    category: 'Certificates',
-    items: [
-      ['Where can I access certificates?', 'Certificates you earn will appear in Certificates when certificate records are available. No certificate records are currently connected.'],
-    ],
-  },
-  {
-    category: 'Purchases and Payments',
-    items: [
-      ['Where can I see purchases or invoices?', 'The LMS does not currently provide purchase, payment, or invoice records in the student dashboard.'],
-    ],
-  },
-]
-
 export function SupportFaqPage() {
+  const { t, dictionary } = useOptionalStudentLanguage()
   const [search, setSearch] = useState('')
   const normalizedSearch = search.trim().toLowerCase()
+  const faqsByCategory = dictionary.support?.faqs || []
   const categories = faqsByCategory
     .map((item) => ({
       ...item,
@@ -941,10 +925,10 @@ export function SupportFaqPage() {
     .filter((item) => item.items.length)
 
   return (
-    <SupportPage eyebrow="ANSWERS AND GUIDANCE" title="Browse FAQs">
+    <SupportPage eyebrow={t('support.faqsEyebrow')} title={t('support.cardFaqsTitle')}>
       <label className="support-faq-search">
         <Icon name="search" />
-        <input type="search" placeholder="Search common questions..." value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+        <input type="search" placeholder={t('support.faqsSearchPlaceholder')} value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
       </label>
       {categories.length ? categories.map(({ category, items }) => (
         <section className="support-faq-category" key={category}>
@@ -956,12 +940,13 @@ export function SupportFaqPage() {
             </details>
           ))}
         </section>
-      )) : <SupportEmptyState title="No matching FAQs" description="Try a different search term." />}
+      )) : <SupportEmptyState title={t('support.noMatchingFaqsTitle')} description={t('support.noMatchingFaqsDescription')} />}
     </SupportPage>
   )
 }
 
 export function FeedbackPage() {
+  const { t, formatDate, formatNumber } = useOptionalStudentLanguage()
   const [message, setMessage] = useState('')
   const [feedbackList, setFeedbackList] = useState([])
   const [loading, setLoading] = useState(true)
@@ -973,18 +958,18 @@ export function FeedbackPage() {
     setLoading(true)
     setError('')
     try {
-      const result = await feedbackRequest('/mine')
+      const result = await feedbackRequest('/mine', {}, t)
       if (isActive()) {
         setFeedbackList(Array.isArray(result.feedback) ? result.feedback : [])
       }
     } catch (requestError) {
       if (isActive()) {
-        setError(requestError instanceof Error ? requestError.message : 'Feedback could not be loaded.')
+        setError(requestError instanceof Error ? requestError.message : t('support.feedbackLoadError'))
       }
     } finally {
       if (isActive()) setLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     let active = true
@@ -995,7 +980,7 @@ export function FeedbackPage() {
   async function submitFeedback(event) {
     event.preventDefault()
     if (!message.trim()) {
-      setError('Enter feedback before submitting.')
+      setError(t('support.enterFeedbackError'))
       return
     }
     setIsSubmitting(true)
@@ -1005,25 +990,25 @@ export function FeedbackPage() {
       const result = await feedbackRequest('/', {
         method: 'POST',
         body: JSON.stringify({ message }),
-      })
+      }, t)
       setMessage('')
       if (result.feedback) {
         setFeedbackList((current) => [result.feedback, ...current])
       }
-      setNotice('Thank you! Your feedback has been submitted.')
+      setNotice(t('support.feedbackSubmitSuccess'))
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Your feedback could not be submitted.')
+      setError(requestError instanceof Error ? requestError.message : t('support.feedbackSubmitError'))
     } finally {
       setIsSubmitting(false)
     }
   }
 
   return (
-    <SupportPage eyebrow="SHARE YOUR THOUGHTS" title="Send Feedback">
-      <p className="support-page-intro">Share suggestions or feedback about the LMS with the Main Admin team.</p>
+    <SupportPage eyebrow={t('support.feedbackEyebrow')} title={t('support.cardFeedbackTitle')}>
+      <p className="support-page-intro">{t('support.feedbackIntro')}</p>
       <form className="support-form" onSubmit={submitFeedback}>
         <label>
-          Your feedback
+          {t('support.yourFeedbackLabel')}
           <textarea
             value={message}
             onChange={(event) => {
@@ -1034,23 +1019,23 @@ export function FeedbackPage() {
             minLength={1}
             maxLength={5000}
             rows={5}
-            placeholder="Tell us what is working well or what we can improve..."
+            placeholder={t('support.feedbackPlaceholder')}
             disabled={isSubmitting}
           />
         </label>
-        <span className="support-ticket-character-count">{message.length} / 5000</span>
+        <span className="support-ticket-character-count">{formatNumber(message.length)} / {formatNumber(5000)}</span>
         {error && <div className="support-notice is-error" role="alert">{error}</div>}
         {notice && <div className="support-notice is-success" role="status">{notice}</div>}
         <button className="student-button" type="submit" disabled={isSubmitting}>
-          {isSubmitting ? 'Submitting…' : 'Submit feedback'}
+          {isSubmitting ? t('common.submitting') : t('support.submitFeedbackButton')}
         </button>
       </form>
-      <section className="support-complaints-history" aria-label="Submitted feedback">
-        <h3>Your submitted feedback</h3>
+      <section className="support-complaints-history" aria-label={t('support.submittedFeedbackAria')}>
+        <h3>{t('support.submittedFeedbackHeading')}</h3>
         {loading ? (
-          <p className="support-loading" role="status">Loading your feedback…</p>
+          <p className="support-loading" role="status">{t('support.loadingFeedback')}</p>
         ) : feedbackList.length === 0 ? (
-          <p className="support-muted">You have not submitted any feedback yet.</p>
+          <p className="support-muted">{t('support.noFeedbackYet')}</p>
         ) : (
           <div className="support-ticket-list">
             {feedbackList.map((item) => {
@@ -1061,12 +1046,12 @@ export function FeedbackPage() {
                     <span className="support-ticket-row__description">{item.message}</span>
                     {latestReply && (
                       <span className="support-ticket-row__reply">
-                        Admin reply: {latestReply.message}
+                        {t('support.adminReplyPrefix')} {latestReply.message}
                       </span>
                     )}
                   </span>
                   <span className="support-ticket-row__meta">
-                    <small>{new Date(item.createdAt).toLocaleString()}</small>
+                    <small>{formatDate(item.createdAt, { dateStyle: 'medium', timeStyle: 'short' })}</small>
                   </span>
                 </article>
               )

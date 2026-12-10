@@ -9,71 +9,72 @@ import {
   updateStudentNotificationCache,
 } from './student-notifications-cache.js'
 import { STUDENT_NOTIFICATIONS_UPDATED_EVENT } from './student-notifications-events.js'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './NotificationFeed.css'
-function formatNotificationDate(value) {
-  if (!value) return 'Date unavailable'
+function formatNotificationDate(value, t, formatDate) {
+  if (!value) return t('common.dateUnavailable')
   const date = new Date(value)
   return Number.isNaN(date.getTime())
-    ? 'Date unavailable'
-    : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+    ? t('common.dateUnavailable')
+    : formatDate(date, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 function getDateGroup(value) {
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return 'Earlier'
+  if (Number.isNaN(date.getTime())) return 'earlier'
 
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const notificationDay = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-  if (notificationDay.getTime() === today.getTime()) return 'Today'
+  if (notificationDay.getTime() === today.getTime()) return 'today'
 
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
-  return notificationDay.getTime() === yesterday.getTime() ? 'Yesterday' : 'Earlier'
+  return notificationDay.getTime() === yesterday.getTime() ? 'yesterday' : 'earlier'
 }
 
-function groupByDate(notifications) {
+function groupByDate(notifications, t) {
   const groups = new Map()
   notifications.forEach((notification) => {
-    const label = getDateGroup(notification.createdAt)
-    if (!groups.has(label)) groups.set(label, [])
-    groups.get(label).push(notification)
+    const key = getDateGroup(notification.createdAt)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(notification)
   })
-  return ['Today', 'Yesterday', 'Earlier']
-    .filter((label) => groups.has(label))
-    .map((label) => ({ label, notifications: groups.get(label) }))
+  return ['today', 'yesterday', 'earlier']
+    .filter((key) => groups.has(key))
+    .map((key) => ({ key, label: t(`notifications.${key}`), notifications: groups.get(key) }))
 }
 
-function getNotificationStyle(notification) {
+function getNotificationStyle(notification, t) {
   const details = {
     independent_student_registered: {
-      typeLabel: 'Student application',
+      typeLabel: t('notifications.types.independent_student_registered'),
       typeTone: 'application',
-      priorityLabel: 'Action needed',
+      priorityLabel: t('notifications.priorities.actionNeeded'),
       priorityTone: 'high',
     },
     independent_student_approved: {
-      typeLabel: 'Account approved',
+      typeLabel: t('notifications.types.independent_student_approved'),
       typeTone: 'success',
-      priorityLabel: 'Informational',
+      priorityLabel: t('notifications.priorities.informational'),
       priorityTone: 'low',
     },
     independent_student_rejected: {
-      typeLabel: 'Application update',
+      typeLabel: t('notifications.types.independent_student_rejected'),
       typeTone: 'attention',
-      priorityLabel: 'Review',
+      priorityLabel: t('notifications.priorities.review'),
       priorityTone: 'medium',
     },
     assignment_human_review_requested: {
-      typeLabel: 'Assignment re-evaluation',
+      typeLabel: t('notifications.types.assignment_human_review_requested'),
       typeTone: 'attention',
-      priorityLabel: 'Action needed',
+      priorityLabel: t('notifications.priorities.actionNeeded'),
       priorityTone: 'high',
     },
   }[notification.type] || {
-    typeLabel: 'Notification',
+    typeLabel: t('notifications.types.notification'),
     typeTone: 'neutral',
-    priorityLabel: 'Normal',
+    priorityLabel: t('notifications.priorities.normal'),
     priorityTone: 'normal',
   }
   if (notification.type === 'independent_student_registered' && notification.actionCompleted) {
@@ -84,13 +85,13 @@ function getNotificationStyle(notification) {
 
   const priority = String(suppliedPriority).toLowerCase()
   if (priority.includes('urgent') || priority.includes('high')) {
-    return { ...details, priorityLabel: 'High priority', priorityTone: 'high' }
+    return { ...details, priorityLabel: t('notifications.priorities.high'), priorityTone: 'high' }
   }
   if (priority.includes('medium')) {
-    return { ...details, priorityLabel: 'Medium priority', priorityTone: 'medium' }
+    return { ...details, priorityLabel: t('notifications.priorities.medium'), priorityTone: 'medium' }
   }
   if (priority.includes('low')) {
-    return { ...details, priorityLabel: 'Low priority', priorityTone: 'low' }
+    return { ...details, priorityLabel: t('notifications.priorities.low'), priorityTone: 'low' }
   }
   return details
 }
@@ -131,6 +132,7 @@ export default function NotificationFeed({
   onUnreadCountChange,
   limit,
 }) {
+  const { t, formatDate } = useOptionalStudentLanguage()
   const studentUserId = role === 'student' ? getCurrentStudentNotificationUserId() : ''
   const cachedNotifications = role === 'student'
     ? getCachedStudentNotifications(studentUserId)
@@ -154,7 +156,7 @@ export default function NotificationFeed({
         const auth = savedAuth ? JSON.parse(savedAuth) : null
         if (auth?.user?.role !== role || typeof auth.token !== 'string') {
           onLogout()
-          throw new Error('Your session has ended. Please sign in again.')
+          throw new Error(t('common.sessionEnded'))
         }
         const fetchData = async () => {
           const requestOptions = {
@@ -170,11 +172,11 @@ export default function NotificationFeed({
           const result = await response.json()
           if (response.status === 401 || response.status === 403) {
             onLogout()
-            throw new Error('Your session has ended. Please sign in again.')
+            throw new Error(t('common.sessionEnded'))
           }
-          if (!response.ok) throw new Error(result.message || 'Unable to load notifications.')
+          if (!response.ok) throw new Error(result.message || t('notifications.unableToLoad'))
           if (!Array.isArray(result.notifications)) {
-            throw new Error('The server returned invalid notifications.')
+            throw new Error(t('notifications.invalidList'))
           }
           const unreadCount = Number.isSafeInteger(result.unreadCount) && result.unreadCount >= 0
             ? result.unreadCount
@@ -191,7 +193,7 @@ export default function NotificationFeed({
         onUnreadCountChange?.(data.unreadCount)
       } catch (loadError) {
         if (active && loadError.name !== 'AbortError') {
-          setError(loadError instanceof Error ? loadError.message : 'Unable to load notifications.')
+          setError(loadError instanceof Error ? loadError.message : t('notifications.unableToLoad'))
         }
       } finally {
         if (active && !controller.signal.aborted) setLoading(false)
@@ -209,7 +211,7 @@ export default function NotificationFeed({
       controller.abort()
       if (role === 'student') window.removeEventListener(STUDENT_NOTIFICATIONS_UPDATED_EVENT, refresh)
     }
-  }, [onLogout, onUnreadCountChange, role, refreshToken, studentUserId])
+  }, [onLogout, onUnreadCountChange, role, refreshToken, studentUserId, t])
 
   useEffect(() => {
     if (role !== 'student') return undefined
@@ -248,7 +250,7 @@ export default function NotificationFeed({
       const auth = savedAuth ? JSON.parse(savedAuth) : null
       if (auth?.user?.role !== role || typeof auth.token !== 'string') {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t('common.sessionEnded'))
       }
       const response = await fetchWithAuth(
         `${API_BASE_URL}/notifications/${encodeURIComponent(notificationId)}/read`,
@@ -263,13 +265,13 @@ export default function NotificationFeed({
       try {
         result = await response.json()
       } catch {
-        throw new Error('The server returned an invalid response.')
+        throw new Error(t('notifications.invalidResponseError'))
       }
       if (response.status === 401 || response.status === 403) {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t('common.sessionEnded'))
       }
-      if (!response.ok) throw new Error(result.message || 'Unable to update notification status.')
+      if (!response.ok) throw new Error(result.message || t('notifications.statusUpdateError'))
     } catch (markError) {
       setNotifications((current) => current.map((notification) => (
         notification.id === notificationId ? { ...notification, isRead: false } : notification
@@ -283,7 +285,7 @@ export default function NotificationFeed({
           unreadCount: current.unreadCount + 1,
         }))
       }
-      setReadError(markError instanceof Error ? markError.message : 'Unable to update notification status.')
+      setReadError(markError instanceof Error ? markError.message : t('notifications.statusUpdateError'))
     } finally {
       setMarkingReadId('')
     }
@@ -291,13 +293,13 @@ export default function NotificationFeed({
 
   const isMainAdmin = role === 'main_admin'
   if (loading && !notifications.length) {
-    return <p className={`notification-feed__message${isMainAdmin ? ' notification-feed__message--admin' : ''}`} role="status">Loading notifications…</p>
+    return <p className={`notification-feed__message${isMainAdmin ? ' notification-feed__message--admin' : ''}`} role="status">{t('notifications.loadingFeed')}</p>
   }
   if (error && !notifications.length) {
     return <p className={`notification-feed__message is-error${isMainAdmin ? ' notification-feed__message--admin' : ''}`} role="alert">{error}</p>
   }
   if (!loading && !error && !notifications.length) {
-    return <p className="notification-feed__message">{role === 'student' ? 'No notifications yet.' : 'You’re all caught up. There are no notifications yet.'}</p>
+    return <p className="notification-feed__message">{role === 'student' ? t('notifications.noNotificationsYet') : t('notifications.caughtUpEmpty')}</p>
   }
 
   if (isMainAdmin) {
@@ -308,15 +310,15 @@ export default function NotificationFeed({
       <div className="notification-feed notification-feed--admin">
         {error && <p className="notification-feed__message is-error" role="alert">{error}</p>}
         {readError && <p className="notification-feed__read-error" role="alert">{readError}</p>}
-        {groupByDate(visibleNotifications).map((group) => (
-          <section className="notification-feed__group" key={group.label}>
+        {groupByDate(visibleNotifications, t).map((group) => (
+          <section className="notification-feed__group" key={group.key}>
             <div className="notification-feed__group-heading">
               <h2>{group.label}</h2>
               <span>{group.notifications.length}</span>
             </div>
             <div className="notification-feed__group-list">
               {group.notifications.map((notification) => {
-                const style = getNotificationStyle(notification)
+                const style = getNotificationStyle(notification, t)
                 return (
                   <article
                     className={`notification-feed__item notification-feed__item--${style.typeTone}${notification.isRead ? '' : ' is-unread'}`}
@@ -329,7 +331,7 @@ export default function NotificationFeed({
                       <div className="notification-feed__title-row">
                         <h3>{notification.title}</h3>
                         <span className={`notification-feed__read-status${notification.isRead ? '' : ' is-unread'}`}>
-                          {notification.isRead ? 'Read' : 'Unread'}
+                          {notification.isRead ? t('notifications.readLabel') : t('notifications.unreadLabel')}
                         </span>
                       </div>
                       <div className="notification-feed__badges">
@@ -339,7 +341,7 @@ export default function NotificationFeed({
                         )}
                       </div>
                       <p>{notification.message}</p>
-                      <time dateTime={notification.createdAt}>{formatNotificationDate(notification.createdAt)}</time>
+                      <time dateTime={notification.createdAt}>{formatNotificationDate(notification.createdAt, t, formatDate)}</time>
                     </div>
                     <div className="notification-feed__actions">
                       {!notification.isRead && (
@@ -349,7 +351,7 @@ export default function NotificationFeed({
                           disabled={Boolean(markingReadId)}
                           onClick={() => markAsRead(notification.id)}
                         >
-                          {markingReadId === notification.id ? 'Marking…' : 'Mark as read'}
+                          {markingReadId === notification.id ? t('notifications.marking') : t('notifications.markAsRead')}
                         </button>
                       )}
                       {notification.type === 'independent_student_registered' && (
@@ -358,7 +360,7 @@ export default function NotificationFeed({
                           className="notification-feed__action"
                           onClick={() => onOpenApprovals?.(notification.metadata?.studentId)}
                         >
-                          Review application
+                          {t('notifications.reviewApplication')}
                         </button>
                       )}
                     </div>
@@ -396,16 +398,16 @@ export default function NotificationFeed({
               <div className="notification-feed__student-heading">
                 <h3>{notification.title}</h3>
                 <span className={`notification-feed__read-status${notification.isRead ? ' is-read' : ' is-unread'}`}>
-                  {notification.isRead ? 'Read' : 'Unread'}
+                  {notification.isRead ? t('notifications.readLabel') : t('notifications.unreadLabel')}
                 </span>
               </div>
             ) : <h3>{notification.title}</h3>}
             <p>{notification.message}</p>
-            <time dateTime={notification.createdAt || undefined}>{formatNotificationDate(notification.createdAt)}</time>
+            <time dateTime={notification.createdAt || undefined}>{formatNotificationDate(notification.createdAt, t, formatDate)}</time>
           </div>
           {role === 'main_admin' && notification.type === 'independent_student_registered' && (
             <button type="button" className="notification-feed__action" onClick={onOpenApprovals}>
-              Review application
+              {t('notifications.reviewApplication')}
             </button>
           )}
         </article>
