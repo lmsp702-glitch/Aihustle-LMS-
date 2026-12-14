@@ -135,25 +135,19 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
 
-_gmail_user = os.getenv("GMAIL_USER", "").strip()
-_gmail_app_password = os.getenv("GMAIL_APP_PASSWORD", "")
-_email_from = os.getenv("EMAIL_FROM", "").strip()
-_configured_email_host = os.getenv("EMAIL_HOST", "").strip()
-
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
-EMAIL_HOST = _configured_email_host or (
-    "smtp.gmail.com" if _gmail_user and _gmail_app_password else ""
-)
-EMAIL_PORT = int((os.getenv("EMAIL_PORT") or "587").strip())
-EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in {"1", "true", "yes"}
-EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() in {"1", "true", "yes"}
-EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "").strip() or _gmail_user
-EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "") or _gmail_app_password
+EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.hostinger.com").strip()
+EMAIL_PORT = int((os.getenv("EMAIL_PORT") or "465").strip())
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "False").lower() in {"1", "true", "yes"}
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "True").lower() in {"1", "true", "yes"}
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "tech@aihustle.in").strip()
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
 DEFAULT_FROM_EMAIL = (
-    os.getenv("DEFAULT_FROM_EMAIL", "").strip() or _email_from or EMAIL_HOST_USER
+    os.getenv("DEFAULT_FROM_EMAIL", "").strip()
+    or "AIHustle <tech@aihustle.in>"
 )
 EMAIL_FROM_NAME = (
-    os.getenv("EMAIL_FROM_NAME", "").strip() or "AIHustle LMS"
+    os.getenv("EMAIL_FROM_NAME", "").strip() or "AIHustle"
 )
 SUPPORT_EMAIL = (
     os.getenv("SUPPORT_EMAIL", "").strip()
