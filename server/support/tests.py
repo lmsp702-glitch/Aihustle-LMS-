@@ -261,6 +261,9 @@ class SupportAndComplaintsTests(SimpleTestCase):
         self.assertEqual(mail.outbox[0].to, ["support@aihustle.example"])
         self.assertEqual(mail.outbox[0].reply_to, ["alice@example.com"])
         self.assertIn("Cannot access module video", mail.outbox[0].subject)
+        self.assertIn("AIHustle Support", mail.outbox[0].alternatives[0][0])
+        self.assertEqual(mail.outbox[0].alternatives[0][1], "text/html")
+        self.assertIn("The lesson video fails to load", mail.outbox[0].body)
 
         complaint_db_id = body["complaint"]["id"]
         admin_list = self.client.get(
@@ -298,7 +301,7 @@ class SupportAndComplaintsTests(SimpleTestCase):
         self.assertEqual(len(mine_res.json()["complaints"][0]["replies"]), 1)
 
     @patch(
-        "support.services.EmailMessage.send",
+        "support.services.EmailMultiAlternatives.send",
         side_effect=smtplib.SMTPException("SMTP unavailable"),
     )
     def test_email_support_saves_request_when_smtp_fails(self, mock_send):

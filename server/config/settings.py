@@ -151,8 +151,12 @@ EMAIL_FROM_NAME = (
 )
 SUPPORT_EMAIL = (
     os.getenv("SUPPORT_EMAIL", "").strip()
-    or os.getenv("ADMIN_EMAIL", "").strip()
-    or DEFAULT_FROM_EMAIL
+    or os.getenv("EMAIL_FROM", "").strip()
+    or (
+        DEFAULT_FROM_EMAIL.rsplit("<", 1)[1].rstrip(">")
+        if "<" in DEFAULT_FROM_EMAIL and ">" in DEFAULT_FROM_EMAIL
+        else DEFAULT_FROM_EMAIL
+    )
 )
 EMAIL_TIMEOUT = int((os.getenv("EMAIL_TIMEOUT") or "15").strip())
 

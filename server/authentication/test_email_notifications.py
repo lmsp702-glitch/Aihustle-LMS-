@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
 from pymongo.errors import DuplicateKeyError
@@ -36,6 +37,14 @@ class EmailNotificationTests(SimpleTestCase):
         events.insert_one.assert_called_once()
         self.assertEqual(events.update_one.call_args.args[1]["$set"]["status"], "sent")
         email_class.return_value.send.assert_called_once_with(fail_silently=False)
+        self.assertEqual(
+            email_class.call_args.kwargs["from_email"],
+            settings.DEFAULT_FROM_EMAIL,
+        )
+        self.assertEqual(
+            email_class.call_args.kwargs["reply_to"],
+            [settings.SUPPORT_EMAIL],
+        )
 
     def test_previously_sent_event_does_not_send_a_duplicate(self):
         events = MagicMock()
@@ -60,6 +69,41 @@ class EmailNotificationTests(SimpleTestCase):
             {"status": "sent", "sent": True, "alreadyProcessed": True},
         )
         email_class.assert_not_called()
+
+    def test_previously_failed_event_can_be_retried(self):
+        events = MagicMock()
+        events.insert_one.side_effect = DuplicateKeyError("duplicate")
+        events.find_one.return_value = {"status": "failed"}
+        events.update_one.return_value.matched_count = 1
+        with patch("authentication.email_notifications._validate_email_configuration"), patch(
+            "authentication.email_notifications.collection", return_value=events
+        ), patch(
+            "authentication.email_notifications.EmailMultiAlternatives"
+        ) as email_class, patch(
+            "authentication.email_notifications.render_to_string",
+            return_value="<p>Notification</p>",
+        ):
+            email_class.return_value.send.return_value = 1
+            result = _send_once(
+                event_key="account-approved:student-2",
+                recipient="student@example.com",
+                subject="Approved",
+                template="unused.html",
+                context={},
+                text_body="Approved",
+            )
+
+        self.assertEqual(result, {"status": "sent", "sent": True})
+        self.assertEqual(events.update_one.call_count, 2)
+        self.assertEqual(
+            events.update_one.call_args_list[0].args[0]["status"],
+            "failed",
+        )
+        self.assertEqual(
+            events.update_one.call_args_list[0].args[1]["$set"]["status"],
+            "sending",
+        )
+        email_class.return_value.send.assert_called_once_with(fail_silently=False)
 
     def test_all_notification_templates_render_with_their_expected_fields(self):
         base = {

@@ -55,11 +55,24 @@ def _send_once(*, event_key, recipient, subject, template, context, text_body):
         })
     except DuplicateKeyError:
         existing = events.find_one({"_id": event_id}) or {}
-        return {
-            "status": existing.get("status", "sending"),
-            "sent": existing.get("status") == "sent",
-            "alreadyProcessed": True,
-        }
+        if existing.get("status") == "failed":
+            claim = events.update_one(
+                {"_id": event_id, "status": "failed"},
+                {"$set": {"status": "sending", "updatedAt": now}},
+            )
+            if claim.matched_count != 1:
+                existing = events.find_one({"_id": event_id}) or {}
+                return {
+                    "status": existing.get("status", "sending"),
+                    "sent": existing.get("status") == "sent",
+                    "alreadyProcessed": True,
+                }
+        else:
+            return {
+                "status": existing.get("status", "sending"),
+                "sent": existing.get("status") == "sent",
+                "alreadyProcessed": True,
+            }
 
     try:
         message = EmailMultiAlternatives(
@@ -67,6 +80,11 @@ def _send_once(*, event_key, recipient, subject, template, context, text_body):
             body=text_body,
             from_email=settings.DEFAULT_FROM_EMAIL,
             to=[recipient],
+            reply_to=[settings.SUPPORT_EMAIL],
+            headers={
+                "Precedence": "transaction",
+                "X-Auto-Response-Suppress": "All",
+            },
         )
         message.attach_alternative(render_to_string(template, context), "text/html")
         sent_count = message.send(fail_silently=False)
@@ -112,6 +130,10 @@ def _send_once(*, event_key, recipient, subject, template, context, text_body):
             extra={"event_key": event_key},
         )
         return {"status": "sent_unrecorded", "sent": True}
+    logger.info(
+        "Email notification accepted by SMTP.",
+        extra={"event_key": event_key},
+    )
     return {"status": "sent", "sent": True}
 
 

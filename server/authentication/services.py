@@ -363,6 +363,10 @@ def send_registration_email_code(email):
         )
         sent_count = message.send(fail_silently=False)
     except (OSError, smtplib.SMTPException, BadHeaderError) as exc:
+        logger.warning(
+            "Registration verification email was not accepted (error type %s).",
+            type(exc).__name__,
+        )
         challenges.delete_one(
             {"email": normalized_email, "challenge_id": challenge_id}
         )
@@ -376,6 +380,7 @@ def send_registration_email_code(email):
         raise EmailVerificationDeliveryError(
             "The verification email could not be sent."
         )
+    logger.info("Registration verification email accepted by SMTP.")
     return EMAIL_VERIFICATION_RESEND_DELAY.seconds
 
 

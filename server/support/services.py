@@ -10,7 +10,8 @@ import smtplib
 from bson import Binary, ObjectId
 from bson.errors import InvalidId
 from django.conf import settings
-from django.core.mail import BadHeaderError, EmailMessage
+from django.core.mail import BadHeaderError, EmailMultiAlternatives
+from django.template.loader import render_to_string
 
 from core.mongodb import collection
 
@@ -306,12 +307,19 @@ def _validate_support_email_config(recipient):
 
 def _send_email_message(*, to_email, subject, body, reply_to=None):
     _validate_support_email_config(to_email)
-    message = EmailMessage(
+    message = EmailMultiAlternatives(
         subject=subject,
         body=body,
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[to_email],
-        reply_to=[reply_to] if reply_to else None,
+        reply_to=[reply_to or settings.SUPPORT_EMAIL],
+    )
+    message.attach_alternative(
+        render_to_string(
+            "authentication/emails/support_message.html",
+            {"body": body, "logo_url": settings.AIHUSTLE_LOGO_URL},
+        ),
+        "text/html",
     )
     try:
         sent_count = message.send(fail_silently=False)
