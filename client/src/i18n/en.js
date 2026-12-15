@@ -94,6 +94,7 @@ const en = {
     assignments: 'Assignments',
     results: 'Grades & Results',
     resources: 'Learning Resources',
+    mockInterview: 'Mock Interview',
     certificates: 'Certificates',
     referrals: 'My Referrals',
     settings: 'Settings',

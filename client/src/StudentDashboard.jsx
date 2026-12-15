@@ -44,6 +44,9 @@ import {
 import { disableVideoTextTracks } from './video-playback.js'
 import { createAttentionCheckSchedule, getAttentionCheckCopy } from './video-attention-checks.js'
 import StudentProfile from './StudentProfile.jsx'
+import MockInterviewDashboard from './MockInterviewDashboard.jsx'
+import MockInterviewSetup from './MockInterviewSetup.jsx'
+import MockInterviewReview from './MockInterviewReview.jsx'
 import './StudentDashboard.css'
 
 const studentCertificateCache = new Map()
@@ -209,6 +212,7 @@ const navigation = [
   { key: 'nav.assignments', icon: 'check', path: '/student/assignments' },
   { key: 'nav.results', icon: 'chart', path: '/student/results' },
   { key: 'nav.resources', icon: 'folder', path: '/student/resources' },
+  { key: 'nav.mockInterview', icon: 'mic', path: '/student/mock-interview' },
   { key: 'nav.certificates', icon: 'award', path: '/student/certificates' },
   { key: 'nav.referrals', icon: 'users', path: '/student/referrals' },
   { key: 'nav.settings', icon: 'settings', path: '/student/settings' },
@@ -267,6 +271,7 @@ function Icon({ name, size = 19 }) {
     layoutDashboard: <><rect x="3" y="3" width="7" height="9" rx="1" /><rect x="14" y="3" width="7" height="5" rx="1" /><rect x="14" y="12" width="7" height="9" rx="1" /><rect x="3" y="16" width="7" height="5" rx="1" /></>,
     bookOpen: <><path d="M12 7v14" /><path d="M3 18V5a1 1 0 0 1 1-1h4a4 4 0 0 1 4 4 4 4 0 0 1 4-4h4a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-4a4 4 0 0 0-4 2 4 4 0 0 0-4-2H4a1 1 0 0 1-1-1Z" /></>,
     file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8m-8 4h8" /></>,
+    mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" /></>,
     play: <><circle cx="12" cy="12" r="9" /><path d="m10 8 6 4-6 4z" /></>,
     clipboardCheck: <><rect x="8" y="4" width="8" height="4" rx="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="m9 14 2 2 4-4" /></>,
     chartNoAxesCombined: <><path d="M3 3v18h18" /><path d="m19 9-5 5-4-4-5 5" /></>,
@@ -8747,7 +8752,10 @@ function StudentDashboardInner({
   const visibleNavigation = user?.studentType === 'independent'
     ? navigation
     : navigation.filter((item) => item.path !== '/student/referrals')
-  const currentPage = visibleNavigation.find((item) => item.path === location.pathname)
+  const currentPage = visibleNavigation.find((item) => (
+    item.path === location.pathname
+    || (item.path === '/student/mock-interview' && location.pathname.startsWith('/student/mock-interview/'))
+  ))
   const isCourseLearningPage = /^\/student\/course\/[^/]+\/learn$/.test(location.pathname)
   const isResultsPage = location.pathname === '/student/results'
   const isHelpPage = location.pathname.startsWith('/student/help')
@@ -8766,6 +8774,7 @@ function StudentDashboardInner({
       'nav.assignments': 'clipboardCheck',
       'nav.results': 'chartNoAxesCombined',
       'nav.resources': 'folderOpen',
+      'nav.mockInterview': 'mic',
       'nav.certificates': 'award',
       'nav.referrals': 'users',
       'nav.profile': 'userRound',
@@ -9275,6 +9284,9 @@ function StudentDashboardInner({
               <Route path="/student/resources" element={
                 <StudentResourcesPage onLogout={onLogout} />
               } />
+              <Route path="/student/mock-interview" element={<MockInterviewDashboard />} />
+              <Route path="/student/mock-interview/setup" element={<MockInterviewSetup />} />
+              <Route path="/student/mock-interview/review" element={<MockInterviewReview />} />
               <Route path="/student/certificates" element={
                 <StudentCertificatesPage onLogout={onLogout} />
               } />

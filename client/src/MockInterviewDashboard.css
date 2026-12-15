@@ -1,0 +1,400 @@
+.mock-interview {
+  display: grid;
+  gap: 20px;
+  color: #27332f;
+}
+
+.mock-interview__hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  min-height: 337px;
+  align-items: center;
+  gap: 36px;
+  padding: 29px 33px 24px;
+  border: 1px solid #d9d2c1;
+  border-radius: 15px;
+  background:
+    radial-gradient(circle at 82% 12%, rgba(250, 217, 140, 0.23), transparent 29%),
+    radial-gradient(circle at 75% 92%, rgba(179, 218, 201, 0.32), transparent 34%),
+    #f1eee2;
+  box-shadow: 0 2px 8px rgba(45, 53, 47, 0.025);
+}
+
+.mock-interview__hero-copy {
+  min-width: 0;
+}
+
+.mock-interview__eyebrow {
+  display: block;
+  margin-bottom: 10px;
+  color: #3d7569;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.15em;
+}
+
+.mock-interview__hero h1 {
+  margin: 0 0 8px;
+  color: #25312d;
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 760;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+}
+
+.mock-interview__hero-copy > p {
+  max-width: 665px;
+  margin: 0;
+  color: #59645f;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.mock-interview__features {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 11px;
+  margin: 22px 0 23px;
+}
+
+.mock-interview__feature {
+  display: flex;
+  width: 92px;
+  min-height: 83px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 7px;
+  border: 1px solid #e3ded2;
+  border-radius: 13px;
+  background: rgba(255, 253, 247, 0.86);
+  text-align: center;
+}
+
+.mock-interview__feature > span {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border-radius: 10px;
+  background: #e8f0e9;
+  color: #4f9986;
+}
+
+.mock-interview__feature:nth-child(2) > span {
+  background: #e2f1ed;
+  color: #3e927f;
+}
+
+.mock-interview__feature:nth-child(3) > span {
+  background: #f4e8d4;
+  color: #c78533;
+}
+
+.mock-interview__feature:nth-child(4) > span {
+  background: #e6f1e9;
+  color: #4e9984;
+}
+
+.mock-interview__feature strong {
+  color: #39443f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.mock-interview__start {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px solid #d3aa41;
+  border-radius: 999px;
+  background: #f4cd65;
+  color: #2c302d;
+  font-size: 13px;
+  font-weight: 750;
+  text-decoration: none;
+  box-shadow: 0 5px 12px rgba(190, 145, 43, 0.13);
+  transition: transform 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+
+.mock-interview__start:hover {
+  background: #f6d473;
+  box-shadow: 0 7px 16px rgba(190, 145, 43, 0.2);
+  transform: translateY(-1px);
+}
+
+.mock-interview__start:focus-visible {
+  outline: 3px solid rgba(79, 153, 134, 0.28);
+  outline-offset: 3px;
+}
+
+.mock-interview__start--hero {
+  position: absolute;
+  top: 68.5%;
+  left: calc(33px + 401px + 18px);
+  translate: 0 -50%;
+  min-height: 49px;
+  padding: 0 22px;
+}
+
+.mock-interview__illustration {
+  display: grid;
+  width: 290px;
+  height: 245px;
+  place-items: center;
+  justify-self: end;
+}
+
+.mock-interview__illustration svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.mock-interview__stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.mock-interview__stat {
+  display: flex;
+  min-height: 91px;
+  align-items: center;
+  gap: 14px;
+  padding: 17px 21px;
+  border: 1px solid #dcd5c5;
+  border-radius: 15px;
+  background: #fffdf8;
+  box-shadow: 0 2px 6px rgba(45, 53, 47, 0.025);
+}
+
+.mock-interview__stat-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 10px;
+  background: #e7f1e9;
+  color: #459a84;
+}
+
+.mock-interview__stat:nth-child(3) .mock-interview__stat-icon {
+  background: #f7efd9;
+  color: #b48625;
+}
+
+.mock-interview__stat:nth-child(4) .mock-interview__stat-icon {
+  background: #f6e9db;
+  color: #b94f36;
+}
+
+.mock-interview__stat div {
+  display: grid;
+  gap: 7px;
+}
+
+.mock-interview__stat div > span {
+  color: #59635e;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.mock-interview__stat strong {
+  color: #27332f;
+  font-size: 25px;
+  line-height: 1;
+}
+
+.mock-interview__lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(340px, 1fr);
+  gap: 20px;
+}
+
+.mock-interview__panel {
+  min-height: 286px;
+  padding: 24px 28px;
+  border: 1px solid #ddd5c5;
+  border-radius: 15px;
+  background: #fffdf8;
+  box-shadow: 0 2px 7px rgba(45, 53, 47, 0.025);
+}
+
+.mock-interview__panel-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #4d9986;
+}
+
+.mock-interview__panel-title h2 {
+  margin: 0;
+  color: #27332f;
+  font-size: 18px;
+  font-weight: 720;
+  letter-spacing: -0.015em;
+}
+
+.mock-interview__empty {
+  display: flex;
+  min-height: 219px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-top: 13px;
+  text-align: center;
+}
+
+.mock-interview__empty-art {
+  position: relative;
+  display: grid;
+  width: 72px;
+  height: 68px;
+  place-items: center;
+  color: #9cb6a8;
+}
+
+.mock-interview__empty-art::before {
+  content: "";
+  position: absolute;
+  width: 56px;
+  height: 57px;
+  border: 2px solid #9eb9ab;
+  border-radius: 8px;
+  background: #f8faf5;
+}
+
+.mock-interview__empty-art svg {
+  position: relative;
+  z-index: 1;
+  margin-top: 5px;
+}
+
+.mock-interview__empty-art span {
+  position: absolute;
+  z-index: 2;
+  right: 3px;
+  bottom: 1px;
+  display: grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  border: 2px solid #fffdf8;
+  border-radius: 50%;
+  background: #f2c660;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.mock-interview__empty h3 {
+  margin: 6px 0 5px;
+  color: #29352f;
+  font-size: 17px;
+}
+
+.mock-interview__empty p {
+  margin: 0 0 13px;
+  color: #65706b;
+  font-size: 12px;
+}
+
+.mock-interview__start--small {
+  min-height: 39px;
+  padding: 0 27px;
+  font-size: 12px;
+}
+
+.mock-interview__how ol {
+  display: grid;
+  gap: 15px;
+  margin: 21px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mock-interview__how li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.mock-interview__how li > span {
+  display: grid;
+  width: 35px;
+  height: 35px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #d3dfd7;
+  border-radius: 50%;
+  background: #edf4ee;
+  color: #35413c;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.mock-interview__how li p {
+  margin: 5px 0 0;
+  color: #4f5b56;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 980px) {
+  .mock-interview__hero {
+    grid-template-columns: minmax(0, 1fr) 250px;
+    gap: 20px;
+  }
+
+  .mock-interview__illustration {
+    width: 250px;
+  }
+
+  .mock-interview__start--hero {
+    position: static;
+    translate: none;
+  }
+
+  .mock-interview__stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mock-interview__lower {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .mock-interview__hero {
+    grid-template-columns: 1fr;
+    padding: 25px 22px;
+  }
+
+  .mock-interview__illustration {
+    width: min(290px, 100%);
+    justify-self: center;
+  }
+
+  .mock-interview__features {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mock-interview__feature {
+    width: auto;
+  }
+
+  .mock-interview__stats {
+    grid-template-columns: 1fr;
+  }
+
+  .mock-interview__panel {
+    padding: 21px;
+  }
+}

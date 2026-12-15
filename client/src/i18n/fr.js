@@ -94,6 +94,7 @@ const fr = {
     assignments: 'Devoirs',
     results: 'Notes et résultats',
     resources: 'Ressources d’apprentissage',
+    mockInterview: 'Entretien fictif',
     certificates: 'Certificats',
     referrals: 'Mes parrainages',
     settings: 'Paramètres',
