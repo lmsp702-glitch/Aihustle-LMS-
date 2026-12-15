@@ -28,6 +28,8 @@ VALID_ROLES = {"main_admin", "college_admin", "student"}
 EMAIL_VERIFICATION_TTL = timedelta(minutes=10)
 EMAIL_VERIFICATION_RESEND_DELAY = timedelta(seconds=60)
 EMAIL_VERIFICATION_MAX_ATTEMPTS = 5
+PASSWORD_RESET_TTL = timedelta(minutes=15)
+PASSWORD_RESET_RESEND_DELAY = timedelta(seconds=60)
 
 
 class EmailVerificationConfigurationError(Exception):
@@ -42,6 +44,14 @@ class EmailVerificationRateLimitError(Exception):
     def __init__(self, retry_after_seconds):
         self.retry_after_seconds = retry_after_seconds
         super().__init__("Please wait before requesting another verification code.")
+
+
+class PasswordResetDeliveryError(Exception):
+    pass
+
+
+class PasswordResetTokenError(ValueError):
+    pass
 
 
 class HustlerAccessDenied(ValueError):
@@ -286,6 +296,135 @@ def _formatted_email_sender():
     if "<" in from_email and ">" in from_email:
         return from_email
     return f"{settings.EMAIL_FROM_NAME.strip() or 'AIHustle LMS'} <{from_email}>"
+
+
+def _password_reset_token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def request_password_reset(email):
+    _validate_email_configuration()
+
+    normalized_email = email.strip().lower()
+    users = collection("users")
+    user = users.find_one({"email": normalized_email})
+    if not user:
+        return
+
+    reset_tokens = collection("password_reset_tokens")
+    reset_tokens.create_index("email", unique=True, name="password_reset_email_unique")
+    reset_tokens.create_index(
+        "expires_at",
+        expireAfterSeconds=0,
+        name="password_reset_expiry",
+    )
+    now = datetime.now(timezone.utc)
+    previous = reset_tokens.find_one({"email": normalized_email})
+    if previous and previous.get("sent_at"):
+        sent_at = previous["sent_at"]
+        if sent_at.tzinfo is None:
+            sent_at = sent_at.replace(tzinfo=timezone.utc)
+        if (now - sent_at).total_seconds() < PASSWORD_RESET_RESEND_DELAY.total_seconds():
+            return
+
+    token = secrets.token_urlsafe(32)
+    token_hash = _password_reset_token_hash(token)
+    reset_tokens.update_one(
+        {"email": normalized_email},
+        {
+            "$set": {
+                "email": normalized_email,
+                "token_hash": token_hash,
+                "sent_at": now,
+                "expires_at": now + PASSWORD_RESET_TTL,
+            },
+            "$unset": {"used_at": ""},
+        },
+        upsert=True,
+    )
+    reset_url = (
+        f"{settings.FRONTEND_URL}/reset-password"
+        f"?token={token}"
+    )
+    try:
+        message = EmailMultiAlternatives(
+            subject="Reset your password | AIHustle LMS",
+            body=(
+                "We received a request to reset your AIHustle LMS password.\n\n"
+                f"Reset your password using this link: {reset_url}\n\n"
+                "This link expires in 15 minutes and can only be used once. "
+                "If you did not request a password reset, you can safely ignore "
+                "this email."
+            ),
+            from_email=_formatted_email_sender(),
+            to=[normalized_email],
+            reply_to=[settings.SUPPORT_EMAIL],
+            headers={
+                "Precedence": "transaction",
+                "X-Auto-Response-Suppress": "All",
+            },
+        )
+        message.attach_alternative(
+            render_to_string(
+                "authentication/emails/password_reset.html",
+                {
+                    "logo_url": settings.AIHUSTLE_LOGO_URL,
+                    "reset_url": reset_url,
+                },
+            ),
+            "text/html",
+        )
+        if message.send(fail_silently=False) != 1:
+            raise PasswordResetDeliveryError(
+                "The password reset email could not be sent."
+            )
+    except PasswordResetDeliveryError:
+        reset_tokens.delete_one({"email": normalized_email, "token_hash": token_hash})
+        raise
+    except (OSError, smtplib.SMTPException, BadHeaderError) as exc:
+        reset_tokens.delete_one({"email": normalized_email, "token_hash": token_hash})
+        logger.warning(
+            "Password reset email was not accepted (error type %s).",
+            type(exc).__name__,
+        )
+        raise PasswordResetDeliveryError(
+            "The password reset email could not be sent."
+        ) from exc
+
+
+def is_password_reset_token_valid(token):
+    now = datetime.now(timezone.utc)
+    return collection("password_reset_tokens").find_one(
+        {
+            "token_hash": _password_reset_token_hash(token),
+            "expires_at": {"$gt": now},
+            "used_at": {"$exists": False},
+        }
+    ) is not None
+
+
+def reset_password_with_token(token, password):
+    now = datetime.now(timezone.utc)
+    reset = collection("password_reset_tokens").find_one_and_update(
+        {
+            "token_hash": _password_reset_token_hash(token),
+            "expires_at": {"$gt": now},
+            "used_at": {"$exists": False},
+        },
+        {"$set": {"used_at": now}},
+    )
+    if not reset:
+        raise PasswordResetTokenError(
+            "This password reset link is invalid or has expired."
+        )
+    result = collection("users").update_one(
+        {"email": reset["email"]},
+        {"$set": {"password_hash": make_password(password)}},
+    )
+    if result.matched_count != 1:
+        raise PasswordResetTokenError(
+            "This password reset link is invalid or has expired."
+        )
 
 
 def send_registration_email_code(email):

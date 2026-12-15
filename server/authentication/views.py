@@ -23,6 +23,9 @@ from authentication.serializers import (
     RegistrationEmailSerializer,
     RegistrationPendingSerializer,
     ReferralCodeSerializer,
+    PasswordResetRequestSerializer,
+    PasswordResetSerializer,
+    PasswordResetTokenSerializer,
     UsernameAvailabilitySerializer,
 )
 from authentication.services import (
@@ -36,9 +39,14 @@ from authentication.services import (
     create_privileged_user,
     send_registration_email_code,
     verify_registration_email_code,
+    request_password_reset,
+    is_password_reset_token_valid,
+    reset_password_with_token,
     EmailVerificationConfigurationError,
     EmailVerificationDeliveryError,
     EmailVerificationRateLimitError,
+    PasswordResetDeliveryError,
+    PasswordResetTokenError,
     HustlerAccessDenied,
     HustlerAccountNotFound,
     GoogleHustlerAccountConflict,
@@ -391,6 +399,70 @@ class RegistrationEmailVerifyView(GenericAPIView):
                 "emailVerificationToken": token,
             }
         )
+
+
+class ForgotPasswordView(GenericAPIView):
+    serializer_class = PasswordResetRequestSerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            request_password_reset(serializer.validated_data["email"])
+        except EmailVerificationConfigurationError as exc:
+            return Response(
+                {"message": str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except PasswordResetDeliveryError as exc:
+            return Response(
+                {"message": str(exc)},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response(
+            {
+                "message": (
+                    "If an account with that email address exists, we've sent "
+                    "password reset instructions."
+                )
+            }
+        )
+
+
+class ResetPasswordTokenValidateView(GenericAPIView):
+    serializer_class = PasswordResetTokenSerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        serializer = self.get_serializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        if not is_password_reset_token_valid(serializer.validated_data["token"]):
+            return Response(
+                {"message": "This password reset link is invalid or has expired."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({"valid": True})
+
+
+class ResetPasswordView(GenericAPIView):
+    serializer_class = PasswordResetSerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            reset_password_with_token(
+                serializer.validated_data["token"],
+                serializer.validated_data["password"],
+            )
+        except PasswordResetTokenError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": "Your password has been successfully reset."})
 
 
 class DashboardSessionView(GenericAPIView):

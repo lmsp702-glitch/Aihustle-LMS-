@@ -93,6 +93,36 @@ class RegistrationEmailCodeSerializer(RegistrationEmailSerializer):
     code = serializers.RegexField(r"^\d{6}$", max_length=6)
 
 
+class PasswordResetRequestSerializer(RegistrationEmailSerializer):
+    pass
+
+
+class PasswordResetTokenSerializer(serializers.Serializer):
+    token = serializers.CharField(max_length=128, trim_whitespace=True)
+
+
+class PasswordResetSerializer(PasswordResetTokenSerializer):
+    password = serializers.CharField(
+        min_length=8,
+        max_length=72,
+        write_only=True,
+        trim_whitespace=False,
+    )
+    confirmPassword = serializers.CharField(
+        min_length=8,
+        max_length=72,
+        write_only=True,
+        trim_whitespace=False,
+    )
+
+    def validate(self, attrs):
+        if attrs["password"] != attrs["confirmPassword"]:
+            raise serializers.ValidationError(
+                {"confirmPassword": "Passwords do not match."}
+            )
+        return attrs
+
+
 class ReferralCodeSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=64, trim_whitespace=True)
 

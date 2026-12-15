@@ -9,8 +9,11 @@ from authentication.views import (
     RefreshView,
     RegisterView,
     DashboardSessionView,
+    ForgotPasswordView,
     RegistrationEmailSendView,
     RegistrationEmailVerifyView,
+    ResetPasswordTokenValidateView,
+    ResetPasswordView,
     UsernameAvailabilityView,
 )
 
@@ -28,6 +31,13 @@ urlpatterns = [
         RegistrationEmailVerifyView.as_view(),
         name="registration-email-verify",
     ),
+    path("forgot-password", ForgotPasswordView.as_view(), name="forgot-password"),
+    path(
+        "reset-password/validate",
+        ResetPasswordTokenValidateView.as_view(),
+        name="reset-password-validate",
+    ),
+    path("reset-password", ResetPasswordView.as_view(), name="reset-password"),
     path("dashboard/<str:role>", DashboardSessionView.as_view(), name="dashboard-session"),
     path("google/register", GoogleRegistrationView.as_view(), name="google-register"),
     re_path(r"^google/?$", GoogleLoginView.as_view(), name="google-login"),

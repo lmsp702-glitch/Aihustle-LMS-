@@ -115,10 +115,20 @@ _frontend_origins = [
     ).split(",")
     if origin.strip() and origin.strip() != "*"
 ]
-FRONTEND_URL = (
-    os.getenv("FRONTEND_URL", "").strip().rstrip("/")
-    or (_frontend_origins[0].rstrip("/") if _frontend_origins else "http://localhost:5173")
-)
+_configured_frontend_url = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+if _configured_frontend_url:
+    FRONTEND_URL = _configured_frontend_url
+elif os.getenv("VERCEL_ENV", "").strip().lower() == "production":
+    FRONTEND_URL = next(
+        (origin.rstrip("/") for origin in _frontend_origins if origin.startswith("https://")),
+        "https://aihustle-lms.vercel.app",
+    )
+else:
+    FRONTEND_URL = (
+        _frontend_origins[0].rstrip("/")
+        if _frontend_origins
+        else "http://localhost:5173"
+    )
 FRONTEND_LOGIN_URL = (
     os.getenv("FRONTEND_LOGIN_URL", "").strip()
     or f"{FRONTEND_URL}/"
