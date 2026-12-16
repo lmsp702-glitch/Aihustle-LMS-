@@ -17,8 +17,13 @@ import {
 } from './course-video-language.js'
 import {
   createAttentionQuestionTranslations,
+  getAttentionCheckValidationError,
+  getAttentionQuestionValidationError,
   getAttentionQuestionVersion,
-  isValidAttentionQuestionForLanguages,
+  isAttentionQuestionSelectedForLanguage,
+  serializeAttentionQuestionsByLanguage,
+  splitAttentionQuestionsByLanguage,
+  updateAttentionQuestionPlaybackSelection,
   updateAttentionQuestionVersion,
 } from './video-attention-checks.js'
 import './AdminCourseManagement.css'
@@ -227,29 +232,57 @@ function newModule(index) {
 }
 
 function emptyAttentionCheck() {
-  return { enabled: false, questionsDuringVideo: 1, minIntervalSeconds: 120, maxIntervalSeconds: 300, questions: [] }
+  return {
+    enabled: false,
+    questionsDuringVideo: 1,
+    minIntervalSeconds: 120,
+    maxIntervalSeconds: 300,
+    questionsByLanguage: { en: [], fr: [] },
+    unassignedQuestions: [],
+  }
 }
 
 function attentionCheckDraft(attentionCheck) {
-  const questions = attentionCheck?.questions || []
+  const {
+    questions: savedQuestions = [],
+    questionsByLanguage,
+    unassignedQuestions = [],
+    ...settings
+  } = attentionCheck || {}
+  const questions = savedQuestions || []
   const legacySelection = attentionCheck?.enabled === true
     && attentionCheck.questionsDuringVideo === undefined
     && questions.every((question) => question.selectedForPlayback === undefined)
+  const languageQuestionCount = ['en', 'fr'].reduce(
+    (count, language) => count + (questionsByLanguage?.[language]?.length || 0),
+    0,
+  )
+  const normalizedQuestions = questions.map((question) => ({
+    ...question,
+    _id: question._id || question.questionId || newMongoId(),
+    _localId: question._localId || question._id || localKey(),
+    selectedForPlayback: question.selectedForPlayback === true || legacySelection,
+  }))
+  const splitQuestions = questionsByLanguage ? null : splitAttentionQuestionsByLanguage(normalizedQuestions)
+  const independentQuestionLists = questionsByLanguage
+    ? Object.fromEntries(['en', 'fr'].map((language) => [
+      language,
+      (questionsByLanguage[language] || []).map((question) => ({
+        ...question,
+        options: [...(question.options || [])],
+        correctOptionIndices: [...(question.correctOptionIndices || [])],
+        translations: { ...(question.translations || {}) },
+      })),
+    ]))
+    : { en: splitQuestions.en, fr: splitQuestions.fr }
   return {
     ...emptyAttentionCheck(),
-    ...attentionCheck,
-    questionsDuringVideo: attentionCheck?.questionsDuringVideo ?? Math.max(1, questions.length),
-    questions: questions.map((question) => ({
-      ...question,
-      _id: question._id || question.questionId || newMongoId(),
-      _localId: question._localId || question._id || localKey(),
-      ...getAttentionQuestionVersion(question, 'en'),
-      translations: {
-        ...(question.translations || {}),
-        en: getAttentionQuestionVersion(question, 'en'),
-      },
-      selectedForPlayback: question.selectedForPlayback === true || legacySelection,
-    })),
+    ...settings,
+    questionsDuringVideo: attentionCheck?.questionsDuringVideo ?? Math.max(1, questions.length || languageQuestionCount),
+    questionsByLanguage: independentQuestionLists,
+    unassignedQuestions: questionsByLanguage
+      ? unassignedQuestions.map((question) => ({ ...question }))
+      : splitQuestions.unassigned,
   }
 }
 
@@ -266,6 +299,7 @@ function emptyContentItem(type) {
         timeLimitMinutes: 30,
         requiredForCertificate: true,
         questions: [],
+        questionsByLanguage: { fr: [] },
       },
     }
   }
@@ -310,43 +344,40 @@ function emptyQuestion() {
   return { _localId: localKey(), prompt: '', type: 'multiple-choice', options: ['', ''], correctOptionIndices: [0], marks: 1 }
 }
 
-function emptyAttentionQuestion() {
+function cloneQuizQuestion(question) {
+  return {
+    ...question,
+    options: [...(question.options || [])],
+    correctOptionIndices: [...(question.correctOptionIndices || [])],
+  }
+}
+
+function emptyAttentionQuestion(language) {
+  const id = newMongoId()
   const english = { prompt: '', options: ['', ''], correctOptionIndices: [0], explanation: '' }
   return {
-    _id: newMongoId(),
+    _id: id,
+    _sourceId: id,
     _localId: localKey(),
     ...english,
     type: 'multiple-choice',
     selectedForPlayback: false,
-    translations: { en: english },
+    _draftLanguages: [language],
+    translations: { [language]: english },
   }
 }
 
-function serializeAttentionCheck(attentionCheck, lesson) {
-  const languages = getCourseVideoLanguages(lesson)
+function serializeAttentionCheck(attentionCheck) {
   return {
     enabled: attentionCheck.enabled,
     questionsDuringVideo: Number(attentionCheck.questionsDuringVideo),
     minIntervalSeconds: Number(attentionCheck.minIntervalSeconds),
     maxIntervalSeconds: Number(attentionCheck.maxIntervalSeconds),
-    questions: (attentionCheck.questions || []).map((question) => ({
-      ...(question._id ? { _id: question._id } : {}),
-      prompt: question.prompt,
-      type: question.type || 'multiple-choice',
-      options: question.options,
-      correctOptionIndices: question.correctOptionIndices || [],
-      explanation: question.explanation || '',
-      selectedForPlayback: question.selectedForPlayback === true,
-      translations: Object.fromEntries(languages.map((language) => {
-        const translation = getAttentionQuestionVersion(question, language)
-        return [language, {
-          prompt: translation.prompt,
-          options: translation.options,
-          correctOptionIndices: translation.correctOptionIndices,
-          explanation: translation.explanation,
-        }]
-      })),
-    })),
+    questions: serializeAttentionQuestionsByLanguage(
+      attentionCheck.questionsByLanguage || { en: [], fr: [] },
+      newMongoId,
+      attentionCheck.unassignedQuestions || [],
+    ),
   }
 }
 
@@ -489,6 +520,17 @@ function serializeCourse(course, status = course.status) {
         marks: Number(question.marks) || 1,
         explanation: question.explanation || '',
       })),
+      questionsByLanguage: {
+        fr: (quiz.questionsByLanguage?.fr || []).map((question) => ({
+          ...(question._id ? { _id: question._id } : {}),
+          prompt: question.prompt,
+          type: question.type || 'multiple-choice',
+          options: question.options || [],
+          correctOptionIndices: question.correctOptionIndices || [],
+          marks: Number(question.marks) || 1,
+          explanation: question.explanation || '',
+        })),
+      },
     })),
     status,
     modules: course.modules.map((module) => ({
@@ -522,7 +564,7 @@ function serializeCourse(course, status = course.status) {
           text: cue.text,
         })),
         requiredForCertificate: lesson.requiredForCertificate !== false,
-        attentionCheck: serializeAttentionCheck(lesson.attentionCheck || emptyAttentionCheck(), lesson),
+        attentionCheck: serializeAttentionCheck(lesson.attentionCheck || emptyAttentionCheck()),
         resources: lesson.resources.map((resource) => ({
           ...(resource._id ? { _id: resource._id } : {}),
           title: resource.title,
@@ -591,7 +633,7 @@ function serializeCourse(course, status = course.status) {
             endTimeMs: cue.endTimeMs,
             text: cue.text,
           })),
-          attentionCheck: serializeAttentionCheck(item.attentionCheck || emptyAttentionCheck(), item),
+          attentionCheck: serializeAttentionCheck(item.attentionCheck || emptyAttentionCheck()),
         } : {}),
         ...(item.quiz ? { quiz: serializeModuleQuiz(item.quiz, item.requiredForCertificate !== false) } : {}),
         order: index,
@@ -601,6 +643,15 @@ function serializeCourse(course, status = course.status) {
 }
 
 function serializeModuleQuiz(quiz, requiredForCertificate = quiz.requiredForCertificate !== false) {
+  const serializeQuestion = (question) => ({
+    ...(question._id ? { _id: question._id } : {}),
+    prompt: question.prompt,
+    type: question.type || 'multiple-choice',
+    options: question.options,
+    correctOptionIndices: question.correctOptionIndices || [],
+    marks: Number(question.marks) || 1,
+    explanation: question.explanation || '',
+  })
   return {
     ...(quiz._id ? { _id: quiz._id } : {}),
     title: quiz.title,
@@ -608,14 +659,12 @@ function serializeModuleQuiz(quiz, requiredForCertificate = quiz.requiredForCert
     maxAttempts: Number(quiz.maxAttempts) || 3,
     timeLimitMinutes: normalizeQuizDurationMinutes(quiz.timeLimitMinutes),
     requiredForCertificate,
-    questions: (quiz.questions || []).filter((question) => question.prompt.trim()).map((question) => ({
-      ...(question._id ? { _id: question._id } : {}),
-      prompt: question.prompt,
-      type: question.type || 'multiple-choice',
-      options: question.options,
-      correctOptionIndices: question.correctOptionIndices || [],
-      marks: Number(question.marks) || 1,
-    })),
+    questions: (quiz.questions || []).filter((question) => question.prompt.trim()).map(serializeQuestion),
+    questionsByLanguage: {
+      fr: (quiz.questionsByLanguage?.fr || [])
+        .filter((question) => question.prompt.trim())
+        .map(serializeQuestion),
+    },
   }
 }
 
@@ -1486,8 +1535,10 @@ export default function AdminCourseManagement({ onLogout }) {
   const [contentItemSaveError, setContentItemSaveError] = useState('')
   const [videoVersionLanguage, setVideoVersionLanguage] = useState('en')
   const [attentionQuestionLanguage, setAttentionQuestionLanguage] = useState('en')
+  const [quizQuestionLanguage, setQuizQuestionLanguage] = useState('en')
   const [contentDrag, setContentDrag] = useState(null)
   const [aiQuestionCount, setAiQuestionCount] = useState(5)
+  const [quizQuestionCounts, setQuizQuestionCounts] = useState({ en: 5, fr: 5 })
   const [aiDifficulty, setAiDifficulty] = useState('intermediate')
   const [aiQuestionTypes, setAiQuestionTypes] = useState(['multiple-choice'])
   const [aiLessonContent, setAiLessonContent] = useState('')
@@ -2043,7 +2094,14 @@ export default function AdminCourseManagement({ onLogout }) {
         ...(type === 'video-lesson' ? { _id: existing._id || newMongoId() } : {}),
         resources: [...(existing.resources || [])],
         ...(type === 'video-lesson' ? { attentionCheck: attentionCheckDraft(existing.attentionCheck) } : {}),
-        quiz: existing.quiz ? { ...existing.quiz, questions: existing.quiz.questions.map((question) => ({ ...question, options: [...question.options], correctOptionIndices: [...question.correctOptionIndices] })) } : undefined,
+        quiz: existing.quiz ? {
+          ...existing.quiz,
+          questions: (existing.quiz.questions || []).map(cloneQuizQuestion),
+          questionsByLanguage: {
+            ...(existing.quiz.questionsByLanguage || {}),
+            fr: (existing.quiz.questionsByLanguage?.fr || []).map(cloneQuizQuestion),
+          },
+        } : undefined,
       }
       : emptyContentItem(type)
     setActiveContentEditor({ moduleIndex, itemIndex })
@@ -2059,6 +2117,8 @@ export default function AdminCourseManagement({ onLogout }) {
     }
     setAiLessonContent(module.contentItems.filter((item) => item.type === 'video-lesson' || item.type === 'note').map((item) => item.content || '').filter(Boolean).join('\n\n'))
     setAiQuestionCount(5)
+    setQuizQuestionLanguage('en')
+    setQuizQuestionCounts({ en: 5, fr: 5 })
     setAiDifficulty('intermediate')
     setAiQuestionTypes(['multiple-choice'])
     setQuizGenerationStatus('')
@@ -2128,7 +2188,15 @@ export default function AdminCourseManagement({ onLogout }) {
       }
     }
     if (contentDraft.type === 'quiz') {
-      const questions = contentDraft.quiz.questions.filter((question) => question.prompt.trim())
+      const questionSets = [
+        ['en', contentDraft.quiz.questions || []],
+        ['fr', contentDraft.quiz.questionsByLanguage?.fr || []],
+      ]
+      const questions = questionSets.flatMap(([language, languageQuestions]) => (
+        languageQuestions
+          .filter((question) => question.prompt.trim())
+          .map((question) => ({ ...question, language }))
+      ))
       const validQuestions = questions.filter((question) => (
         question.options.length >= 2 &&
         question.options.length <= 10 &&
@@ -2137,7 +2205,11 @@ export default function AdminCourseManagement({ onLogout }) {
         (question.type === 'multiple-select' || question.correctOptionIndices.length === 1) &&
         new Set(question.correctOptionIndices).size === question.correctOptionIndices.length &&
         question.correctOptionIndices.every((index) => question.options[index]?.trim()) &&
-        (question.type !== 'true-false' || (question.options.length === 2 && question.options[0] === 'True' && question.options[1] === 'False'))
+        (question.type !== 'true-false' || (
+          question.options.length === 2
+          && question.options[0] === (question.language === 'fr' ? 'Vrai' : 'True')
+          && question.options[1] === (question.language === 'fr' ? 'Faux' : 'False')
+        ))
       ))
       if (!validQuestions.length || validQuestions.length !== questions.length) {
         setPanelError('Add at least one valid question. Finish or remove any incomplete questions before saving.')
@@ -2145,23 +2217,12 @@ export default function AdminCourseManagement({ onLogout }) {
       }
     }
     if (contentDraft.type === 'video-lesson') {
-      const { enabled, questionsDuringVideo, minIntervalSeconds, maxIntervalSeconds, questions } = contentDraft.attentionCheck
-      const validIntervals = Number.isInteger(Number(minIntervalSeconds))
-        && Number(minIntervalSeconds) >= 10
-        && Number(minIntervalSeconds) <= 7200
-        && Number.isInteger(Number(maxIntervalSeconds))
-        && Number(maxIntervalSeconds) >= Number(minIntervalSeconds)
-        && Number(maxIntervalSeconds) <= 7200
-      const validQuestionCount = Number.isInteger(Number(questionsDuringVideo))
-        && Number(questionsDuringVideo) >= 1
-        && Number(questionsDuringVideo) <= 100
-      const requiredQuestionLanguages = getCourseVideoLanguages(contentDraft)
-      const validQuestions = questions.every((question) => {
-        return isValidAttentionQuestionForLanguages(question, requiredQuestionLanguages)
-      })
-      const selectedQuestionCount = questions.filter((question) => question.selectedForPlayback).length
-      if (!validIntervals || !validQuestionCount || (enabled && selectedQuestionCount !== Number(questionsDuringVideo)) || !validQuestions) {
-        setPanelError('Configure valid intervals, select the configured number of playback questions, and finish or remove incomplete English or French question versions.')
+      const attentionCheckError = getAttentionCheckValidationError(
+        contentDraft.attentionCheck,
+        getCourseVideoLanguages(contentDraft),
+      )
+      if (attentionCheckError) {
+        setPanelError(attentionCheckError)
         return
       }
     }
@@ -2171,7 +2232,15 @@ export default function AdminCourseManagement({ onLogout }) {
       title: contentDraft.title.trim(),
       _localId: contentDraft._localId || localKey(),
       ...(contentDraft.type === 'quiz' ? {
-        quiz: { ...contentDraft.quiz, title: contentDraft.title.trim(), questions: contentDraft.quiz.questions.filter((question) => question.prompt.trim()) },
+        quiz: {
+          ...contentDraft.quiz,
+          title: contentDraft.title.trim(),
+          questions: (contentDraft.quiz.questions || []).filter((question) => question.prompt.trim()),
+          questionsByLanguage: {
+            ...(contentDraft.quiz.questionsByLanguage || {}),
+            fr: (contentDraft.quiz.questionsByLanguage?.fr || []).filter((question) => question.prompt.trim()),
+          },
+        },
       } : {}),
       ...(contentDraft.type === 'video-lesson' ? {
         attentionCheck: {
@@ -2255,6 +2324,8 @@ export default function AdminCourseManagement({ onLogout }) {
   async function generateQuizQuestions() {
     if (quizGenerationActive.current) return
     const generationEditor = activeContentEditor
+    const language = quizQuestionLanguage
+    const questionCount = Number(quizQuestionCounts[language])
     if (!aiLessonContent.trim()) {
       setPanelError('Add lesson content for the AI to use when generating questions.')
       return
@@ -2270,9 +2341,23 @@ export default function AdminCourseManagement({ onLogout }) {
       setQuizGenerationStatus('Starting Gemini question generation…')
     }
     try {
-      const questions = await fetchGeneratedQuestions(aiLessonContent, Number(aiQuestionCount), generationEditor)
+      const questions = await fetchGeneratedQuestions(aiLessonContent, questionCount, generationEditor, language)
       if (activeContentEditorRef.current !== generationEditor) return
-      setContentDraft((current) => ({ ...current, quiz: { ...current.quiz, questions: [...current.quiz.questions, ...questions] } }))
+      setContentDraft((current) => {
+        const existingQuestions = language === 'fr'
+          ? current.quiz.questionsByLanguage?.fr || []
+          : current.quiz.questions || []
+        const nextQuestions = [...existingQuestions, ...questions]
+        return {
+          ...current,
+          quiz: language === 'fr'
+            ? {
+              ...current.quiz,
+              questionsByLanguage: { ...(current.quiz.questionsByLanguage || {}), fr: nextQuestions },
+            }
+            : { ...current.quiz, questions: nextQuestions },
+        }
+      })
     } catch (generationError) {
       if (activeContentEditorRef.current === generationEditor) {
         setPanelError(generationError instanceof Error ? generationError.message : 'Quiz questions could not be generated.')
@@ -2394,33 +2479,55 @@ export default function AdminCourseManagement({ onLogout }) {
         attentionQuestionLanguage,
       )
       if (activeContentEditorRef.current !== generationEditor) return
+      const generatedQuestions = questions.map((question, questionIndex) => {
+        const type = question.type || 'multiple-choice'
+        if (!['multiple-choice', 'multiple-select', 'true-false'].includes(type)) {
+          throw new Error(`Generated ${videoLanguageLabels[attentionQuestionLanguage]} question ${questionIndex + 1} has an unsupported question type. No questions were added; please retry.`)
+        }
+        const translations = createAttentionQuestionTranslations(question, attentionQuestionLanguage)
+        const version = translations[attentionQuestionLanguage]
+        const english = attentionQuestionLanguage === 'en'
+          ? version
+          : { prompt: '', options: [], correctOptionIndices: [], explanation: '' }
+        const validationQuestion = {
+          ...question,
+          ...english,
+          type,
+          selectedForPlayback: false,
+          _draftLanguages: [attentionQuestionLanguage],
+          translations,
+        }
+        const validationError = getAttentionQuestionValidationError(
+          validationQuestion,
+          [attentionQuestionLanguage],
+          { [attentionQuestionLanguage]: questionIndex + 1, default: questionIndex + 1 },
+        )
+        if (validationError) {
+          throw new Error(`Generated ${videoLanguageLabels[attentionQuestionLanguage]} question ${questionIndex + 1} is incomplete: ${validationError}`)
+        }
+        const id = newMongoId()
+        return {
+          ...question,
+          _id: id,
+          _sourceId: id,
+          _localId: question._localId || localKey(),
+          ...english,
+          type,
+          selectedForPlayback: false,
+          translations,
+        }
+      })
       setContentDraft((current) => ({
         ...current,
         attentionCheck: {
           ...current.attentionCheck,
-          questions: [
-            ...current.attentionCheck.questions,
-            ...questions.map((question) => {
-              const translations = createAttentionQuestionTranslations(
-                question,
-                attentionQuestionLanguage,
-                getCourseVideoLanguages(contentDraft),
-              )
-              const english = translations.en || {
-                prompt: '',
-                options: question.type === 'true-false' ? ['True', 'False'] : ['', ''],
-                correctOptionIndices: [],
-                explanation: '',
-              }
-              return {
-                ...question,
-                _id: newMongoId(),
-                ...(attentionQuestionLanguage === 'en' ? translations.en : english),
-                translations,
-                selectedForPlayback: false,
-              }
-            }),
-          ],
+          questionsByLanguage: {
+            ...current.attentionCheck.questionsByLanguage,
+            [attentionQuestionLanguage]: [
+              ...current.attentionCheck.questionsByLanguage[attentionQuestionLanguage],
+              ...generatedQuestions,
+            ],
+          },
         },
       }))
     } catch (generationError) {
@@ -3135,7 +3242,20 @@ export default function AdminCourseManagement({ onLogout }) {
 
   function renderContentStep() {
     const attentionQuestionCount = Number(contentDraft?.attentionCheck?.questionsDuringVideo)
+    const quizQuestions = quizQuestionLanguage === 'fr'
+      ? contentDraft?.quiz?.questionsByLanguage?.fr || []
+      : contentDraft?.quiz?.questions || []
     const selectedLanguageVersion = getCourseVideoLanguageVersion(contentDraft, videoVersionLanguage)
+    const visibleAttentionQuestionEntries = contentDraft?.attentionCheck?.questionsByLanguage?.[attentionQuestionLanguage]
+      ?.map((question, questionIndex) => ({ question, questionIndex }))
+      || []
+    const selectedQuestionCount = visibleAttentionQuestionEntries.filter(({ question }) => (
+      isAttentionQuestionSelectedForLanguage(question, attentionQuestionLanguage)
+    )).length
+    const playbackQuestionCount = Number(contentDraft?.attentionCheck?.questionsDuringVideo)
+    const isPlaybackSelectionLimitReached = Number.isInteger(playbackQuestionCount)
+      && playbackQuestionCount > 0
+      && selectedQuestionCount >= playbackQuestionCount
     const isAttentionQuestionCountValid = Number.isInteger(attentionQuestionCount)
       && attentionQuestionCount >= 1
       && attentionQuestionCount <= 100
@@ -3154,14 +3274,36 @@ export default function AdminCourseManagement({ onLogout }) {
       setTranscriptUploadError('')
     }
     const updateQuiz = (field, value) => setContentDraft((current) => ({ ...current, quiz: { ...current.quiz, [field]: value } }))
+    const updateQuizQuestions = (language, questions) => setContentDraft((current) => ({
+      ...current,
+      quiz: language === 'fr'
+        ? {
+          ...current.quiz,
+          questionsByLanguage: { ...(current.quiz.questionsByLanguage || {}), fr: questions },
+        }
+        : { ...current.quiz, questions },
+    }))
     const updateQuestion = (questionIndex, field, value) => setContentDraft((current) => ({
       ...current,
       quiz: {
         ...current.quiz,
-        questions: current.quiz.questions.map((question, index) => index === questionIndex ? { ...question, [field]: value } : question),
+        ...(quizQuestionLanguage === 'fr'
+          ? {
+            questionsByLanguage: {
+              ...(current.quiz.questionsByLanguage || {}),
+              fr: (current.quiz.questionsByLanguage?.fr || []).map((question, index) => (
+                index === questionIndex ? { ...question, [field]: value } : question
+              )),
+            },
+          }
+          : {
+            questions: (current.quiz.questions || []).map((question, index) => (
+              index === questionIndex ? { ...question, [field]: value } : question
+            )),
+          }),
       },
     }))
-    const addQuestion = () => updateQuiz('questions', [...contentDraft.quiz.questions, emptyQuestion()])
+    const addQuestion = () => updateQuizQuestions(quizQuestionLanguage, [...quizQuestions, emptyQuestion()])
     const updateAttentionCheck = (field, value) => setContentDraft((current) => ({
       ...current,
       attentionCheck: { ...current.attentionCheck, [field]: value },
@@ -3170,19 +3312,38 @@ export default function AdminCourseManagement({ onLogout }) {
       ...current,
       attentionCheck: {
         ...current.attentionCheck,
-        questions: current.attentionCheck.questions.map((question, index) => (
-          index === questionIndex
-            ? ['type', 'selectedForPlayback'].includes(field)
-              ? { ...question, [field]: value }
-              : updateAttentionQuestionVersion(question, attentionQuestionLanguage, field, value)
-            : question
-        )),
+        questionsByLanguage: {
+          ...current.attentionCheck.questionsByLanguage,
+          [attentionQuestionLanguage]: current.attentionCheck.questionsByLanguage[attentionQuestionLanguage].map((question, index) => (
+            index === questionIndex
+              ? field === 'selectedForPlayback'
+                ? updateAttentionQuestionPlaybackSelection(question, attentionQuestionLanguage, value)
+                : field === 'type'
+                  ? { ...question, [field]: value }
+                  : updateAttentionQuestionVersion(question, attentionQuestionLanguage, field, value)
+              : question
+          )),
+        },
       },
     }))
-    const addAttentionQuestion = () => updateAttentionCheck(
-      'questions',
-      [...contentDraft.attentionCheck.questions, emptyAttentionQuestion()],
-    )
+    const removeAttentionQuestion = (questionIndex) => setContentDraft((current) => ({
+      ...current,
+      attentionCheck: {
+        ...current.attentionCheck,
+        questionsByLanguage: {
+          ...current.attentionCheck.questionsByLanguage,
+          [attentionQuestionLanguage]: current.attentionCheck.questionsByLanguage[attentionQuestionLanguage]
+            .filter((_, index) => index !== questionIndex),
+        },
+      },
+    }))
+    const addAttentionQuestion = () => updateAttentionCheck('questionsByLanguage', {
+      ...contentDraft.attentionCheck.questionsByLanguage,
+      [attentionQuestionLanguage]: [
+        ...contentDraft.attentionCheck.questionsByLanguage[attentionQuestionLanguage],
+        emptyAttentionQuestion(attentionQuestionLanguage),
+      ],
+    })
     const typeLabels = {
       'video-lesson': 'Video lesson',
       quiz: 'Quiz',
@@ -3473,14 +3634,14 @@ export default function AdminCourseManagement({ onLogout }) {
                           {quizGenerationStatus && <p className="ac-quiz-generation-status" role="status">{quizGenerationStatus}</p>}
                           <h5 className="ac-manual-quiz-heading">Questions (optional)</h5>
                           <p className="ac-manual-quiz-help">Choose exactly {contentDraft.attentionCheck.questionsDuringVideo} question{Number(contentDraft.attentionCheck.questionsDuringVideo) === 1 ? '' : 's'} for playback. Review generated questions or add and edit questions manually. Correct answers are not sent to students.</p>
-                          <p className="ac-manual-quiz-help">Selected for playback: {contentDraft.attentionCheck.questions.filter((question) => question.selectedForPlayback).length} / {contentDraft.attentionCheck.questionsDuringVideo}</p>
+                          <p className="ac-manual-quiz-help">Selected for playback: {selectedQuestionCount} / {contentDraft.attentionCheck.questionsDuringVideo}</p>
                           <div className="ac-quiz-question-list">
-                            {contentDraft.attentionCheck.questions.map((question, questionIndex) => {
+                            {visibleAttentionQuestionEntries.map(({ question, questionIndex }, visibleQuestionIndex) => {
                               const version = getAttentionQuestionVersion(question, attentionQuestionLanguage)
                               return (
                               <section className="ac-quiz-question" key={question._localId || question._id || questionIndex}>
-                                <div className="ac-quiz-question__top"><strong>Question {questionIndex + 1}</strong><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete attention question ${questionIndex + 1}`} onClick={() => updateAttentionCheck('questions', contentDraft.attentionCheck.questions.filter((_, index) => index !== questionIndex))}>×</button></div>
-                                <label className="ac-ai-quiz__types"><input type="checkbox" checked={question.selectedForPlayback} onChange={(event) => updateAttentionQuestion(questionIndex, 'selectedForPlayback', event.target.checked)} />Use this question during video playback</label>
+                                <div className="ac-quiz-question__top"><strong>Question {visibleQuestionIndex + 1}</strong><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete attention question ${visibleQuestionIndex + 1}`} onClick={() => removeAttentionQuestion(questionIndex)}>×</button></div>
+                                <label className="ac-ai-quiz__types"><input type="checkbox" checked={isAttentionQuestionSelectedForLanguage(question, attentionQuestionLanguage)} disabled={!isAttentionQuestionSelectedForLanguage(question, attentionQuestionLanguage) && isPlaybackSelectionLimitReached} onChange={(event) => updateAttentionQuestion(questionIndex, 'selectedForPlayback', event.target.checked)} />Use this question during video playback</label>
                                 <label className="ac-field"><span>Question type</span><select value={question.type} onChange={(event) => {
                                   const nextType = event.target.value
                                   const options = nextType === 'true-false'
@@ -3496,7 +3657,7 @@ export default function AdminCourseManagement({ onLogout }) {
                                     ? event.target.checked ? [...version.correctOptionIndices, optionIndex] : version.correctOptionIndices.filter((selectedIndex) => selectedIndex !== optionIndex)
                                     : [optionIndex]
                                   updateAttentionQuestion(questionIndex, 'correctOptionIndices', selected)
-                                }} /><input aria-label={`Attention question ${questionIndex + 1}, ${videoLanguageLabels[attentionQuestionLanguage]} option ${optionIndex + 1}`} value={option} disabled={question.type === 'true-false'} onChange={(event) => updateAttentionQuestion(questionIndex, 'options', version.options.map((entry, index) => index === optionIndex ? event.target.value : entry))} /><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" disabled={question.type === 'true-false' || version.options.length <= 2} aria-label={`Remove option ${optionIndex + 1}`} onClick={() => {
+                                }} /><input aria-label={`Attention question ${visibleQuestionIndex + 1}, ${videoLanguageLabels[attentionQuestionLanguage]} option ${optionIndex + 1}`} value={option} disabled={question.type === 'true-false'} onChange={(event) => updateAttentionQuestion(questionIndex, 'options', version.options.map((entry, index) => index === optionIndex ? event.target.value : entry))} /><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" disabled={question.type === 'true-false' || version.options.length <= 2} aria-label={`Remove option ${optionIndex + 1}`} onClick={() => {
                                   updateAttentionQuestion(questionIndex, 'options', version.options.filter((_, index) => index !== optionIndex))
                                   updateAttentionQuestion(questionIndex, 'correctOptionIndices', version.correctOptionIndices.filter((index) => index !== optionIndex).map((index) => index > optionIndex ? index - 1 : index))
                                 }}>×</button></label>)}
@@ -3540,7 +3701,8 @@ export default function AdminCourseManagement({ onLogout }) {
                         <section className="ac-ai-quiz">
                           <h5>AI Generate Quiz</h5>
                           <label className="ac-field"><span>Lesson content for question generation</span><textarea rows="3" maxLength="20000" value={aiLessonContent} onChange={(event) => setAiLessonContent(event.target.value)} placeholder="Paste or edit lesson content for the AI to use." /></label>
-                          <div className="ac-form-columns"><label className="ac-field"><span>Questions</span><input type="number" min="1" max="20" value={aiQuestionCount} onChange={(event) => setAiQuestionCount(event.target.value)} /></label><label className="ac-field"><span>Difficulty</span><select value={aiDifficulty} onChange={(event) => setAiDifficulty(event.target.value)}>{Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
+                          <label className="ac-field"><span>Question Language</span><select value={quizQuestionLanguage} onChange={(event) => setQuizQuestionLanguage(event.target.value)}><option value="en">English</option><option value="fr">French</option></select></label>
+                          <div className="ac-form-columns"><label className="ac-field"><span>Questions</span><input type="number" min="1" max="20" value={quizQuestionCounts[quizQuestionLanguage]} onChange={(event) => setQuizQuestionCounts((current) => ({ ...current, [quizQuestionLanguage]: event.target.value }))} /></label><label className="ac-field"><span>Difficulty</span><select value={aiDifficulty} onChange={(event) => setAiDifficulty(event.target.value)}>{Object.entries(difficultyLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
                           <div className="ac-ai-quiz__types"><span>Question types</span>{[['multiple-choice', 'MCQ'], ['multiple-select', 'Multiple select'], ['true-false', 'True / False']].map(([value, label]) => <label key={value}><input type="checkbox" checked={aiQuestionTypes.includes(value)} onChange={(event) => setAiQuestionTypes((current) => event.target.checked ? [...current, value] : current.filter((type) => type !== value))} />{label}</label>)}</div>
                           <button type="button" className="ac-button ac-button--outline" disabled={isGeneratingQuiz} onClick={generateQuizQuestions}>{isGeneratingQuiz ? 'Generating…' : 'Generate questions'}</button>
                           {quizGenerationStatus && <p className="ac-quiz-generation-status" role="status">{quizGenerationStatus}</p>}
@@ -3548,18 +3710,20 @@ export default function AdminCourseManagement({ onLogout }) {
                         <h5 className="ac-manual-quiz-heading">Manual questions (optional)</h5>
                         <p className="ac-manual-quiz-help">Generate questions above or add them manually. Review and edit any questions before saving; the quiz needs at least one valid question.</p>
                         <div className="ac-quiz-question-list">
-                          {contentDraft.quiz.questions.map((question, questionIndex) => (
+                          {quizQuestions.map((question, questionIndex) => (
                             <section className="ac-quiz-question" key={question._localId || question._id || questionIndex}>
-                              <div className="ac-quiz-question__top"><strong>Question {questionIndex + 1}</strong><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete question ${questionIndex + 1}`} onClick={() => updateQuiz('questions', contentDraft.quiz.questions.filter((_, index) => index !== questionIndex))}>×</button></div>
+                              <div className="ac-quiz-question__top"><strong>{videoLanguageLabels[quizQuestionLanguage]} question {questionIndex + 1}</strong><button type="button" className="ac-icon-button ac-icon-button--small ac-icon-button--danger" aria-label={`Delete ${videoLanguageLabels[quizQuestionLanguage]} question ${questionIndex + 1}`} onClick={() => updateQuizQuestions(quizQuestionLanguage, quizQuestions.filter((_, index) => index !== questionIndex))}>×</button></div>
                               <label className="ac-field"><span>Question type</span><select value={question.type} onChange={(event) => {
                                 const nextType = event.target.value
-                                const options = nextType === 'true-false' ? ['True', 'False'] : question.options.length >= 2 ? question.options : ['', '']
+                                const options = nextType === 'true-false'
+                                  ? quizQuestionLanguage === 'fr' ? ['Vrai', 'Faux'] : ['True', 'False']
+                                  : question.options.length >= 2 ? question.options : ['', '']
                                 updateQuestion(questionIndex, 'type', nextType)
                                 updateQuestion(questionIndex, 'options', options)
                                 updateQuestion(questionIndex, 'correctOptionIndices', [0])
                               }}><option value="multiple-choice">MCQ</option><option value="multiple-select">Multiple select</option><option value="true-false">True / False</option></select></label>
-                              <label className="ac-field"><span>Prompt</span><textarea rows="2" maxLength="2000" value={question.prompt} onChange={(event) => updateQuestion(questionIndex, 'prompt', event.target.value)} /></label>
-                              <div className="ac-answer-options"><span>Options and correct answer</span>{question.options.map((option, optionIndex) => <label className="ac-answer-option" key={optionIndex}><input type={question.type === 'multiple-select' ? 'checkbox' : 'radio'} name={`content-question-${question._localId || questionIndex}`} checked={question.correctOptionIndices.includes(optionIndex)} onChange={(event) => {
+                              <label className="ac-field"><span>{videoLanguageLabels[quizQuestionLanguage]} question</span><textarea rows="2" maxLength="2000" value={question.prompt} onChange={(event) => updateQuestion(questionIndex, 'prompt', event.target.value)} /></label>
+                              <div className="ac-answer-options"><span>Options and correct answer ({videoLanguageLabels[quizQuestionLanguage]})</span>{question.options.map((option, optionIndex) => <label className="ac-answer-option" key={optionIndex}><input type={question.type === 'multiple-select' ? 'checkbox' : 'radio'} name={`content-question-${quizQuestionLanguage}-${question._localId || questionIndex}`} checked={question.correctOptionIndices.includes(optionIndex)} onChange={(event) => {
                                 const selected = question.type === 'multiple-select'
                                   ? event.target.checked ? [...question.correctOptionIndices, optionIndex] : question.correctOptionIndices.filter((selectedIndex) => selectedIndex !== optionIndex)
                                   : [optionIndex]
@@ -3570,6 +3734,7 @@ export default function AdminCourseManagement({ onLogout }) {
                               }}>×</button></label>)}
                                 {question.type !== 'true-false' && <button type="button" className="ac-text-button" onClick={() => updateQuestion(questionIndex, 'options', [...question.options, ''])}>+ Add option</button>}
                               </div>
+                              <label className="ac-field"><span>{videoLanguageLabels[quizQuestionLanguage]} explanation</span><textarea rows="2" maxLength="2000" value={question.explanation || ''} onChange={(event) => updateQuestion(questionIndex, 'explanation', event.target.value)} /></label>
                             </section>
                           ))}
                         </div>

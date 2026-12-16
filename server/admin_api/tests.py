@@ -1350,6 +1350,54 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
         )
 
     @patch("admin_api.directory_views.collection")
+    def test_course_save_preserves_french_quiz_questions_and_explanations(self, collection):
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        english_question = {
+            "prompt": "English question",
+            "type": "multiple-choice",
+            "options": ["First", "Second"],
+            "correctOptionIndices": [0],
+            "explanation": "English explanation.",
+        }
+        french_question = {
+            "prompt": "Question française",
+            "type": "multiple-choice",
+            "options": ["Premier", "Deuxième"],
+            "correctOptionIndices": [1],
+            "explanation": "Explication française.",
+        }
+        payload = {
+            **self.payload,
+            "modules": [{
+                "title": "Module",
+                "contentItems": [{
+                    "type": "quiz",
+                    "title": "Bilingual quiz",
+                    "quiz": {
+                        "title": "Bilingual quiz",
+                        "questions": [english_question],
+                        "questionsByLanguage": {"fr": [french_question]},
+                    },
+                }],
+            }],
+        }
+
+        response = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        saved_quiz = collection.return_value.insert_one.call_args.args[0][
+            "modules"
+        ][0]["contentItems"][0]["quiz"]
+        saved_french_question = saved_quiz["questionsByLanguage"]["fr"][0]
+        self.assertEqual(saved_quiz["questions"][0]["prompt"], "English question")
+        self.assertEqual(saved_french_question["prompt"], french_question["prompt"])
+        self.assertEqual(saved_french_question["options"], french_question["options"])
+        self.assertEqual(saved_french_question["correctOptionIndices"], [1])
+        self.assertEqual(saved_french_question["explanation"], french_question["explanation"])
+        self.assertIsInstance(saved_quiz["questions"][0]["_id"], ObjectId)
+        self.assertIsInstance(saved_french_question["_id"], ObjectId)
+
+    @patch("admin_api.directory_views.collection")
     def test_course_save_accepts_english_attention_questions_without_french_translation(
         self,
         collection,
@@ -1455,6 +1503,75 @@ class AdminCourseDirectoryApiTests(SimpleTestCase):
 
         self.assertEqual(accepted.status_code, 201)
         collection.return_value.insert_one.assert_called_once()
+
+    @patch("admin_api.directory_views.collection")
+    def test_course_save_accepts_independent_attention_question_collections(
+        self,
+        collection,
+    ):
+        collection.return_value.insert_one.return_value.inserted_id = ObjectId()
+        questions = []
+        for language, count in (("en", 3), ("fr", 2)):
+            for index in range(count):
+                selected = index == 0
+                localized = {
+                    "prompt": f"{language.upper()} question {index + 1}",
+                    "options": ["First", "Second"],
+                    "correctOptionIndices": [0],
+                }
+                questions.append({
+                    "type": "multiple-choice",
+                    "prompt": localized["prompt"] if language == "en" else "",
+                    "options": localized["options"] if language == "en" else ["", ""],
+                    "correctOptionIndices": localized["correctOptionIndices"] if language == "en" else [],
+                    "selectedForPlayback": selected,
+                    "selectedForPlaybackByLanguage": {
+                        "en": selected if language == "en" else False,
+                        "fr": selected if language == "fr" else False,
+                    },
+                    "translations": {language: localized},
+                })
+        payload = {
+            **self.payload,
+            "modules": [{
+                "title": "Module 1",
+                "contentItems": [{
+                    "type": "video-lesson",
+                    "videoUrl": "english.mp4",
+                    "videoPublicId": "english-video",
+                    "languageVersions": {
+                        "fr": {
+                            "videoUrl": "french.mp4",
+                            "videoPublicId": "french-video",
+                        },
+                    },
+                    "attentionCheck": {
+                        "enabled": True,
+                        "questionsDuringVideo": 1,
+                        "minIntervalSeconds": 10,
+                        "maxIntervalSeconds": 30,
+                        "questions": questions,
+                    },
+                }],
+            }],
+        }
+
+        response = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        saved_questions = collection.return_value.insert_one.call_args.args[0][
+            "modules"
+        ][0]["contentItems"][0]["attentionCheck"]["questions"]
+        self.assertEqual(len([question for question in saved_questions if "en" in question["translations"]]), 3)
+        self.assertEqual(len([question for question in saved_questions if "fr" in question["translations"]]), 2)
+
+        questions[1]["selectedForPlayback"] = True
+        questions[1]["selectedForPlaybackByLanguage"]["en"] = True
+        rejected = self._request("post", "/api/admin/courses", payload, format="json")
+
+        self.assertEqual(rejected.status_code, 400)
+        self.assertTrue(any("no more than 1 EN" in issue for issue in rejected.json()["attentionQuestions"]))
+        self.assertEqual(collection.return_value.insert_one.call_count, 1)
 
     @patch("admin_api.directory_views.collection")
     def test_course_creation_defaults_to_published_when_status_is_omitted(self, collection):

@@ -6930,7 +6930,7 @@ function StudentCourseLearning({
               ) : (
                 <div className="student-course-learning__tab-content">
                   {activeContentItem?.type === 'quiz' ? (
-                    activeContentItem.quiz?.questions?.length ? (
+                    (activeContentItem.quiz?.questions?.length || activeContentItem.quiz?.questionsByLanguage?.fr?.length) ? (
                       <StudentQuizExperience
                         key={activeContentItem._learningKey}
                         courseId={course._id}

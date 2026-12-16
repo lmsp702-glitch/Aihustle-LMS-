@@ -38,7 +38,7 @@ export default function StudentQuizPanel({
   onLogout,
   showHeader = true,
 }) {
-  const { t, formatNumber } = useStudentLanguage()
+  const { t, formatNumber, language } = useStudentLanguage()
   const quizAttempts = getQuizAttempts(quiz._id, attempts)
   const latestSubmittedAttempt = quizAttempts.find((attempt) => attempt.status !== 'started')
   const savedActiveAttempt = quizAttempts.find((attempt) => attempt.status === 'started')
@@ -383,7 +383,7 @@ export default function StudentQuizPanel({
           Authorization: `Bearer ${auth.token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ enrollmentId }),
+        body: JSON.stringify({ enrollmentId, language }),
       }, API_BASE_URL, auth.token)
       const result = await response.json()
       if (isInvalidSessionResponse(response, result)) {

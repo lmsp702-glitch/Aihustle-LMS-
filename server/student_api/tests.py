@@ -1791,6 +1791,69 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(saved_attempt["timeLimitMinutes"], 12)
         self.assertEqual(response.json()["attempt"]["timeLimitMinutes"], 12)
 
+    def test_quiz_start_uses_french_question_set_for_french_students(self):
+        course_id, quiz_id = ObjectId(), ObjectId()
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+        }
+        english_question = {
+            "prompt": "Which process changes liquid to vapor?",
+            "options": ["Condensation", "Evaporation"],
+            "correctOptionIndices": [1],
+            "explanation": "Evaporation changes liquid into vapor.",
+        }
+        french_question = {
+            "prompt": "Quel processus transforme un liquide en vapeur ?",
+            "options": ["La condensation", "L’évaporation"],
+            "correctOptionIndices": [1],
+            "explanation": "L’évaporation transforme un liquide en vapeur.",
+        }
+        course = {
+            "_id": course_id,
+            "quizzes": [{
+                "_id": quiz_id,
+                "questions": [english_question],
+                "questionsByLanguage": {"fr": [french_question]},
+            }],
+        }
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("courses").find_one.return_value = course
+        attempts = self._collection("quiz_attempts")
+        attempts.insert_one.return_value.inserted_id = ObjectId()
+        attempts.find.return_value.sort.return_value.limit.side_effect = lambda _limit: (
+            [dict(attempts.insert_one.call_args.args[0])]
+            if attempts.insert_one.called
+            else []
+        )
+
+        response = self._request(
+            "post",
+            f"/api/courses/{course_id}/quizzes/{quiz_id}/attempts/start",
+            {"language": "fr"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json()["questions"][0]["prompt"],
+            french_question["prompt"],
+        )
+        self.assertEqual(
+            response.json()["questions"][0]["options"],
+            french_question["options"],
+        )
+        self.assertEqual(
+            response.json()["questions"][0]["explanation"],
+            french_question["explanation"],
+        )
+        self.assertNotIn("correctOptionIndices", response.json()["questions"][0])
+        self.assertEqual(
+            attempts.insert_one.call_args.args[0]["questions"][0]["correctOptionIndices"],
+            [1],
+        )
+
     def test_quiz_start_defaults_to_30_minutes_and_reuses_the_saved_deadline(self):
         course_id, quiz_id = ObjectId(), ObjectId()
         enrollment = {

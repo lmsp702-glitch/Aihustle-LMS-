@@ -167,6 +167,12 @@ class AdminCourseWriteSerializer(serializers.Serializer):
                 attention_issues.append(f"{label}: attention-check questions must be a list.")
                 return
 
+            def selected_for_language(question, language):
+                selected = question.get("selectedForPlaybackByLanguage")
+                if isinstance(selected, dict):
+                    return selected.get(language) is True
+                return question.get("selectedForPlayback") is True
+
             questions_during_video = integer_value(attention.get("questionsDuringVideo"))
             min_interval = integer_value(attention.get("minIntervalSeconds"))
             max_interval = integer_value(attention.get("maxIntervalSeconds"))
@@ -180,14 +186,24 @@ class AdminCourseWriteSerializer(serializers.Serializer):
             ):
                 attention_issues.append(f"{label}: configure valid attention-check intervals.")
 
-            if attention.get("enabled") is True:
+            for language in ("en", "fr"):
                 selected_count = sum(
-                    1 for question in questions
-                    if isinstance(question, dict) and question.get("selectedForPlayback") is True
+                    1
+                    for question in questions
+                    if isinstance(question, dict) and selected_for_language(question, language)
                 )
-                if questions_during_video is not None and selected_count != questions_during_video:
+                if questions_during_video is not None and selected_count > questions_during_video:
                     attention_issues.append(
-                        f"{label}: select exactly {questions_during_video} attention questions for playback."
+                        f"{label}: select no more than {questions_during_video} {language.upper()} attention questions for playback."
+                    )
+                if (
+                    attention.get("enabled") is True
+                    and language in enabled_languages
+                    and questions_during_video is not None
+                    and selected_count != questions_during_video
+                ):
+                    attention_issues.append(
+                        f"{label}: select exactly {questions_during_video} {language.upper()} attention questions for playback."
                     )
 
             for question_index, question in enumerate(questions, start=1):
@@ -199,12 +215,67 @@ class AdminCourseWriteSerializer(serializers.Serializer):
                     attention_issues.append(f"{question_label}: playback selection must be specified.")
                 translations = question.get("translations")
                 translations = translations if isinstance(translations, dict) else {}
+                selected_by_language = question.get("selectedForPlaybackByLanguage")
+                if selected_by_language is not None and (
+                    not isinstance(selected_by_language, dict)
+                    or any(
+                        language not in {"en", "fr"} or not isinstance(selected, bool)
+                        for language, selected in selected_by_language.items()
+                    )
+                ):
+                    attention_issues.append(
+                        f"{question_label}: playback selections must be specified per language."
+                    )
                 question_type = question.get("type", "multiple-choice")
                 if question_type not in {"multiple-choice", "multiple-select", "true-false"}:
                     attention_issues.append(f"{question_label}: question type is invalid.")
                     continue
 
-                for language in enabled_languages:
+                root_options = question.get("options")
+                has_english_root = (
+                    isinstance(question.get("prompt"), str)
+                    and bool(question["prompt"].strip())
+                ) or (
+                    isinstance(root_options, list)
+                    and any(isinstance(option, str) and option.strip() for option in root_options)
+                    and not (
+                        question_type == "true-false"
+                        and root_options == ["True", "False"]
+                    )
+                ) or (
+                    isinstance(question.get("explanation"), str)
+                    and bool(question["explanation"].strip())
+                )
+                available_languages = [
+                    language
+                    for language in ("en", "fr")
+                    if language in translations
+                    or (
+                        language == "en"
+                        and "en" not in translations
+                        and has_english_root
+                    )
+                ]
+                if not available_languages:
+                    attention_issues.append(
+                        f"{question_label}: provide at least one English or French question version."
+                    )
+
+                validation_languages = list(available_languages)
+                selected_languages = (
+                    [
+                        language
+                        for language in ("en", "fr")
+                        if selected_by_language.get(language) is True
+                    ]
+                    if isinstance(selected_by_language, dict)
+                    else enabled_languages if question.get("selectedForPlayback") is True else []
+                )
+                validation_languages.extend(
+                    language for language in selected_languages
+                    if language not in validation_languages
+                )
+                for language in validation_languages:
                     localized = translations.get(language)
                     localized = localized if isinstance(localized, dict) else {}
                     if language == "en":
@@ -715,6 +786,21 @@ def _ensure_saved_quiz_id(quiz):
             question_id = ObjectId()
         question["_id"] = question_id
         used_question_ids.add(str(question_id))
+    questions_by_language = quiz.get("questionsByLanguage")
+    french_questions = questions_by_language.get("fr") if isinstance(questions_by_language, dict) else None
+    for question in french_questions if isinstance(french_questions, list) else []:
+        if not isinstance(question, dict):
+            continue
+        question.pop("_localId", None)
+        question_id = question.get("_id") or question.get("id")
+        try:
+            question_id = ObjectId(str(question_id)) if question_id else None
+        except (InvalidId, TypeError):
+            question_id = None
+        if question_id is None or str(question_id) in used_question_ids:
+            question_id = ObjectId()
+        question["_id"] = question_id
+        used_question_ids.add(str(question_id))
     return quiz["_id"]
 
 
@@ -785,6 +871,28 @@ def _assign_saved_quiz_ids(course):
                 for module_question, item_question in zip(
                     module_quiz.get("questions", []) or [],
                     first_item_quiz.get("questions", []) or [],
+                ):
+                    if isinstance(module_question, dict) and isinstance(item_question, dict):
+                        item_question["_id"] = module_question["_id"]
+                module_versions = module_quiz.get("questionsByLanguage")
+                item_versions = first_item_quiz.get("questionsByLanguage")
+                module_french_questions = (
+                    module_versions.get("fr", [])
+                    if isinstance(module_versions, dict)
+                    else []
+                )
+                item_french_questions = (
+                    item_versions.get("fr", [])
+                    if isinstance(item_versions, dict)
+                    else []
+                )
+                if not isinstance(module_french_questions, list):
+                    module_french_questions = []
+                if not isinstance(item_french_questions, list):
+                    item_french_questions = []
+                for module_question, item_question in zip(
+                    module_french_questions,
+                    item_french_questions,
                 ):
                     if isinstance(module_question, dict) and isinstance(item_question, dict):
                         item_question["_id"] = module_question["_id"]

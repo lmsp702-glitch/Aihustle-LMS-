@@ -3640,6 +3640,12 @@ class StudentQuizAttemptView(StudentAPIView):
             return Response({"message": "Enrollment or quiz not found."}, status=status.HTTP_404_NOT_FOUND)
         quiz_status, attempts = _quiz_status(request.user, course_id, quiz_id, quiz)
         if attempt_id is None:
+            question_language = request.data.get("language", "en")
+            if question_language not in {"en", "fr"}:
+                return Response(
+                    {"message": "Quiz language must be English or French."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             if quiz_status["passed"]:
                 return Response(
                     {"message": "This quiz has already been passed.", "quizStatus": quiz_status},
@@ -3670,7 +3676,17 @@ class StudentQuizAttemptView(StudentAPIView):
                     {"message": "The Admin must configure a valid passing percentage before this quiz can start."},
                     status=status.HTTP_409_CONFLICT,
                 )
-            questions = quiz.get("questions", [])
+            questions_by_language = quiz.get("questionsByLanguage")
+            localized_questions = (
+                questions_by_language.get(question_language)
+                if isinstance(questions_by_language, dict)
+                else None
+            )
+            questions = (
+                localized_questions
+                if isinstance(localized_questions, list) and localized_questions
+                else quiz.get("questions", [])
+            )
             if not isinstance(questions, list) or not questions:
                 return Response({"message": "Quiz has no questions."}, status=status.HTTP_404_NOT_FOUND)
             snapshot = [dict(item) for item in questions if isinstance(item, dict)]
