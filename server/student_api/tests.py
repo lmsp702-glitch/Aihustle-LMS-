@@ -3388,3 +3388,305 @@ class StudentApiTests(SimpleTestCase):
         self.assertEqual(update["avatarPublicId"], upload.return_value["publicId"])
         self.assertNotIn("file", update)
         upload.assert_called_once()
+
+    def _install_in_memory_student_profiles(self, initial_profiles=None):
+        documents = {
+            item["studentId"]: dict(item)
+            for item in (initial_profiles or [])
+        }
+        profiles = self._collection("student_profiles")
+
+        def find_one(query):
+            student_id = query.get("studentId")
+            document = documents.get(student_id)
+            return dict(document) if document is not None else None
+
+        def update_one(query, update, **kwargs):
+            student_id = query.get("studentId")
+            document = documents.get(student_id)
+            if document is None:
+                if not kwargs.get("upsert"):
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                document = {"studentId": student_id, **dict(update.get("$setOnInsert", {}))}
+                documents[student_id] = document
+            document.update(update.get("$set", {}))
+            return SimpleNamespace(matched_count=1, modified_count=1)
+
+        profiles.find_one.side_effect = find_one
+        profiles.update_one.side_effect = update_one
+        profiles._documents = documents
+        return profiles
+
+    def test_completing_course_automatically_adds_skills_to_profile_and_persists_per_student(self):
+        profiles = self._install_in_memory_student_profiles()
+        other_student_id = str(ObjectId())
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Python",
+            "category": "Python",
+            "skills": ["Python Programming", "Logical Thinking", "Problem Solving"],
+            "modules": [{"lessons": [{"_id": lesson_id, "title": "Intro"}]}],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+            "completedLessonIds": [],
+            "startedLessonIds": [str(lesson_id)],
+        }
+        self._collection("courses").find_one.return_value = course
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("enrollments").find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**enrollment, **update.get("$set", {})}
+        )
+        self._collection("users").find_one.return_value = dict(self.user_document)
+
+        with patch("student_api.views.send_course_completed_email"):
+            complete_response = self._request(
+                "patch",
+                f"/api/enrollments/{enrollment['_id']}/progress",
+                {
+                    "lessonId": str(lesson_id),
+                    "positionSeconds": 120,
+                    "videoDurationSeconds": 120,
+                    "completed": True,
+                },
+                format="json",
+            )
+
+        self.assertEqual(complete_response.status_code, 200)
+        self.assertEqual(complete_response.json()["status"], "completed")
+
+        profile_response = self._request("get", "/api/student/profile")
+        self.assertEqual(profile_response.status_code, 200)
+        saved_skills = profile_response.json()["profile"]["skills"]
+        self.assertEqual(
+            [item["name"] for item in saved_skills],
+            ["Python Programming", "Logical Thinking", "Problem Solving"],
+        )
+
+        # Simulate page refresh and verify persistence plus strict isolation from other students.
+        refreshed_response = self._request("get", "/api/student/profile")
+        self.assertEqual(refreshed_response.status_code, 200)
+        self.assertEqual(
+            [item["name"] for item in refreshed_response.json()["profile"]["skills"]],
+            ["Python Programming", "Logical Thinking", "Problem Solving"],
+        )
+        self.assertIsNone(profiles.find_one({"studentId": other_student_id}))
+
+    def test_overlapping_course_skills_prevent_duplicates_and_preserve_existing_skills(self):
+        profiles = self._install_in_memory_student_profiles([
+            {
+                "studentId": str(self.user_id),
+                "skills": [
+                    {"_id": "existing-git", "name": "Git", "category": "Tools & Technologies"},
+                    {"_id": "course-skill:python programming", "name": "Python Programming", "category": "Python"},
+                ],
+            }
+        ])
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Full Stack Development",
+            "category": "Full Stack Development",
+            "skills": [
+                "  python   programming ",
+                "React Development",
+                "Problem Solving",
+                "Django Development",
+                "Problem Solving",
+            ],
+            "modules": [{"lessons": [{"_id": lesson_id, "title": "Full Stack Capstone"}]}],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+            "completedLessonIds": [str(lesson_id)],
+        }
+        self._collection("enrollments").update_one.return_value.matched_count = 1
+        self._collection("users").find_one.return_value = dict(self.user_document)
+
+        from student_api.views import _persist_course_progress
+
+        with (
+            patch("student_api.views.collection", side_effect=self._collection),
+            patch("student_api.views.send_course_completed_email"),
+        ):
+            fields = _persist_course_progress(
+                enrollment,
+                {"status": "completed", "percentage": 100},
+                student=SimpleNamespace(id=str(self.user_id), name="External Learner", email="learner@example.com"),
+                course=course,
+            )
+
+        self.assertEqual(fields["status"], "completed")
+        saved_skills = profiles._documents[str(self.user_id)]["skills"]
+        self.assertEqual(
+            [item["name"] for item in saved_skills],
+            ["Git", "Python Programming", "React Development", "Problem Solving", "Django Development"],
+        )
+        self.assertEqual(saved_skills[0]["_id"], "existing-git")
+
+    def test_repeated_completion_requests_do_not_duplicate_skills(self):
+        profiles = self._install_in_memory_student_profiles()
+        course_id = ObjectId()
+        lesson_id = ObjectId()
+        course = {
+            "_id": course_id,
+            "title": "Prompt Engineering",
+            "category": "Prompt Engineering",
+            "skills": ["Prompt Writing", "AI Communication"],
+            "modules": [{"lessons": [{"_id": lesson_id, "title": "Lesson 1"}]}],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+            "completedLessonIds": [],
+        }
+        self._collection("courses").find_one.return_value = course
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("enrollments").find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**enrollment, **update.get("$set", {})}
+        )
+
+        payload = {
+            "lessonId": str(lesson_id),
+            "positionSeconds": 60,
+            "videoDurationSeconds": 60,
+            "completed": True,
+        }
+        with patch("student_api.views.send_course_completed_email"):
+            first = self._request("patch", f"/api/enrollments/{enrollment['_id']}/progress", payload, format="json")
+            enrollment.update({
+                "status": "completed",
+                "completedLessonIds": [str(lesson_id)],
+                "completedAt": datetime.now(timezone.utc),
+            })
+            second = self._request("patch", f"/api/enrollments/{enrollment['_id']}/progress", payload, format="json")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(profiles.update_one.call_count, 1)
+        self.assertEqual(
+            [item["name"] for item in profiles._documents[str(self.user_id)]["skills"]],
+            ["Prompt Writing", "AI Communication"],
+        )
+
+    def test_incomplete_courses_and_courses_without_skills_do_not_award_skills(self):
+        profiles = self._install_in_memory_student_profiles()
+        course_id = ObjectId()
+        lesson_1 = ObjectId()
+        lesson_2 = ObjectId()
+        incomplete_course = {
+            "_id": course_id,
+            "title": "UI/UX Design",
+            "category": "UI/UX Design",
+            "skills": ["UI Design", "Figma"],
+            "modules": [{
+                "lessons": [
+                    {"_id": lesson_1, "title": "Lesson 1"},
+                    {"_id": lesson_2, "title": "Lesson 2"},
+                ],
+            }],
+        }
+        enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(course_id),
+            "status": "in-progress",
+            "completedLessonIds": [],
+        }
+        self._collection("courses").find_one.return_value = incomplete_course
+        self._collection("enrollments").find_one.return_value = enrollment
+        self._collection("enrollments").find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**enrollment, **update.get("$set", {})}
+        )
+
+        partial_response = self._request(
+            "patch",
+            f"/api/enrollments/{enrollment['_id']}/progress",
+            {
+                "lessonId": str(lesson_1),
+                "positionSeconds": 60,
+                "videoDurationSeconds": 60,
+                "completed": True,
+            },
+            format="json",
+        )
+        self.assertEqual(partial_response.status_code, 200)
+        self.assertEqual(partial_response.json()["status"], "in-progress")
+        self.assertEqual(profiles.update_one.call_count, 0)
+
+        no_skill_course = {
+            "_id": ObjectId(),
+            "title": "Orientation",
+            "skills": [],
+            "modules": [{"lessons": [{"_id": lesson_1, "title": "Welcome"}]}],
+        }
+        no_skill_enrollment = {
+            "_id": ObjectId(),
+            "studentId": str(self.user_id),
+            "courseId": str(no_skill_course["_id"]),
+            "status": "in-progress",
+            "completedLessonIds": [str(lesson_1)],
+        }
+        self._collection("enrollments").update_one.return_value.matched_count = 1
+
+        from student_api.views import _persist_course_progress
+
+        with (
+            patch("student_api.views.collection", side_effect=self._collection),
+            patch("student_api.views.send_course_completed_email"),
+        ):
+            _persist_course_progress(
+                no_skill_enrollment,
+                {"status": "completed", "percentage": 100},
+                student=SimpleNamespace(id=str(self.user_id), name="External Learner", email="learner@example.com"),
+                course=no_skill_course,
+            )
+
+        self.assertEqual(profiles.update_one.call_count, 0)
+
+    def test_manual_skill_mutation_is_rejected_while_profile_updates_preserve_earned_skills(self):
+        profiles = self._install_in_memory_student_profiles([
+            {
+                "studentId": str(self.user_id),
+                "skills": [
+                    {"_id": "course-skill:python programming", "name": "Python Programming", "category": "Python"},
+                ],
+            }
+        ])
+        self._collection("users").find_one.return_value = dict(self.user_document)
+
+        rejected = self._request(
+            "patch",
+            "/api/student/profile",
+            {"skills": [{"name": "Manual Hack Skill"}]},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(
+            [item["name"] for item in profiles._documents[str(self.user_id)]["skills"]],
+            ["Python Programming"],
+        )
+
+        allowed = self._request(
+            "patch",
+            "/api/student/profile",
+            {"headline": "Python Developer"},
+            format="json",
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(allowed.json()["profile"]["headline"], "Python Developer")
+        self.assertEqual(
+            [item["name"] for item in allowed.json()["profile"]["skills"]],
+            ["Python Programming"],
+        )

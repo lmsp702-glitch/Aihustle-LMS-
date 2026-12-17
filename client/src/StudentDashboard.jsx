@@ -30,6 +30,12 @@ import {
 import { StudentLanguageProvider, useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import StudentLanguageSelector from './StudentLanguageSelector.jsx'
 import {
+  translateCatalogText,
+  translateCategoryLabel,
+  translateDifficultyLabel,
+  translateRecommendationWhy,
+} from './i18n/course-content.js'
+import {
   getCourseVideoLanguagePreference,
   getCourseVideoLanguageVersion,
   resolveCourseTranscriptLanguage,
@@ -809,12 +815,12 @@ async function fetchMyEnrollments(onLogout, signal) {
   return result.enrollments
 }
 
-async function fetchStudentRecommendations(onLogout) {
+async function fetchStudentRecommendations(onLogout, t) {
   const savedAuth = sessionStorage.getItem('lms.auth')
   const auth = savedAuth ? JSON.parse(savedAuth) : null
   if (typeof auth?.token !== 'string') {
     onLogout()
-    throw new Error('Your session has ended. Please sign in again.')
+    throw new Error(t ? t('common.sessionEnded') : 'Your session has ended. Please sign in again.')
   }
   const controller = new AbortController()
   let timeoutId
@@ -827,14 +833,25 @@ async function fetchStudentRecommendations(onLogout) {
       const result = await response.json()
       if (isInvalidSessionResponse(response, result)) {
         onLogout()
-        throw new Error('Your session has ended. Please sign in again.')
+        throw new Error(t ? t('common.sessionEnded') : 'Your session has ended. Please sign in again.')
       }
-      if (!response.ok) throw new Error(result.message || 'Course recommendations could not be loaded.')
+      if (!response.ok) {
+        throw new Error(
+          result.message
+          || (t
+            ? t('resources.loadError', undefined, 'Course recommendations could not be loaded.')
+            : 'Course recommendations could not be loaded.'),
+        )
+      }
       if (
         !Array.isArray(result.recommendations)
         || !Number.isInteger(result.availableCourseCount)
       ) {
-        throw new Error('The server returned invalid course recommendations.')
+        throw new Error(
+          t
+            ? t('resources.invalidRecommendationsError', undefined, 'The server returned invalid course recommendations.')
+            : 'The server returned invalid course recommendations.',
+        )
       }
       return {
         recommendations: result.recommendations,
@@ -844,19 +861,35 @@ async function fetchStudentRecommendations(onLogout) {
     const timeout = new Promise((resolve, reject) => {
       timeoutId = window.setTimeout(() => {
         controller.abort()
-        reject(new Error('Course recommendations are taking longer than expected. Check your connection and try again.'))
+        reject(new Error(
+          t
+            ? t('resources.timeoutError', undefined, 'Course recommendations are taking longer than expected. Check your connection and try again.')
+            : 'Course recommendations are taking longer than expected. Check your connection and try again.',
+        ))
       }, studentRecommendationRequestTimeoutMs)
     })
     return await Promise.race([request, timeout])
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error('Course recommendations are taking longer than expected. Check your connection and try again.')
+      throw new Error(
+        t
+          ? t('resources.timeoutError', undefined, 'Course recommendations are taking longer than expected. Check your connection and try again.')
+          : 'Course recommendations are taking longer than expected. Check your connection and try again.',
+      )
     }
     if (error instanceof TypeError) {
-      throw new Error('Course recommendations could not be loaded. Check your connection and try again.')
+      throw new Error(
+        t
+          ? t('resources.networkError', undefined, 'Course recommendations could not be loaded. Check your connection and try again.')
+          : 'Course recommendations could not be loaded. Check your connection and try again.',
+      )
     }
     if (error instanceof SyntaxError) {
-      throw new Error('Course recommendations could not be loaded because the server returned an invalid response.')
+      throw new Error(
+        t
+          ? t('resources.parseError', undefined, 'Course recommendations could not be loaded because the server returned an invalid response.')
+          : 'Course recommendations could not be loaded because the server returned an invalid response.',
+      )
     }
     throw error
   } finally {
@@ -876,9 +909,9 @@ function invalidateStudentRecommendationCache() {
   if (cached) studentRecommendationCache.set(cacheKey, { ...cached, savedAt: 0 })
 }
 
-function fetchStudentRecommendationsWithCache(onLogout) {
+function fetchStudentRecommendationsWithCache(onLogout, t) {
   const cacheKey = getStudentCertificateCacheKey()
-  if (!cacheKey) return fetchStudentRecommendations(onLogout)
+  if (!cacheKey) return fetchStudentRecommendations(onLogout, t)
 
   const cached = studentRecommendationCache.get(cacheKey)
   if (cached && Date.now() - cached.savedAt < studentRecommendationCacheTtlMs) {
@@ -891,7 +924,7 @@ function fetchStudentRecommendationsWithCache(onLogout) {
   }
 
   const generation = studentRecommendationGeneration
-  const request = fetchStudentRecommendations(onLogout)
+  const request = fetchStudentRecommendations(onLogout, t)
     .then((data) => {
       if (generation === studentRecommendationGeneration) {
         studentRecommendationCache.set(cacheKey, { data, savedAt: Date.now() })
@@ -1752,7 +1785,7 @@ function StudentDashboardUpcomingAssignments({ onLogout }) {
 }
 
 function StudentResourcesPage({ onLogout }) {
-  const { t } = useStudentLanguage()
+  const { t, language } = useStudentLanguage()
   const navigate = useNavigate()
   const [initialRecommendationCache] = useState(getCachedStudentRecommendations)
   const [recommendations, setRecommendations] = useState(initialRecommendationCache?.data.recommendations || [])
@@ -1779,7 +1812,7 @@ function StudentResourcesPage({ onLogout }) {
     setRecommendationsError('')
     if (!shouldRefresh) return () => { active = false }
 
-    fetchStudentRecommendationsWithCache(onLogout)
+    fetchStudentRecommendationsWithCache(onLogout, t)
       .then((result) => {
         if (active) {
           setRecommendations(result.recommendations)
@@ -1884,16 +1917,18 @@ function StudentResourcesPage({ onLogout }) {
             <div className="student-recommendations__grid">
               {recommendations.map((course) => {
                 const skills = getCourseFieldValues(course, ['skills'])
+                  .map((skill) => translateCatalogText(skill, language, t))
                 const benefits = getCourseFieldValues(course, ['practicalBenefits', 'benefits'])
+                  .map((benefit) => translateCatalogText(benefit, language, t))
                 const learningObjectives = getCourseFieldValues(course, ['learningObjectives', 'learningOutcomes'])
+                  .map((objective) => translateCatalogText(objective, language, t))
                 const thumbnailUrl = course.thumbnailUrl || course.thumbnail_url
-                const title = course.title || course.name || t('common.course')
-                const categoryDisplay = course.category
-                  ? t(`categories.items.${course.category}`, undefined, course.category)
-                  : ''
-                const difficultyDisplay = course.difficulty
-                  ? t(`courses.difficulties.${course.difficulty}`, undefined, course.difficulty)
-                  : ''
+                const rawTitle = course.title || course.name || ''
+                const title = rawTitle ? translateCatalogText(rawTitle, language, t) : t('common.course')
+                const description = course.description ? translateCatalogText(course.description, language, t) : ''
+                const categoryDisplay = translateCategoryLabel(course.category, t)
+                const difficultyDisplay = translateDifficultyLabel(course.difficulty, t, '')
+                const whyDisplay = translateRecommendationWhy(course, language, t)
                 return (
                   <article className="student-resource-recommendation-card" key={course.id}>
                     {thumbnailUrl ? (
@@ -1912,7 +1947,7 @@ function StudentResourcesPage({ onLogout }) {
                       <span>{[categoryDisplay, difficultyDisplay].filter(Boolean).join(' · ')}</span>
                     </div>
                     <h3>{title}</h3>
-                    {course.description && <p className="student-resource-recommendation-card__description">{course.description}</p>}
+                    {description && <p className="student-resource-recommendation-card__description">{description}</p>}
                     <p className="student-resource-recommendation-card__duration">
                       {t('resources.estimatedDuration')}{' '}
                       {course.estimatedDurationMinutes > 0
@@ -1921,7 +1956,7 @@ function StudentResourcesPage({ onLogout }) {
                     </p>
                     <div className="student-resource-recommendation-card__connection">
                       <strong>{t('resources.whyRecommended')}</strong>
-                      <p>{course.why || t('resources.whyUnavailable')}</p>
+                      <p>{whyDisplay}</p>
                     </div>
                     {learningObjectives.length > 0 && (
                       <section>
@@ -3540,7 +3575,7 @@ function StudentAssignmentDetail({ entry, onClose, onLogout, onSubmitted, onLear
 }
 
 function EnrollmentCourseCard({ enrollment }) {
-  const { t } = useStudentLanguage()
+  const { t, language } = useStudentLanguage()
   const course = enrollment.courseId
   const courseId = String(course._id)
   const counts = getCourseCounts(course)
@@ -3550,14 +3585,15 @@ function EnrollmentCourseCard({ enrollment }) {
     quizAttempts: enrollment.quizAttempts,
     assignmentSubmissions: enrollment.assignmentSubmissions,
   })
-  const difficultyLabel = t(`courses.difficulties.${course.difficulty}`, undefined, t('common.notSpecified'))
-  const categoryLabel = course.category ? t(`categories.items.${course.category}`, undefined, course.category) : t('common.other')
+  const title = translateCatalogText(course.title || '', language, t)
+  const difficultyLabel = translateDifficultyLabel(course.difficulty, t, 'common.notSpecified')
+  const categoryLabel = translateCategoryLabel(course.category, t) || t('common.other')
   const coursePath = `/student/course/${encodeURIComponent(courseId)}/learn`
 
   return (
     <article className="student-available-course student-enrolled-course">
       {course.thumbnailUrl
-        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={t('courses.thumbnailAlt', { title: course.title })} />
+        ? <img className="student-available-course__thumbnail" src={course.thumbnailUrl} alt={t('courses.thumbnailAlt', { title })} />
         : <div className="student-available-course__thumbnail student-available-course__thumbnail--empty" aria-label={t('courses.noThumbnailAria')}><Icon name="book" size={28} /></div>}
       <div className="student-available-course__body student-enrolled-course__body">
         <div className="student-available-course__heading">
@@ -3565,7 +3601,7 @@ function EnrollmentCourseCard({ enrollment }) {
             <p className="student-available-course__category">
               {categoryLabel} <span>·</span> {difficultyLabel}
             </p>
-            <h3>{course.title}</h3>
+            <h3>{title}</h3>
           </div>
           <div className="student-enrolled-course__statuses">
             <span className="student-available-course__status">
@@ -3892,10 +3928,13 @@ function StudentDashboardCourseTableSkeleton() {
 }
 
 function StudentAvailableCourseCard({ course, enrollment }) {
-  const { t } = useStudentLanguage()
+  const { t, language } = useStudentLanguage()
   const counts = getCourseCounts(course)
-  const categoryLabel = course.category ? t(`categories.items.${course.category}`, undefined, course.category) : t('common.other')
-  const difficultyLabel = t(`courses.difficulties.${course.difficulty}`, undefined, t('courses.difficulties.beginner'))
+  const title = translateCatalogText(course.title || '', language, t)
+  const rawDescription = course.description || course.detailedDescription || ''
+  const description = rawDescription ? translateCatalogText(rawDescription, language, t) : t('courses.noDescriptionAdded')
+  const categoryLabel = translateCategoryLabel(course.category, t) || t('common.other')
+  const difficultyLabel = translateDifficultyLabel(course.difficulty, t, 'courses.difficulties.beginner')
   return (
     <article className="student-available-course">
       {course.thumbnailUrl
@@ -3907,11 +3946,11 @@ function StudentAvailableCourseCard({ course, enrollment }) {
             <p className="student-available-course__category">
               {categoryLabel} <span>·</span> {difficultyLabel}
             </p>
-            <h3>{course.title}</h3>
+            <h3>{title}</h3>
           </div>
           <span className="student-available-course__status">{enrollment ? t('courses.enrolled') : t('courses.notEnrolled')}</span>
         </div>
-        <p className="student-available-course__description">{course.description || course.detailedDescription || t('courses.noDescriptionAdded')}</p>
+        <p className="student-available-course__description">{description}</p>
         <div className="student-available-course__meta">
           <span>{t('courses.modulesCount', { count: counts.modules })}</span>
           <span>{t('courses.lessonsCount', { count: counts.lessons })}</span>
@@ -7500,7 +7539,7 @@ function StudentReferrals({ onLogout }) {
 }
 
 function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
-  const { t } = useStudentLanguage()
+  const { t, language } = useStudentLanguage()
   const { courseId } = useParams()
   const [initialCourseDetails] = useState(() => {
     const cachedCourse = getCachedStudentPagePublishedCourses()
@@ -7606,15 +7645,22 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
     }
   }
 
-  const courseCategoryDisplay = course?.category
-    ? t(`categories.items.${course.category}`, undefined, course.category)
-    : t('common.other')
-  const courseDifficultyDisplay = course?.difficulty
-    ? t(`courses.difficulties.${course.difficulty}`, undefined, course.difficulty.replaceAll('-', ' '))
-    : t('courses.difficulties.beginner')
+  const courseCategoryDisplay = translateCategoryLabel(course?.category, t) || t('common.other')
+  const courseDifficultyDisplay = translateDifficultyLabel(course?.difficulty, t, 'courses.difficulties.beginner')
+  const courseTitle = translateCatalogText(course?.title || '', language, t) || t('courseDetails.defaultTitle')
+  const courseDescription = course?.description ? translateCatalogText(course.description, language, t) : ''
+  const courseDetailedDescription = course?.detailedDescription
+    ? translateCatalogText(course.detailedDescription, language, t)
+    : ''
+  const courseLearningObjectives = Array.isArray(course?.learningObjectives)
+    ? course.learningObjectives.map((objective) => translateCatalogText(objective, language, t))
+    : []
+  const coursePrerequisites = Array.isArray(course?.prerequisites)
+    ? course.prerequisites.map((prerequisite) => translateCatalogText(prerequisite, language, t))
+    : []
 
   return (
-    <StudentRoutePage title={course?.title || t('courseDetails.defaultTitle')}>
+    <StudentRoutePage title={courseTitle}>
       {error && <p className="student-courses__message is-error" role="alert">{error}</p>}
       {loading ? <p role="status">{t('courseDetails.loading')}</p> : course && (
         <div className="student-course-details">
@@ -7634,7 +7680,7 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                 <p className="student-course-details__category">
                   {courseCategoryDisplay} <span>·</span> {courseDifficultyDisplay}
                 </p>
-                <h1>{course.title}</h1>
+                <h1>{courseTitle}</h1>
                 <span className="student-course-details__published">{isEnrolled ? t('courses.enrolled') : t('courses.published')}</span>
               </div>
               <div className="student-course-details__enroll">
@@ -7653,10 +7699,10 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
                   </button>}
               </div>
             </header>
-            {course.description && <p className="student-course-details__description">{course.description}</p>}
-            {course.detailedDescription && course.detailedDescription !== course.description && (
+            {courseDescription && <p className="student-course-details__description">{courseDescription}</p>}
+            {courseDetailedDescription && courseDetailedDescription !== courseDescription && (
               <p className="student-course-details__description student-course-details__description--detailed">
-                {course.detailedDescription}
+                {courseDetailedDescription}
               </p>
             )}
             {!course.description && !course.detailedDescription && (
@@ -7671,16 +7717,16 @@ function StudentCourseDetailsPage({ user, onLogout, onLearningDataChanged }) {
           </section>
           {(course.learningObjectives?.length > 0 || course.prerequisites?.length > 0) && (
             <div className="student-course-details__information">
-              {course.learningObjectives?.length > 0 && (
+              {courseLearningObjectives.length > 0 && (
                 <section className="student-course-details__section">
                   <h2>{t('courseDetails.whatYoullLearn')}</h2>
-                  <ul>{course.learningObjectives.map((objective, index) => <li key={`${objective}-${index}`}>{objective}</li>)}</ul>
+                  <ul>{courseLearningObjectives.map((objective, index) => <li key={`${objective}-${index}`}>{objective}</li>)}</ul>
                 </section>
               )}
-              {course.prerequisites?.length > 0 && (
+              {coursePrerequisites.length > 0 && (
                 <section className="student-course-details__section">
                   <h2>{t('courseDetails.prerequisites')}</h2>
-                  <ul>{course.prerequisites.map((prerequisite, index) => <li key={`${prerequisite}-${index}`}>{prerequisite}</li>)}</ul>
+                  <ul>{coursePrerequisites.map((prerequisite, index) => <li key={`${prerequisite}-${index}`}>{prerequisite}</li>)}</ul>
                 </section>
               )}
             </div>

@@ -16,6 +16,12 @@ import {
   saveStudentLanguage,
   translateStudentText,
 } from './translator.js'
+import {
+  translateCatalogText,
+  translateCategoryLabel,
+  translateDifficultyLabel,
+  translateRecommendationWhy,
+} from './course-content.js'
 import { isReturningStudentVisit, recordStudentDashboardVisit } from '../student-welcome.js'
 
 function createMemoryStorage() {
@@ -115,6 +121,7 @@ test('tracks returning student visit state for dynamic welcome greeting translat
 
 test('every static t(key) call in translated student components exists in en and fr dictionaries', () => {
   const componentPaths = [
+    new URL('../App.jsx', import.meta.url),
     new URL('../StudentDashboard.jsx', import.meta.url),
     new URL('../StudentLanguageSelector.jsx', import.meta.url),
     new URL('../ThemeToggle.jsx', import.meta.url),
@@ -139,4 +146,149 @@ test('every static t(key) call in translated student components exists in en and
   }
 
   assert.deepEqual(missing, [])
+})
+
+test('translates catalog titles, descriptions, outcomes, skills, benefits, and prerequisites in French while preserving English', () => {
+  const tEn = (key, params, fallback) => translateStudentText('en', key, params, fallback)
+  const tFr = (key, params, fallback) => translateStudentText('fr', key, params, fallback)
+
+  const sampleCatalogCourses = [
+    {
+      title: 'Python',
+      description: 'Learn Python programming from the basics and develop practical coding skills through hands-on learning.',
+      learningObjectives: ['Understand Python fundamentals', 'Create and use functions'],
+      skills: ['Python Programming', 'Debugging Basics'],
+      practicalBenefits: ['Build simple Python applications', 'Automate basic repetitive tasks'],
+      prerequisites: ['Basic computer knowledge'],
+      category: 'Python',
+      difficulty: 'Beginner',
+    },
+    {
+      title: 'Digital Marketing – From Basics to Practical Skills',
+      description: 'Learn digital marketing fundamentals, social media marketing, SEO, content creation, email marketing and online advertising through practical lessons.',
+      learningObjectives: ['Understand search engine optimization (SEO)', 'Plan digital marketing campaigns'],
+      skills: ['Digital Marketing Fundamentals', 'Marketing Analytics'],
+      practicalBenefits: ['Improve website visibility through SEO'],
+      prerequisites: ['Basic internet browsing skills'],
+      category: 'Digital Marketing',
+      difficulty: 'beginner',
+    },
+    {
+      title: 'Prompt Engineering',
+      description: 'Learn how to write effective AI prompts, communicate with generative AI tools, and create better outputs for real-world tasks.',
+      learningObjectives: ['Understand zero-shot and few-shot prompting'],
+      skills: ['Prompt Writing', 'Prompt Optimization'],
+      practicalBenefits: ['Write better prompts for AI tools'],
+      prerequisites: ['Basic understanding of the internet'],
+      category: 'Prompt Engineering',
+      difficulty: 'Beginner',
+    },
+    {
+      title: 'Full Stack Development',
+      description: 'Learn to build complete, responsive web applications by mastering frontend development, backend programming, databases, and API integration through practical projects.',
+      learningObjectives: ['Build backend applications using Python and Django', 'Create and integrate REST APIs'],
+      skills: ['Frontend Development', 'Django Development'],
+      practicalBenefits: ['Develop and connect frontend and backend systems'],
+      prerequisites: ['No prior full stack development experience required'],
+      category: 'Full Stack Development',
+      difficulty: 'intermediate',
+    },
+    {
+      title: 'UI/UX Design',
+      description: 'Learn the fundamentals of UI/UX design, user research, wireframing, prototyping and creating intuitive digital experiences using industry-standard design tools.',
+      learningObjectives: ['Create interactive prototypes using Figma', 'Design user interfaces'],
+      skills: ['UI Design', 'UX Research', 'Figma', 'Wireframing'],
+      practicalBenefits: ['Experience creating interactive prototypes in Figma'],
+      prerequisites: ['Interest in website and mobile application design'],
+      category: 'UI/UX Design',
+      difficulty: 'beginner',
+    },
+  ]
+
+  for (const course of sampleCatalogCourses) {
+    assert.equal(translateCatalogText(course.title, 'en', tEn), course.title)
+    assert.equal(translateCatalogText(course.description, 'en', tEn), course.description)
+
+    const frDescription = translateCatalogText(course.description, 'fr', tFr)
+    assert.notEqual(frDescription, course.description)
+    assert.ok(frDescription.length > 10)
+
+    for (const objective of course.learningObjectives) {
+      assert.equal(translateCatalogText(objective, 'en', tEn), objective)
+      assert.notEqual(translateCatalogText(objective, 'fr', tFr), objective)
+    }
+
+    for (const skill of course.skills) {
+      assert.equal(translateCatalogText(skill, 'en', tEn), skill)
+      if (!['Figma', 'Wireframing'].includes(skill)) {
+        assert.notEqual(translateCatalogText(skill, 'fr', tFr), skill)
+      }
+    }
+
+    for (const benefit of course.practicalBenefits) {
+      assert.equal(translateCatalogText(benefit, 'en', tEn), benefit)
+      assert.notEqual(translateCatalogText(benefit, 'fr', tFr), benefit)
+    }
+
+    for (const prerequisite of course.prerequisites) {
+      assert.equal(translateCatalogText(prerequisite, 'en', tEn), prerequisite)
+      assert.notEqual(translateCatalogText(prerequisite, 'fr', tFr), prerequisite)
+    }
+
+    assert.ok(translateCategoryLabel(course.category, tFr).length > 0)
+    assert.notEqual(translateDifficultyLabel(course.difficulty, tFr), course.difficulty)
+  }
+
+  assert.equal(translateCatalogText('Python', 'fr', tFr), 'Python')
+  assert.equal(translateCatalogText('Design UI/UX', 'en', tEn), 'Design UI/UX')
+  assert.equal(translateCatalogText('UI/UX Design', 'fr', tFr), 'Design UI/UX')
+  assert.equal(translateDifficultyLabel('Beginner', tFr), fr.courses.difficulties.beginner)
+})
+
+test('translates all backend CourseRecommendationsView recommendation reasons in French', () => {
+  const tEn = (key, params, fallback) => translateStudentText('en', key, params, fallback)
+  const tFr = (key, params, fallback) => translateStudentText('fr', key, params, fallback)
+
+  const reasons = [
+    'Builds on skills from your previous learning: Python Programming, Logical Thinking. Also covers skills not listed in your previous learning: Writing Python Scripts.',
+    'Continues your previous learning in Digital Marketing. Course-listed skills include: Search Engine Optimization, Content Creation.',
+    'Builds on topics and learning outcomes from your previous learning.',
+    'Recommended as an introductory course based on its listed difficulty.',
+    'Recommended from the available course catalog. Course-listed skills include: Prompt Writing, AI Communication.',
+  ]
+
+  for (const why of reasons) {
+    assert.equal(translateRecommendationWhy({ why }, 'en', tEn), why)
+
+    const frWhy = translateRecommendationWhy({ why }, 'fr', tFr)
+    assert.notEqual(frWhy, why)
+    assert.doesNotMatch(frWhy, /Builds on|Continues your|Recommended|Also covers|Course-listed skills/)
+  }
+
+  assert.match(
+    translateRecommendationWhy({ why: reasons[0] }, 'fr', tFr),
+    /Programmation Python/,
+  )
+  assert.match(
+    translateRecommendationWhy({ why: reasons[1] }, 'fr', tFr),
+    /Marketing numérique/,
+  )
+  assert.match(
+    translateRecommendationWhy({ why: reasons[4] }, 'fr', tFr),
+    /Rédaction de prompts/,
+  )
+  assert.equal(
+    translateRecommendationWhy({ why: '' }, 'fr', tFr),
+    fr.resources.whyUnavailable,
+  )
+})
+
+test('StudentProfile removes manual skill editing controls and refreshes on learning progress updates', () => {
+  const profileSource = fs.readFileSync(new URL('../StudentProfile.jsx', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(profileSource, /handleSaveSkill|handleDeleteSkill|SkillModal|profile\.addSkill|activeModal\s*===\s*'skill'/)
+  assert.match(profileSource, /student-overview-skill__label/)
+  assert.match(profileSource, /STUDENT_LEARNING_PROGRESS_UPDATED_EVENT/)
+  assert.notEqual(en.profile.skillsEmpty, 'Add skills to show what you are learning.')
+  assert.notEqual(fr.profile.skillsEmpty, 'Ajoutez des compétences pour mettre en valeur votre parcours.')
 })

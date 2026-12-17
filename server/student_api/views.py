@@ -1007,6 +1007,89 @@ def _send_course_completion_email(student, course, enrollment, completed_at):
         )
 
 
+def _resolved_student_id(student_or_id, enrollment=None):
+    candidate = student_or_id
+    if isinstance(candidate, dict):
+        candidate = candidate.get("_id") or candidate.get("id")
+    elif hasattr(candidate, "id"):
+        candidate = getattr(candidate, "id")
+    if not candidate and isinstance(enrollment, dict):
+        candidate = enrollment.get("studentId") or enrollment.get("student_id")
+    if candidate is None:
+        return None
+    text = str(candidate).strip()
+    return text or None
+
+
+def _award_completed_course_skills(student, course, *, enrollment=None, completed_at=None):
+    """Automatically append unique skills from a completed course to the student's profile."""
+    if not isinstance(course, dict):
+        return []
+    course_skills = _recommendation_values(course, "skills")
+    if not course_skills:
+        return []
+    student_id = _resolved_student_id(student, enrollment)
+    if not student_id:
+        return []
+
+    try:
+        profiles = collection("student_profiles")
+        profile = profiles.find_one({"studentId": student_id})
+        raw_skills = profile.get("skills") if isinstance(profile, dict) else []
+        existing_skills = list(raw_skills) if isinstance(raw_skills, list) else []
+
+        seen_keys = set()
+        for item in existing_skills:
+            name = item.get("name") if isinstance(item, dict) else item
+            if isinstance(name, str) and name.strip():
+                seen_keys.add(_recommendation_key(name))
+
+        now = datetime.now(timezone.utc)
+        earned_at = completed_at or now
+        course_id = _id_value(course.get("_id") or course.get("id"))
+        course_title = str(course.get("title") or course.get("name") or "").strip()
+        course_category = str(course.get("category") or "").strip()
+
+        added_skills = []
+        for skill_name in course_skills:
+            skill_key = _recommendation_key(skill_name)
+            if not skill_key or skill_key in seen_keys:
+                continue
+            seen_keys.add(skill_key)
+            added_skills.append({
+                "_id": f"course-skill:{skill_key}",
+                "name": skill_name,
+                "category": course_category or "Course Skill",
+                "source": "course_completion",
+                "courseId": str(course_id) if course_id is not None else "",
+                "courseTitle": course_title,
+                "earnedAt": earned_at,
+            })
+
+        if not added_skills:
+            return []
+
+        profiles.update_one(
+            {"studentId": student_id},
+            {
+                "$set": {
+                    "studentId": student_id,
+                    "skills": [*existing_skills, *added_skills],
+                    "updatedAt": now,
+                },
+                "$setOnInsert": {"createdAt": now},
+            },
+            upsert=True,
+        )
+        return added_skills
+    except PyMongoError:
+        logger.exception(
+            "Course completion was saved, but course skills could not be added to the student profile.",
+            extra={"student_id": student_id},
+        )
+        return []
+
+
 def _persist_course_progress(
     enrollment,
     progress,
@@ -1039,6 +1122,13 @@ def _persist_course_progress(
                 {**enrollment, **fields},
                 fields["completedAt"],
             )
+    if fields["status"] == "completed" and course is not None:
+        _award_completed_course_skills(
+            student,
+            course,
+            enrollment=enrollment,
+            completed_at=fields.get("completedAt"),
+        )
     return fields
 
 
@@ -1275,16 +1365,23 @@ class EnrollmentProgressView(StudentAPIView):
             {"$set": updates},
             return_document=ReturnDocument.AFTER,
         )
+        was_completed = str(enrollment.get("status") or "").strip().lower() == "completed"
         if (
             updated is not None
-            and str(enrollment.get("status") or "").strip().lower() != "completed"
             and updates.get("status") == "completed"
         ):
-            _send_course_completion_email(
+            if not was_completed:
+                _send_course_completion_email(
+                    request.user,
+                    course,
+                    updated,
+                    updated.get("completedAt") or updates.get("completedAt"),
+                )
+            _award_completed_course_skills(
                 request.user,
                 course,
-                updated,
-                updated.get("completedAt") or updates.get("completedAt"),
+                enrollment=updated,
+                completed_at=updated.get("completedAt") or updates.get("completedAt"),
             )
         updated = updated or {**enrollment, **updates}
         return Response({
@@ -1782,7 +1879,7 @@ def _profile_completion(account, profile):
         ("headline", "Professional Headline", 15, bool(str(profile.get("headline") or account.get("headline") or "").strip()), "Add a headline for your career identity."),
         ("bio", "Professional Bio", 10, bool(str(profile.get("bio") or account.get("bio") or "").strip()), "Write a short professional bio."),
         ("contact", "Location & Phone", 10, bool(str(profile.get("location") or account.get("location") or "").strip() or str(profile.get("phone") or account.get("phone") or "").strip()), "Provide your location or phone number."),
-        ("skills", "Technical Skills (3+)", 15, len(profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []) >= 3, "Add at least 3 technical skills."),
+        ("skills", "Technical Skills (3+)", 15, len(profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []) >= 3, "Complete courses to earn at least 3 technical skills."),
         ("projects", "Projects & Portfolio", 15, len(profile.get("projects", []) if isinstance(profile.get("projects", []), list) else []) >= 1, "Add at least one project."),
         ("education", "Education Details", 15, len(profile.get("education", []) if isinstance(profile.get("education", []), list) else []) >= 1, "Add an education record."),
         ("social", "Social & Professional Links", 10, any(str(profile.get("socialLinks", {}).get(key) or "").strip() for key in ("linkedin", "github", "portfolio", "other")), "Link your GitHub or LinkedIn profile."),
@@ -1880,8 +1977,13 @@ class StudentProfileView(StudentAPIView):
         })
 
     def patch(self, request):
+        if isinstance(request.data, dict) and "skills" in request.data:
+            return Response(
+                {"message": "Skills are automatically added when you complete courses and cannot be modified manually."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         allowed_profile_fields = {
-            "headline", "bio", "location", "phone", "skills", "projects",
+            "headline", "bio", "location", "phone", "projects",
             "experience", "education", "externalCertifications",
             "careerInterests", "socialLinks",
         }
@@ -1900,7 +2002,7 @@ class StudentProfileView(StudentAPIView):
 
         string_fields = ("headline", "bio", "location", "phone")
         profile_set = {key: str(patch[key]).strip() for key in string_fields if key in patch}
-        for key in ("skills", "projects", "experience", "education", "externalCertifications"):
+        for key in ("projects", "experience", "education", "externalCertifications"):
             if key in patch:
                 if not isinstance(patch[key], list):
                     return Response({"message": f"{key} must be a list."}, status=status.HTTP_400_BAD_REQUEST)

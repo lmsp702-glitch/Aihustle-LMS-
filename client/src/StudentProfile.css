@@ -1512,7 +1512,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 38px;
-  padding: 0 7px 0 9px;
+  padding: 0 12px 0 9px;
   border-radius: 999px;
   background: #f0f1ec;
   color: #29332e;
@@ -1523,6 +1523,7 @@
   background: #e8ece6;
 }
 
+.student-overview-skill__label,
 .student-overview-skill__edit {
   display: inline-flex;
   align-items: center;
@@ -1534,6 +1535,9 @@
   font: inherit;
   font-size: 13px;
   font-weight: 550;
+}
+
+.student-overview-skill__edit {
   cursor: pointer;
 }
 

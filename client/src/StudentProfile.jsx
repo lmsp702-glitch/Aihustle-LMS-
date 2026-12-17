@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import { translateCatalogText } from './i18n/course-content.js'
+import { STUDENT_LEARNING_PROGRESS_UPDATED_EVENT } from './student-notifications-events.js'
 import './StudentProfile.css'
 
 function ProfileIcon({ name, size = 16 }) {
@@ -51,18 +53,6 @@ function ProfileIcon({ name, size = 16 }) {
   )
 }
 
-const SKILL_CATEGORIES = [
-  'Programming Languages',
-  'Frontend Development',
-  'Backend Development',
-  'Databases',
-  'Frameworks & Libraries',
-  'Tools & Technologies',
-  'Other Technical Skills',
-]
-
-const PROFICIENCY_LEVELS = ['Beginner', 'Intermediate', 'Advanced']
-
 const EMPLOYMENT_TYPES = [
   'Internship',
   'Work experience',
@@ -81,7 +71,7 @@ function ensureSafeUrl(url) {
 }
 
 export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
-  const { t, formatDate, formatNumber } = useStudentLanguage()
+  const { t, language, formatDate, formatNumber } = useStudentLanguage()
   const [profileData, setProfileData] = useState(null)
   const [accountData, setAccountData] = useState(null)
   const [platformCerts, setPlatformCerts] = useState([])
@@ -111,7 +101,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
     }
   }
 
-  async function loadProfile() {
+  async function loadProfile({ silent = false } = {}) {
     const auth = getAuth()
     if (!auth?.token) {
       onLogout()
@@ -119,8 +109,10 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
     }
 
     try {
-      setIsLoading(true)
-      setError('')
+      if (!silent) {
+        setIsLoading(true)
+        setError('')
+      }
       const [profileRes, summaryRes] = await Promise.all([
         fetchWithAuth(`${API_BASE_URL}/student/profile`, {
           headers: { Authorization: `Bearer ${auth.token}` },
@@ -151,14 +143,26 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         setLearningSummary(summaryJson.summary || null)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('profile.loadError'))
+      if (!silent) {
+        setError(err instanceof Error ? err.message : t('profile.loadError'))
+      }
     } finally {
-      setIsLoading(false)
+      if (!silent) {
+        setIsLoading(false)
+      }
     }
   }
 
   useEffect(() => {
     loadProfile()
+  }, [])
+
+  useEffect(() => {
+    const handleLearningUpdated = () => {
+      loadProfile({ silent: true })
+    }
+    window.addEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, handleLearningUpdated)
+    return () => window.removeEventListener(STUDENT_LEARNING_PROGRESS_UPDATED_EVENT, handleLearningUpdated)
   }, [])
 
   async function handleAvatarUpload(event) {
@@ -290,23 +294,6 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
     }
   }
 
-  // Skills CRUD
-  function handleSaveSkill(skill) {
-    const existingSkills = profileData?.skills || []
-    let updated = []
-    if (editingItem?._id) {
-      updated = existingSkills.map((s) => (s._id === editingItem._id ? { ...s, ...skill } : s))
-    } else {
-      updated = [...existingSkills, skill]
-    }
-    saveProfilePatch({ skills: updated })
-  }
-
-  function handleDeleteSkill(skillId) {
-    const updated = (profileData?.skills || []).filter((s) => s._id !== skillId)
-    saveProfilePatch({ skills: updated })
-  }
-
   // Projects CRUD
   function handleSaveProject(project) {
     const existing = profileData?.projects || []
@@ -395,7 +382,19 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
   const completedLessons = learningSummary?.completedLessons ?? 0
   const inProgressLessons = learningSummary?.inProgressLessons ?? 0
   const notStartedLessons = learningSummary?.notStartedLessons ?? 0
-  const skills = profileData?.skills || []
+  const rawSkills = Array.isArray(profileData?.skills) ? profileData.skills : []
+  const skills = rawSkills
+    .map((skill) => {
+      if (typeof skill === 'string') {
+        const name = skill.trim()
+        return name ? { _id: name, name, category: '' } : null
+      }
+      if (skill && typeof skill === 'object' && typeof skill.name === 'string' && skill.name.trim()) {
+        return { ...skill, name: skill.name.trim() }
+      }
+      return null
+    })
+    .filter(Boolean)
   const learningInterests = Array.isArray(profileData?.careerInterests?.interestedTechnologies)
     ? profileData.careerInterests.interestedTechnologies
     : []
@@ -551,45 +550,22 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
                     <span className="student-overview-card__icon"><ProfileIcon name="layers" size={21} /></span>
                     <h2>{t('profile.skillsTitle')}</h2>
                   </div>
-                  <button
-                    type="button"
-                    className="student-overview-add-btn"
-                    onClick={() => {
-                      setEditingItem(null)
-                      setActiveModal('skill')
-                    }}
-                  >
-                    <ProfileIcon name="plus" size={15} /> {t('profile.addSkill')}
-                  </button>
                 </header>
                 {skills.length ? (
                   <div className="student-overview-skill-list">
-                    {visibleSkills.map((skill) => (
-                      <span className="student-overview-skill" key={skill._id || `${skill.name}-${skill.category}`}>
-                        <button
-                          type="button"
-                          className="student-overview-skill__edit"
-                          onClick={() => {
-                            setEditingItem(skill)
-                            setActiveModal('skill')
-                          }}
-                          title={t('profile.editSkillTitle', { name: skill.name })}
-                        >
-                          <span className="student-overview-skill__mark" aria-hidden="true">
-                            {skill.name.slice(0, 2).toUpperCase()}
+                    {visibleSkills.map((skill) => {
+                      const displaySkillName = translateCatalogText(skill.name, language, t) || skill.name
+                      return (
+                        <span className="student-overview-skill" key={skill._id || `${skill.name}-${skill.category || ''}`}>
+                          <span className="student-overview-skill__label">
+                            <span className="student-overview-skill__mark" aria-hidden="true">
+                              {displaySkillName.slice(0, 2).toUpperCase()}
+                            </span>
+                            {displaySkillName}
                           </span>
-                          {skill.name}
-                        </button>
-                        <button
-                          type="button"
-                          className="student-overview-skill__remove"
-                          onClick={() => handleDeleteSkill(skill._id)}
-                          aria-label={t('profile.removeSkillAria', { name: skill.name })}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
+                        </span>
+                      )
+                    })}
                     {skills.length > 6 && (
                       <button
                         type="button"
@@ -1451,20 +1427,7 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
         />
       )}
 
-      {/* 2. Skill Modal */}
-      {activeModal === 'skill' && (
-        <SkillModal
-          initialValues={editingItem}
-          t={t}
-          onClose={() => {
-            setActiveModal(null)
-            setEditingItem(null)
-          }}
-          onSave={handleSaveSkill}
-        />
-      )}
-
-      {/* 3. Project Modal */}
+      {/* 2. Project Modal */}
       {activeModal === 'project' && (
         <ProjectModal
           initialValues={editingItem}
@@ -1613,74 +1576,6 @@ function EditBasicModal({ initialValues, onClose, onSave, t }) {
             </button>
             <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
               {t('profile.modals.saveChanges')}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  )
-}
-
-function SkillModal({ initialValues, onClose, onSave, t }) {
-  const [name, setName] = useState(initialValues?.name || '')
-  const [category, setCategory] = useState(initialValues?.category || 'Programming Languages')
-  const [proficiency, setProficiency] = useState(initialValues?.proficiency || 'Intermediate')
-
-  function handleSubmit(e) {
-    e.preventDefault()
-    if (!name.trim()) return
-    onSave({
-      ...(initialValues?._id ? { _id: initialValues._id } : {}),
-      name: name.trim(),
-      category,
-      proficiency,
-    })
-  }
-
-  return (
-    <div className="student-modal-overlay" onClick={onClose}>
-      <div className="student-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="student-modal__header">
-          <h3>{initialValues ? t('profile.modals.editSkillTitle') : t('profile.modals.addSkillTitle')}</h3>
-          <button type="button" className="student-modal__close" onClick={onClose} aria-label={t('common.close')}>✕</button>
-        </div>
-        <form onSubmit={handleSubmit}>
-          <div className="student-modal__body">
-            <div className="student-form-group">
-              <label>{t('profile.modals.skillNameRequired')}</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                maxLength={80}
-                placeholder={t('profile.modals.skillNamePlaceholder')}
-                autoFocus
-              />
-            </div>
-            <div className="student-form-group">
-              <label>{t('profile.modals.categoryRequired')}</label>
-              <select value={category} onChange={(e) => setCategory(e.target.value)}>
-                {SKILL_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>{t(`profile.skillCategories.${cat}`, undefined, cat)}</option>
-                ))}
-              </select>
-            </div>
-            <div className="student-form-group">
-              <label>{t('profile.modals.proficiencyRequired')}</label>
-              <select value={proficiency} onChange={(e) => setProficiency(e.target.value)}>
-                {PROFICIENCY_LEVELS.map((lvl) => (
-                  <option key={lvl} value={lvl}>{t(`profile.proficiencyLevels.${lvl}`, undefined, lvl)}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="student-modal__footer">
-            <button type="button" className="student-portfolio-btn student-portfolio-btn--secondary" onClick={onClose}>
-              {t('common.cancel')}
-            </button>
-            <button type="submit" className="student-portfolio-btn student-portfolio-btn--primary">
-              {t('profile.modals.saveSkill')}
             </button>
           </div>
         </form>

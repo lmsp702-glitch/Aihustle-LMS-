@@ -7,6 +7,8 @@ import AdminProfilePage from './AdminProfilePage.jsx'
 import StudentDashboard, { clearStudentDashboardCaches } from './StudentDashboard.jsx'
 import PendingApprovalDashboard from './PendingApprovalDashboard.jsx'
 import ThemeToggle from './ThemeToggle.jsx'
+import StudentLanguageSelector from './StudentLanguageSelector.jsx'
+import { StudentLanguageProvider, useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import WorkspaceTopbar from './WorkspaceTopbar.jsx'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
@@ -170,15 +172,27 @@ async function checkUsernameAvailability(username, signal) {
 }
 
 function BrandMark() {
+  const { t } = useStudentLanguage()
   return (
-    <a className="brand" href="#" aria-label="LMS home">
-      <img src="/logo.png" alt="LMS logo" />
+    <a className="brand" href="#" aria-label={t('auth.brandAriaLabel')}>
+      <img src="/logo.png" alt={t('auth.brandAlt')} />
     </a>
   )
 }
 
-function PasswordField({ id, name = id, label, value, onChange, autoComplete, strength, error }) {
+function AuthTopControls({ isDark, onToggleTheme }) {
+  return (
+    <div className="auth-top-controls">
+      <StudentLanguageSelector />
+      <ThemeToggle isDark={isDark} onToggle={onToggleTheme} />
+    </div>
+  )
+}
+
+function PasswordField({ id, name = id, label, placeholder, value, onChange, autoComplete, strength, error }) {
+  const { t } = useStudentLanguage()
   const [visible, setVisible] = useState(false)
+  const actionLabel = visible ? t('auth.hidePasswordAction') : t('auth.showPasswordAction')
 
   return (
     <div className="field">
@@ -188,6 +202,7 @@ function PasswordField({ id, name = id, label, value, onChange, autoComplete, st
           id={id}
           name={name}
           type={visible ? 'text' : 'password'}
+          placeholder={placeholder}
           value={value}
           onChange={(event) => {
             event.currentTarget.setCustomValidity('')
@@ -203,9 +218,9 @@ function PasswordField({ id, name = id, label, value, onChange, autoComplete, st
           className="visibility-toggle"
           type="button"
           onClick={() => setVisible((current) => !current)}
-          aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
+          aria-label={t('auth.togglePasswordAria', { action: actionLabel, label: label.toLowerCase() })}
         >
-          {visible ? 'Hide' : 'Show'}
+          {actionLabel}
         </button>
       </div>
       {strength !== undefined && (
@@ -217,8 +232,8 @@ function PasswordField({ id, name = id, label, value, onChange, autoComplete, st
           </div>
           <span>
             {value.length === 0
-              ? 'Use 8+ characters with a mix of letters, numbers, and symbols.'
-              : ['Very weak', 'Weak', 'Fair', 'Good', 'Strong'][strength]}
+              ? t('auth.passwordStrengthGuide')
+              : t(`auth.passwordStrengthLevels.level${strength}`)}
           </span>
         </div>
       )}
@@ -228,6 +243,7 @@ function PasswordField({ id, name = id, label, value, onChange, autoComplete, st
 }
 
 function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
+  const { t } = useStudentLanguage()
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [username, setUsername] = useState('')
@@ -287,12 +303,12 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       await validateReferralCode(normalizedCode)
       if (referralCodeInput.current?.value.trim().toUpperCase() === normalizedCode) {
         setReferralCodeStatus('valid')
-        setReferralCodeMessage('Referral code is valid.')
+        setReferralCodeMessage(t('auth.referralCodeValid'))
       }
     } catch (error) {
       if (referralCodeInput.current?.value.trim().toUpperCase() === normalizedCode) {
         setReferralCodeStatus('invalid')
-        setReferralCodeMessage(error instanceof Error ? error.message : 'Referral code could not be validated.')
+        setReferralCodeMessage(error instanceof Error ? error.message : t('auth.referralCodeInvalidFallback'))
       }
     } finally {
       if (referralCodeInput.current?.value.trim().toUpperCase() === normalizedCode) {
@@ -382,10 +398,10 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             setIsGoogleSubmitting(false)
             onMessageRef.current(
               error.type === 'popup_closed'
-                ? 'Google sign-in was cancelled.'
+                ? t('auth.errors.googleCancelled')
                 : error.type === 'popup_failed_to_open'
-                  ? 'The Google sign-in popup could not be opened. Allow popups and try again.'
-                  : 'Google sign-in could not be started. Please try again.',
+                  ? t('auth.errors.googlePopupBlocked')
+                  : t('auth.errors.googleStartFailed'),
               'error',
             )
           },
@@ -394,7 +410,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       })
       .catch(() => {
         if (!cancelled) {
-          setGoogleClientLoadError('Google Sign-In could not be loaded. Check your connection and refresh the page.')
+          setGoogleClientLoadError(t('auth.errors.googleLoadFailed'))
         }
       })
 
@@ -402,7 +418,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       cancelled = true
       googleCodeClient.current = null
     }
-  }, [isAdministrativeRole])
+  }, [isAdministrativeRole, t])
 
   function updateRegistrationEmail(value) {
     const normalizedEmail = value.trim().toLowerCase()
@@ -422,7 +438,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     setRegistrationEmailError('')
     setRegistrationEmailStatus('')
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setRegistrationEmailError('Enter a valid email address.')
+      setRegistrationEmailError(t('auth.validation.invalidEmail'))
       return
     }
 
@@ -438,7 +454,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         if (typeof result.retryAfterSeconds === 'number') {
           setRegistrationEmailResendCountdown(result.retryAfterSeconds)
         }
-        throw new Error(extractApiErrorMessage(result, 'A verification code could not be sent.'))
+        throw new Error(extractApiErrorMessage(result, t('auth.errors.verificationSendFailed')))
       }
       setRegistrationEmailChallengeAddress(email)
       setRegistrationEmailCode('')
@@ -446,11 +462,11 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       setRegistrationEmailResendCountdown(
         result.resendAfterSeconds ?? result.retryAfterSeconds ?? 60,
       )
-      setRegistrationEmailStatus(result.message || 'Verification code sent.')
+      setRegistrationEmailStatus(result.message || t('auth.verificationCodeSent'))
     } catch (error) {
       setRegistrationEmailError(error instanceof TypeError
-        ? 'Could not connect to the server. Check that the backend is running and try again.'
-        : error instanceof Error ? error.message : 'A verification code could not be sent.')
+        ? t('auth.errors.network')
+        : error instanceof Error ? error.message : t('auth.errors.verificationSendFailed'))
     } finally {
       setIsSendingRegistrationEmailCode(false)
     }
@@ -461,7 +477,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     setRegistrationEmailError('')
     setRegistrationEmailStatus('')
     if (!/^\d{6}$/.test(registrationEmailCode)) {
-      setRegistrationEmailError('Enter the 6-digit verification code.')
+      setRegistrationEmailError(t('auth.validation.enterSixDigitCode'))
       return
     }
 
@@ -474,22 +490,50 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       })
       const result = await readApiResponse(response)
       if (!response.ok) {
-        throw new Error(extractApiErrorMessage(result, 'The verification code could not be checked.'))
+        throw new Error(extractApiErrorMessage(result, t('auth.errors.verificationCheckFailed')))
       }
       if (typeof result.emailVerificationToken !== 'string') {
-        throw new Error('The server did not confirm email verification. Please try again.')
+        throw new Error(t('auth.errors.emailVerificationUnconfirmed'))
       }
       setRegistrationEmailChallengeAddress(email)
       setRegistrationEmailVerificationToken(result.emailVerificationToken)
       setRegistrationEmailCode('')
-      setRegistrationEmailStatus(result.message || 'Email verified successfully.')
+      setRegistrationEmailStatus(result.message || t('auth.emailVerifiedSuccess'))
     } catch (error) {
       setRegistrationEmailError(error instanceof TypeError
-        ? 'Could not connect to the server. Check that the backend is running and try again.'
-        : error instanceof Error ? error.message : 'The verification code could not be checked.')
+        ? t('auth.errors.network')
+        : error instanceof Error ? error.message : t('auth.errors.verificationCheckFailed'))
     } finally {
       setIsVerifyingRegistrationEmailCode(false)
     }
+  }
+
+  function getLocalizedFieldValidationMessage(field) {
+    const fieldName = field.name || field.id
+    if (field.validity.customError && field.validationMessage) {
+      return field.validationMessage
+    }
+    if (field.validity.valueMissing) {
+      if (fieldName === 'identifier') return t('auth.validation.identifierRequired')
+      if (fieldName === 'password') return t('auth.validation.passwordRequired')
+      if (fieldName === 'fullName') return t('auth.validation.fullNameRequired')
+      if (fieldName === 'email') return t('auth.validation.emailRequired')
+      if (fieldName === 'username') return t('auth.validation.usernameRequired')
+      if (fieldName === 'confirmPassword') return t('auth.validation.confirmPasswordRequired')
+      return t('auth.validation.requiredField')
+    }
+    if (field.validity.tooShort) {
+      if (fieldName === 'password' || fieldName === 'confirmPassword') {
+        return t('auth.validation.passwordTooShort', { min: field.minLength || 8 })
+      }
+      if (fieldName === 'username') {
+        return t('auth.validation.invalidUsernameFormat')
+      }
+    }
+    if (field.validity.typeMismatch && field.type === 'email') {
+      return t('auth.validation.invalidEmail')
+    }
+    return field.validationMessage
   }
 
   async function handleSubmit(event) {
@@ -501,14 +545,16 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       identifier.setCustomValidity(
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier.value)
           ? ''
-          : 'Enter a valid email address or username.',
+          : t('auth.validation.invalidEmailOrUsername'),
       )
-    } else if (!isRegistering) {
+    } else if (!isRegistering && identifier.value.trim()) {
       identifier.setCustomValidity(
         /^[a-zA-Z0-9._-]{3,30}$/.test(identifier.value)
           ? ''
-          : 'Use 3–30 letters, numbers, dots, underscores, or hyphens.',
+          : t('auth.validation.invalidUsernameFormat'),
       )
+    } else if (!isRegistering) {
+      identifier.setCustomValidity('')
     }
 
     if (isRegistering) {
@@ -516,8 +562,8 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       const normalizedUsername = usernameInput.value.trim().toLowerCase()
       const usernameIsValid = /^[a-zA-Z0-9._-]{3,30}$/.test(normalizedUsername)
       usernameInput.setCustomValidity(
-        !usernameIsValid
-          ? 'Use 3–30 letters, numbers, dots, underscores, or hyphens.'
+        normalizedUsername && !usernameIsValid
+          ? t('auth.validation.invalidUsernameFormat')
           : '',
       )
     }
@@ -525,11 +571,11 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     const nextFieldErrors = {}
     for (const field of form.querySelectorAll('input, select, textarea')) {
       if (!field.checkValidity()) {
-        nextFieldErrors[field.name || field.id] = field.validationMessage
+        nextFieldErrors[field.name || field.id] = getLocalizedFieldValidationMessage(field)
       }
     }
     if (isRegistering && confirmPassword && password !== confirmPassword) {
-      nextFieldErrors.confirmPassword = 'Your passwords do not match.'
+      nextFieldErrors.confirmPassword = t('auth.validation.passwordsMismatch')
     }
     if (
       isRegistering &&
@@ -537,7 +583,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         registrationEmail.trim().toLowerCase() !== registrationEmailChallengeAddress)
     ) {
       if (!nextFieldErrors.email) {
-        nextFieldErrors.emailVerification = 'Verify this email address before creating an account.'
+        nextFieldErrors.emailVerification = t('auth.validation.verifyEmailBeforeCreate')
       }
     }
     setFieldErrors(nextFieldErrors)
@@ -596,7 +642,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         if (!isRegistering && response.status === 401) continue
         const errorMessage = extractApiErrorMessage(
           result,
-          `${isRegistering ? 'Registration' : 'Login'} failed. Please try again.`,
+          isRegistering ? t('auth.errors.registrationFailed') : t('auth.errors.loginFailed'),
         )
         if (
           isRegistering &&
@@ -611,21 +657,21 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       }
 
       if (!response.ok) {
-        throw new Error('Invalid username/email or password.')
+        throw new Error(t('auth.errors.invalidCredentials'))
       }
 
       if (isRegistering) {
         if (response.status !== 201 || typeof result.user?.id !== 'string') {
-          throw new Error('The server could not confirm account creation. Please try again.')
+          throw new Error(t('auth.errors.registrationUnconfirmed'))
         }
 
-        onRegistrationSuccess(result.message || 'Your Hustler account was created and is awaiting administrator approval.')
+        onRegistrationSuccess(result.message || t('auth.errors.registrationPendingFallback'))
         return
       }
 
       if (result.requiresTwoFactor === true) {
         if (typeof result.challengeToken !== 'string' || typeof result.maskedEmail !== 'string') {
-          throw new Error('The server returned an invalid login verification request.')
+          throw new Error(t('auth.errors.invalidLoginChallenge'))
         }
         setLoginChallenge(result)
         setLoginOtp('')
@@ -638,7 +684,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         typeof result.user?.id !== 'string' ||
         result.user.role !== authenticatedRole
       ) {
-        throw new Error('The server returned incomplete or mismatched login details.')
+        throw new Error(t('auth.errors.incompleteLoginDetails'))
       }
 
       sessionStorage.setItem('lms.auth', JSON.stringify({
@@ -650,10 +696,10 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     } catch (error) {
       onMessage(
         error instanceof TypeError
-          ? 'Could not connect to the server. Check that the backend is running and try again.'
+          ? t('auth.errors.network')
           : error instanceof Error
             ? error.message
-            : `${isRegistering ? 'Registration' : 'Login'} failed. Please try again.`,
+            : isRegistering ? t('auth.errors.registrationFailed') : t('auth.errors.loginFailed'),
         'error',
       )
     } finally {
@@ -665,7 +711,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     event.preventDefault()
     setLoginOtpError('')
     if (!/^\d{6}$/.test(loginOtp)) {
-      setLoginOtpError('Enter the 6-digit verification code.')
+      setLoginOtpError(t('auth.validation.enterSixDigitCode'))
       return
     }
 
@@ -678,13 +724,13 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         body: JSON.stringify({ challengeToken: loginChallenge.challengeToken, code: loginOtp }),
       })
       const result = await readApiResponse(response)
-      if (!response.ok) throw new Error(result.message || 'The verification code could not be checked.')
+      if (!response.ok) throw new Error(result.message || t('auth.errors.verificationCheckFailed'))
       if (
         typeof result.token !== 'string' ||
         typeof result.user?.id !== 'string' ||
         result.user.role !== 'student'
       ) {
-        throw new Error('The server returned incomplete or mismatched login details.')
+        throw new Error(t('auth.errors.incompleteLoginDetails'))
       }
       sessionStorage.setItem('lms.auth', JSON.stringify({
         token: result.token,
@@ -695,8 +741,8 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
     } catch (error) {
       setLoginOtpError(
         error instanceof TypeError
-          ? 'Could not connect to the server. Check that the backend is running and try again.'
-          : error instanceof Error ? error.message : 'The verification code could not be checked.',
+          ? t('auth.errors.network')
+          : error instanceof Error ? error.message : t('auth.errors.verificationCheckFailed'),
       )
     } finally {
       setIsVerifyingLoginOtp(false)
@@ -718,14 +764,14 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         if (typeof result.retryAfterSeconds === 'number') {
           setLoginOtpResendCountdown(result.retryAfterSeconds)
         }
-        throw new Error(result.message || 'A new verification code could not be sent.')
+        throw new Error(result.message || t('auth.errors.otpResendFailed'))
       }
       setLoginChallenge(result)
       setLoginOtp('')
     } catch (error) {
       setLoginOtpError(error instanceof TypeError
-        ? 'Could not connect to the server. Check that the backend is running and try again.'
-        : error instanceof Error ? error.message : 'A new verification code could not be sent.')
+        ? t('auth.errors.network')
+        : error instanceof Error ? error.message : t('auth.errors.otpResendFailed'))
     } finally {
       setIsResendingLoginOtp(false)
     }
@@ -749,11 +795,11 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         setLoginOtp('')
         return
       }
-      if (!response.ok) throw new Error(result.message || 'The verification request could not be cancelled.')
+      if (!response.ok) throw new Error(result.message || t('auth.errors.otpCancelFailed'))
     } catch (error) {
       setLoginOtpError(error instanceof TypeError
-        ? 'Could not connect to the server. Check that the backend is running and try again.'
-        : error instanceof Error ? error.message : 'The verification request could not be cancelled.')
+        ? t('auth.errors.network')
+        : error instanceof Error ? error.message : t('auth.errors.otpCancelFailed'))
       return
     }
     setLoginChallenge(null)
@@ -772,8 +818,8 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         setIsGoogleSubmitting(false)
         onMessage(
           codeResponse.error === 'access_denied'
-            ? 'Google sign-in was cancelled.'
-            : 'Google authorization failed. Please try again.',
+            ? t('auth.errors.googleCancelled')
+            : t('auth.errors.googleFailed'),
           'error',
         )
         return
@@ -784,7 +830,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       if (typeof codeResponse?.code !== 'string' || !codeResponse.code) {
         attempt.active = false
         setIsGoogleSubmitting(false)
-        onMessage('Google did not return an authorization code. Please try again.', 'error')
+        onMessage(t('auth.errors.googleNoCode'), 'error')
         return
       }
 
@@ -807,14 +853,12 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         const result = await readApiResponse(response)
         if (!response.ok) {
           if (result.message === 'A valid Google credential is required.') {
-            throw new Error(
-              'The backend is running an outdated Google sign-in route. Stop the LMS backend and restart it from the project backend folder.',
-            )
+            throw new Error(t('auth.errors.googleOutdatedRoute'))
           }
           throw new Error(
             typeof result.message === 'string'
               ? result.message
-              : 'Google sign-in failed. Please try again.',
+              : t('auth.errors.googleFailed'),
           )
         }
 
@@ -825,18 +869,18 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             result.user.accountType !== 'hustler' ||
             result.user.approvalStatus !== 'pending'
           ) {
-            throw new Error('The server could not confirm your Hustler registration. Please try again.')
+            throw new Error(t('auth.errors.googleRegisterUnconfirmed'))
           }
           attempt.active = false
           onRegistrationSuccess(
-            result.message || 'Your Hustler account was created and is awaiting administrator approval.',
+            result.message || t('auth.errors.registrationPendingFallback'),
           )
           return
         }
 
         if (result.requiresTwoFactor === true) {
           if (typeof result.challengeToken !== 'string' || typeof result.maskedEmail !== 'string') {
-            throw new Error('The server returned an invalid login verification request.')
+            throw new Error(t('auth.errors.invalidLoginChallenge'))
           }
           attempt.active = false
           setLoginChallenge(result)
@@ -851,7 +895,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
           typeof result.user?.id !== 'string' ||
           result.user.role !== attempt.role
         ) {
-          throw new Error('The server returned incomplete or mismatched login details.')
+          throw new Error(t('auth.errors.incompleteLoginDetails'))
         }
 
         attempt.active = false
@@ -865,25 +909,25 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         attempt.active = false
         onMessage(
           error instanceof TypeError
-            ? 'Could not connect to the server. Check that the backend is running and try again.'
+            ? t('auth.errors.network')
             : error instanceof Error
               ? error.message
-              : 'Google sign-in failed. Please try again.',
+              : t('auth.errors.googleFailed'),
           'error',
         )
       } finally {
         setIsGoogleSubmitting(false)
       }
     }
-  }, [onMessage, onRegistrationSuccess])
+  }, [onMessage, onRegistrationSuccess, t])
 
   function handleGoogleSignIn() {
     if (!GOOGLE_CLIENT_ID) {
-      onMessage('Google sign-in is not configured for this frontend.', 'error')
+      onMessage(t('auth.errors.googleNotConfigured'), 'error')
       return
     }
     if (!googleCodeClient.current) {
-      onMessage(googleClientLoadError || 'Google Sign-In is still loading. Please try again in a moment.', 'error')
+      onMessage(googleClientLoadError || t('auth.errors.googleStillLoading'), 'error')
       return
     }
     if (googleAttempt.current?.active) return
@@ -900,7 +944,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         if (!attempt?.active || attempt.codeReceived) return
         attempt.active = false
         setIsGoogleSubmitting(false)
-        onMessage('Google sign-in timed out. Please try again.', 'error')
+        onMessage(t('auth.errors.googleTimedOut'), 'error')
       }, 120000),
     }
     try {
@@ -909,27 +953,27 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       window.clearTimeout(googleAttempt.current.timeoutId)
       googleAttempt.current.active = false
       setIsGoogleSubmitting(false)
-      onMessage('Google sign-in could not be started. Please try again.', 'error')
+      onMessage(t('auth.errors.googleStartFailed'), 'error')
     }
   }
 
   const title = isRegistering
-    ? 'Your next chapter starts here.'
+    ? t('auth.registerTitle')
     : isAdministrativeRole
-      ? 'Welcome back.'
-      : 'A little closer to your goals.'
+      ? t('auth.adminWelcomeBack')
+      : t('auth.learnerSubtitle')
 
   if (loginChallenge) {
     return (
       <section className="auth-form login-form login-otp" aria-labelledby="login-otp-title">
         <div className="form-heading">
-          <p className="eyebrow">SECURE SIGN IN</p>
-          <h1 id="login-otp-title">Check your email</h1>
-          <p className="form-subtitle">Enter the 6-digit code sent to {loginChallenge.maskedEmail}.</p>
+          <p className="eyebrow">{t('auth.otpEyebrow')}</p>
+          <h1 id="login-otp-title">{t('auth.otpHeading')}</h1>
+          <p className="form-subtitle">{t('auth.otpSubtitle', { email: loginChallenge.maskedEmail })}</p>
         </div>
         <form className="form-fields" onSubmit={verifyLoginOtp}>
           <div className="field">
-            <label htmlFor="login-email-otp">Email verification code</label>
+            <label htmlFor="login-email-otp">{t('auth.otpLabel')}</label>
             <input
               id="login-email-otp"
               type="text"
@@ -937,7 +981,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
               autoComplete="one-time-code"
               pattern="[0-9]{6}"
               maxLength={6}
-              placeholder="6-digit code"
+              placeholder={t('auth.otpPlaceholder')}
               value={loginOtp}
               onChange={(event) => {
                 setLoginOtp(event.currentTarget.value.replace(/\D/g, '').slice(0, 6))
@@ -947,7 +991,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             />
           </div>
           <button className="primary-button" type="submit" disabled={isVerifyingLoginOtp || isResendingLoginOtp}>
-            {isVerifyingLoginOtp ? 'Verifying code…' : 'Verify and log in'}
+            {isVerifyingLoginOtp ? t('auth.verifyingCode') : t('auth.verifyAndLogIn')}
           </button>
         </form>
         {loginOtpError && <p className="form-message" data-status="error" role="alert">{loginOtpError}</p>}
@@ -958,10 +1002,10 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             onClick={resendLoginOtp}
             disabled={isVerifyingLoginOtp || isResendingLoginOtp || loginOtpResendCountdown > 0}
           >
-            {isResendingLoginOtp ? 'Sending code…' : loginOtpResendCountdown > 0 ? `Resend code in ${loginOtpResendCountdown}s` : 'Resend code'}
+            {isResendingLoginOtp ? t('auth.sendingCode') : loginOtpResendCountdown > 0 ? t('auth.resendOtpIn', { seconds: loginOtpResendCountdown }) : t('auth.resendOtp')}
           </button>
           <button className="text-button" type="button" onClick={cancelLoginOtp} disabled={isVerifyingLoginOtp || isResendingLoginOtp}>
-            Use another account
+            {t('auth.useAnotherAccount')}
           </button>
         </div>
       </section>
@@ -985,13 +1029,13 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       noValidate
     >
       <div className="form-heading">
-        {isRegistering && <p className="eyebrow">CREATE YOUR ACCOUNT</p>}
-        <h1>{isRegistering ? title : isMainAdminLogin ? 'Admin Login' : 'Login'}</h1>
+        {isRegistering && <p className="eyebrow">{t('auth.createAccountEyebrow')}</p>}
+        <h1>{isRegistering ? title : isMainAdminLogin ? t('auth.adminLoginHeading') : t('auth.loginHeading')}</h1>
         <p className="form-subtitle">
           {isRegistering
-            ? 'Build a learning habit that takes you somewhere new.'
+            ? t('auth.registerSubtitle')
             : isMainAdminLogin
-              ? 'Sign in to manage your learning platform.'
+              ? t('auth.adminSubtitle')
             : title}
         </p>
       </div>
@@ -999,7 +1043,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
       <div className="form-fields">
         {isRegistering && (
           <div className="field">
-            <label htmlFor="full-name">Full name</label>
+            <label htmlFor="full-name">{t('auth.fullNameLabel')}</label>
             <input
               id="full-name"
               name="fullName"
@@ -1015,7 +1059,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
 
         {isRegistering ? (
           <div className="field">
-            <label htmlFor="email">Email address</label>
+            <label htmlFor="email">{t('auth.emailAddressLabel')}</label>
             <div className="registration-email-entry">
               <input
                 id="email"
@@ -1039,17 +1083,19 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                 }
               >
                 {isSendingRegistrationEmailCode
-                  ? 'Sending…'
+                  ? t('auth.sending')
                   : registrationEmailResendCountdown > 0
-                    ? `${registrationEmailChallengeAddress ? 'Sent' : 'Try again'} (${registrationEmailResendCountdown}s)`
+                    ? (registrationEmailChallengeAddress
+                      ? t('auth.sentCountdown', { seconds: registrationEmailResendCountdown })
+                      : t('auth.tryAgainCountdown', { seconds: registrationEmailResendCountdown }))
                     : registrationEmailChallengeAddress
-                      ? 'Send new code'
-                      : 'Send Verification Code'}
+                      ? t('auth.sendNewCode')
+                      : t('auth.sendVerificationCode')}
               </button>
             </div>
             {registrationEmailChallengeAddress && !registrationEmailVerificationToken && (
               <div className="registration-email-code">
-                <label htmlFor="registration-email-code">6-digit verification code</label>
+                <label htmlFor="registration-email-code">{t('auth.sixDigitCodeLabel')}</label>
                 <input
                   id="registration-email-code"
                   type="text"
@@ -1073,7 +1119,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                     onClick={verifyRegistrationEmailCode}
                     disabled={isVerifyingRegistrationEmailCode || registrationEmailCode.length !== 6}
                   >
-                    {isVerifyingRegistrationEmailCode ? 'Verifying…' : 'Verify'}
+                    {isVerifyingRegistrationEmailCode ? t('auth.verifying') : t('auth.verifyButton')}
                   </button>
                   <button
                     className="registration-email-resend"
@@ -1082,15 +1128,15 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                     disabled={isSendingRegistrationEmailCode || registrationEmailResendCountdown > 0}
                   >
                     {registrationEmailResendCountdown > 0
-                      ? `Resend Code (${registrationEmailResendCountdown}s)`
-                      : 'Resend Code'}
+                      ? t('auth.resendCodeCountdown', { seconds: registrationEmailResendCountdown })
+                      : t('auth.resendCodeButton')}
                   </button>
                 </div>
               </div>
             )}
             {registrationEmailVerificationToken && (
               <p className="registration-email-status is-verified" role="status" aria-live="polite">
-                Email verified successfully.
+                {t('auth.emailVerifiedSuccess')}
               </p>
             )}
             {registrationEmailStatus && !registrationEmailVerificationToken && (
@@ -1111,21 +1157,25 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
           </div>
         ) : (
           <div className="field">
-            <label htmlFor="identifier">{isMainAdminLogin ? 'Username' : 'Username or email'}</label>
+            <label htmlFor="identifier">{isMainAdminLogin ? t('auth.usernameLabel') : t('auth.usernameOrEmailLabel')}</label>
             <input
               id="identifier"
               name="identifier"
               type="text"
               autoComplete="username"
+              placeholder={isMainAdminLogin ? t('auth.adminUsernamePlaceholder') : t('auth.identifierPlaceholder')}
               onChange={(event) => event.currentTarget.setCustomValidity('')}
+              aria-invalid={Boolean(fieldErrors.identifier)}
+              aria-describedby={fieldErrors.identifier ? 'identifier-error' : undefined}
               required
             />
+            {fieldErrors.identifier && <p id="identifier-error" className="field-error" role="alert">{fieldErrors.identifier}</p>}
           </div>
         )}
 
         {isRegistering && (
           <div className="field">
-            <label htmlFor="registration-referral-code">Referral Code (optional)</label>
+            <label htmlFor="registration-referral-code">{t('auth.referralCodeLabel')}</label>
             <div className="referral-code-input">
               <input
                 id="registration-referral-code"
@@ -1150,7 +1200,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                 disabled={isCheckingReferralCode || !referralCode.trim()}
                 onClick={() => checkRegistrationReferralCode(referralCodeInput.current?.value || '')}
               >
-                {isCheckingReferralCode ? 'Checking…' : 'Check code'}
+                {isCheckingReferralCode ? t('auth.checking') : t('auth.checkCode')}
               </button>
             </div>
             <span
@@ -1166,7 +1216,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
 
         {isRegistering && (
           <div className="field">
-            <label htmlFor="username">Username</label>
+            <label htmlFor="username">{t('auth.usernameLabel')}</label>
             <input
               id="username"
               name="username"
@@ -1174,7 +1224,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
               autoComplete="username"
               minLength={3}
               maxLength={30}
-              title="Use 3–30 letters, numbers, dots, underscores, or hyphens."
+              title={t('auth.usernameTitleRule')}
               value={username}
               aria-invalid={Boolean(fieldErrors.username)}
               aria-describedby={fieldErrors.username
@@ -1201,17 +1251,17 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
               aria-live="polite"
             >
               {usernameStatus === 'checking' && (
-                <><span className="username-availability__spinner" aria-hidden="true" />Checking username...</>
+                <><span className="username-availability__spinner" aria-hidden="true" />{t('auth.checkingUsername')}</>
               )}
-              {usernameStatus === 'available' && 'Username available'}
-              {usernameStatus === 'taken' && 'Username already taken'}
-              {usernameStatus === 'invalid' && 'Use 3–30 letters, numbers, dots, underscores, or hyphens.'}
-              {usernameStatus === 'error' && 'Could not check availability. Please try again.'}
+              {usernameStatus === 'available' && t('auth.usernameAvailable')}
+              {usernameStatus === 'taken' && t('auth.usernameTaken')}
+              {usernameStatus === 'invalid' && t('auth.usernameTitleRule')}
+              {usernameStatus === 'error' && t('auth.usernameUnavailableError')}
             </div>
             {fieldErrors.username && <p id="username-field-error" className="field-error" role="alert">{fieldErrors.username}</p>}
             {usernameStatus === 'taken' && usernameSuggestions.length > 0 && (
-              <div className="username-suggestions" aria-label="Available username suggestions">
-                <span>Try one of these:</span>
+              <div className="username-suggestions" aria-label={t('auth.usernameSuggestionsAria')}>
+                <span>{t('auth.tryOneOfThese')}</span>
                 <div>
                   {usernameSuggestions.map((suggestion) => (
                     <button
@@ -1234,7 +1284,8 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
 
         <PasswordField
           id="password"
-          label="Password"
+          label={t('auth.passwordLabel')}
+          placeholder={isRegistering ? undefined : t('auth.passwordPlaceholder')}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           autoComplete={isRegistering ? 'new-password' : 'current-password'}
@@ -1245,7 +1296,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
           <PasswordField
             id="confirm-password"
             name="confirmPassword"
-            label="Confirm password"
+            label={t('auth.confirmPasswordLabel')}
             value={confirmPassword}
             onChange={(event) => setConfirmPassword(event.target.value)}
             autoComplete="new-password"
@@ -1256,7 +1307,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         {isRegistering && (
           <>
             <div className="field">
-              <label htmlFor="education-qualification">Education Qualification</label>
+              <label htmlFor="education-qualification">{t('auth.educationLabel')}</label>
               <select
                 id="education-qualification"
                 name="educationQualification"
@@ -1265,39 +1316,39 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                   setEducationQualification(event.currentTarget.value)
                 }}
               >
-                <option value="">Select your qualification</option>
-                <option value="School Student">School Student</option>
-                <option value="Higher Secondary">Higher Secondary</option>
-                <option value="Diploma">Diploma</option>
-                <option value="Undergraduate">Undergraduate</option>
-                <option value="Postgraduate">Postgraduate</option>
-                <option value="Other">Other</option>
+                <option value="">{t('auth.selectQualification')}</option>
+                <option value="School Student">{t('auth.qualifications.School Student')}</option>
+                <option value="Higher Secondary">{t('auth.qualifications.Higher Secondary')}</option>
+                <option value="Diploma">{t('auth.qualifications.Diploma')}</option>
+                <option value="Undergraduate">{t('auth.qualifications.Undergraduate')}</option>
+                <option value="Postgraduate">{t('auth.qualifications.Postgraduate')}</option>
+                <option value="Other">{t('auth.qualifications.Other')}</option>
               </select>
             </div>
 
             <div className="field">
-              <label htmlFor="user-expectations">User Expectations</label>
+              <label htmlFor="user-expectations">{t('auth.expectationsLabel')}</label>
               <textarea
                 id="user-expectations"
                 name="userExpectations"
-                placeholder="What do you expect from the platform?"
+                placeholder={t('auth.expectationsPlaceholder')}
                 rows={3}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="location">Location</label>
+              <label htmlFor="location">{t('auth.locationLabel')}</label>
               <input
                 id="location"
                 name="location"
                 type="text"
                 autoComplete="address-level2"
-                placeholder="Enter your location"
+                placeholder={t('auth.locationPlaceholder')}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="living-with-whom">Living Arrangement</label>
+              <label htmlFor="living-with-whom">{t('auth.livingArrangementLabel')}</label>
               <select
                 id="living-with-whom"
                 name="livingWithWhom"
@@ -1306,13 +1357,13 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
                   setLivingWithWhom(event.currentTarget.value)
                 }}
               >
-                <option value="">Select an option</option>
-                <option value="Family">Family</option>
-                <option value="Friends">Friends</option>
-                <option value="Alone">Alone</option>
-                <option value="Relatives">Relatives</option>
-                <option value="Hostel / PG">Hostel / PG</option>
-                <option value="Other">Other</option>
+                <option value="">{t('auth.selectOption')}</option>
+                <option value="Family">{t('auth.livingArrangements.Family')}</option>
+                <option value="Friends">{t('auth.livingArrangements.Friends')}</option>
+                <option value="Alone">{t('auth.livingArrangements.Alone')}</option>
+                <option value="Relatives">{t('auth.livingArrangements.Relatives')}</option>
+                <option value="Hostel / PG">{t('auth.livingArrangements.Hostel / PG')}</option>
+                <option value="Other">{t('auth.livingArrangements.Other')}</option>
               </select>
             </div>
           </>
@@ -1326,13 +1377,13 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
             <svg viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v7h-9z" />
             </svg>
-            Your account is secure
+            {t('auth.secureAccountNote')}
           </span>
           <Link
             className="text-button"
             to="/forgot-password"
           >
-            Forgot password?
+            {t('auth.forgotPasswordLink')}
           </Link>
         </div>
       )}
@@ -1348,14 +1399,14 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
         aria-busy={isSubmitting || isGoogleSubmitting}
       >
         {isSubmitting
-          ? isRegistering ? 'Creating account...' : 'Logging in...'
-          : isRegistering ? 'Create account' : 'Log in'}
+          ? isRegistering ? t('auth.creatingAccount') : t('auth.loggingIn')
+          : isRegistering ? t('auth.createAccount') : t('auth.logIn')}
         {!isSubmitting && <span aria-hidden="true">→</span>}
       </button>
 
       {!isAdministrativeRole && !isRegistering && (
         <>
-          <div className="separator"><span>or</span></div>
+          <div className="separator"><span>{t('auth.orSeparator')}</span></div>
           <button
             className="google-button"
             type="button"
@@ -1370,8 +1421,8 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
               <path fill="#EA4335" d="M10 3.96c1.47 0 2.78.5 3.82 1.5l2.86-2.86C14.96.99 12.7 0 10 0a10 10 0 0 0-8.96 5.54l3.34 2.6C5.17 5.72 7.39 3.96 10 3.96Z" />
             </svg>
             {isGoogleSubmitting
-              ? 'Connecting to Google...'
-              : isRegistering ? 'Sign up with Google' : 'Continue with Google'}
+              ? t('auth.connectingGoogle')
+              : isRegistering ? t('auth.signUpWithGoogle') : t('auth.continueWithGoogle')}
           </button>
         </>
       )}
@@ -1380,6 +1431,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
 }
 
 function ActivationPage() {
+  const { t } = useStudentLanguage()
   const location = useLocation()
   const token = new URLSearchParams(location.search).get('token') || ''
   const [error, setError] = useState('')
@@ -1394,7 +1446,7 @@ function ActivationPage() {
     const password = form.elements.password.value
     const confirmPassword = form.elements.confirmPassword.value
     if (password !== confirmPassword) {
-      setError('Your passwords do not match.')
+      setError(t('auth.validation.passwordsMismatch'))
       return
     }
 
@@ -1406,11 +1458,11 @@ function ActivationPage() {
         body: JSON.stringify({ token, password, confirmPassword }),
       })
       const result = await readApiResponse(response)
-      if (!response.ok) throw new Error(result.message || 'Account activation failed.')
+      if (!response.ok) throw new Error(result.message || t('auth.errors.activationFailed'))
       setMessage(result.message)
       form.reset()
     } catch (activationError) {
-      setError(activationError instanceof Error ? activationError.message : 'Account activation failed.')
+      setError(activationError instanceof Error ? activationError.message : t('auth.errors.activationFailed'))
     } finally {
       setIsSubmitting(false)
     }
@@ -1421,23 +1473,23 @@ function ActivationPage() {
       <section className="dashboard-card">
         <BrandMark />
         <p className="dashboard-eyebrow">COLLEGE SUB-ADMIN</p>
-        <h1>Create your password</h1>
+        <h1>{t('auth.activateTitle')}</h1>
         {!token ? (
-          <p role="alert">This activation link is missing its token. Ask your administrator to send a new link.</p>
+          <p role="alert">{t('auth.errors.resetMissingToken')}</p>
         ) : message ? (
           <>
             <p role="status">{message}</p>
-            <a className="dashboard-button" href="/">Continue to login</a>
+            <a className="dashboard-button" href="/">{t('auth.continueToLogin')}</a>
           </>
         ) : (
           <form className="activation-form" onSubmit={activateAccount}>
-            <label htmlFor="activation-password">Password</label>
+            <label htmlFor="activation-password">{t('auth.passwordLabel')}</label>
             <input id="activation-password" name="password" type="password" minLength="8" maxLength="72" autoComplete="new-password" required />
-            <label htmlFor="activation-confirm-password">Confirm password</label>
+            <label htmlFor="activation-confirm-password">{t('auth.confirmPasswordLabel')}</label>
             <input id="activation-confirm-password" name="confirmPassword" type="password" minLength="8" maxLength="72" autoComplete="new-password" required />
             {error && <p role="alert">{error}</p>}
             <button className="dashboard-button" type="submit" disabled={isSubmitting}>
-              {isSubmitting ? 'Activating…' : 'Activate account'}
+              {isSubmitting ? t('auth.activatingAccount') : t('auth.activateButton')}
             </button>
           </form>
         )}
@@ -1447,6 +1499,7 @@ function ActivationPage() {
 }
 
 function ForgotPasswordPage({ isDark, onToggleTheme }) {
+  const { t } = useStudentLanguage()
   const [email, setEmail] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -1458,7 +1511,7 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
     setError('')
     const trimmedEmail = email.trim().toLowerCase()
     if (!trimmedEmail) {
-      setError('Enter your registered email address.')
+      setError(t('auth.validation.enterRegisteredEmail'))
       return
     }
 
@@ -1471,12 +1524,12 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
       })
       const result = await readApiResponse(response)
       if (!response.ok) {
-        throw new Error(result.message || 'Unable to process password reset request.')
+        throw new Error(result.message || t('auth.errors.forgotRequestFailed'))
       }
       setSuccess(true)
-      setMessage(result.message || "If an account with that email address exists, we've sent password reset instructions.")
+      setMessage(result.message || t('auth.forgotSentDefault'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send password reset link. Please try again.')
+      setError(err instanceof Error ? err.message : t('auth.errors.forgotSendFailed'))
     } finally {
       setIsSubmitting(false)
     }
@@ -1484,13 +1537,13 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
 
   return (
     <main className="activation-page" data-theme={isDark ? 'dark' : 'light'}>
-      <ThemeToggle isDark={isDark} onToggle={onToggleTheme} />
+      <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />
       <section className="dashboard-card auth-card">
         <BrandMark />
-        <p className="dashboard-eyebrow">ACCOUNT RECOVERY</p>
-        <h1>Forgot your password?</h1>
+        <p className="dashboard-eyebrow">{t('auth.forgotEyebrow')}</p>
+        <h1>{t('auth.forgotTitle')}</h1>
         <p className="auth-card__description">
-          Enter your registered email address and we&apos;ll send you instructions to reset your password.
+          {t('auth.forgotDescription')}
         </p>
 
         {success ? (
@@ -1500,14 +1553,14 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
                 <path d="M20 6L9 17l-5-5" />
               </svg>
             </div>
-            <h2>Check your email</h2>
+            <h2>{t('auth.otpHeading')}</h2>
             <p className="auth-card__state-message">{message}</p>
             <p className="auth-card__state-note">
-              Please check your inbox and spam folder. The password reset link is valid for 15 minutes and can only be used once.
+              {t('auth.forgotCheckSpam')}
             </p>
             <div className="auth-card__actions">
               <Link className="primary-button" to="/">
-                Return to Login
+                {t('auth.returnToLogin')}
               </Link>
               <button
                 type="button"
@@ -1518,14 +1571,14 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
                   setMessage('')
                 }}
               >
-                Send another link
+                {t('auth.sendAnotherLink')}
               </button>
             </div>
           </div>
         ) : (
           <form className="activation-form" onSubmit={handleForgotPasswordSubmit}>
             <div className="field">
-              <label htmlFor="recovery-email">Registered Email Address</label>
+              <label htmlFor="recovery-email">{t('auth.registeredEmailLabel')}</label>
               <input
                 id="recovery-email"
                 type="email"
@@ -1535,7 +1588,7 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
                   setEmail(e.target.value)
                   setError('')
                 }}
-                placeholder="e.g. name@example.com"
+                placeholder={t('auth.registeredEmailPlaceholder')}
                 required
                 autoComplete="email"
                 autoFocus
@@ -1548,12 +1601,12 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
               disabled={isSubmitting}
               aria-busy={isSubmitting}
             >
-              {isSubmitting ? 'Sending reset link…' : 'Send Reset Link'}
+              {isSubmitting ? t('auth.sendingResetLink') : t('auth.sendResetLink')}
               {!isSubmitting && <span aria-hidden="true">→</span>}
             </button>
             <div className="auth-card__footer">
               <Link className="text-button" to="/">
-                ← Return to Login
+                ← {t('auth.returnToLogin')}
               </Link>
             </div>
           </form>
@@ -1564,6 +1617,7 @@ function ForgotPasswordPage({ isDark, onToggleTheme }) {
 }
 
 function ResetPasswordPage({ isDark, onToggleTheme }) {
+  const { t } = useStudentLanguage()
   const location = useLocation()
   const token = new URLSearchParams(location.search).get('token') || ''
   const [isValidating, setIsValidating] = useState(true)
@@ -1580,7 +1634,7 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
     if (!token) {
       setIsValidating(false)
       setTokenValid(false)
-      setValidationError('This password reset link is missing a security token. Please request a new link.')
+      setValidationError(t('auth.errors.resetMissingToken'))
       return
     }
 
@@ -1592,7 +1646,7 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
         if (!active) return
         if (!response.ok) {
           setTokenValid(false)
-          setValidationError(data.message || 'This password reset link is invalid or has expired.')
+          setValidationError(data.message || t('auth.errors.resetInvalidToken'))
         } else {
           setTokenValid(true)
           setValidationError('')
@@ -1600,7 +1654,7 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
       } catch {
         if (!active) return
         setTokenValid(false)
-        setValidationError('Unable to validate reset link. Please check your network connection.')
+        setValidationError(t('auth.errors.resetValidateNetwork'))
       } finally {
         if (active) setIsValidating(false)
       }
@@ -1608,21 +1662,21 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
 
     validateToken()
     return () => { active = false }
-  }, [token])
+  }, [token, t])
 
   async function handleResetPasswordSubmit(event) {
     event.preventDefault()
     setError('')
     if (password.length < 8) {
-      setError('Password must be at least 8 characters long.')
+      setError(t('auth.validation.passwordTooShort', { min: 8 }))
       return
     }
     if (password.length > 72) {
-      setError('Password cannot exceed 72 characters.')
+      setError(t('auth.validation.passwordTooLong'))
       return
     }
     if (password !== confirmPassword) {
-      setError('Your passwords do not match.')
+      setError(t('auth.validation.passwordsMismatch'))
       return
     }
 
@@ -1635,12 +1689,12 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
       })
       const data = await readApiResponse(response)
       if (!response.ok) {
-        throw new Error(data.message || 'Password reset failed. Please request a new link.')
+        throw new Error(data.message || t('auth.errors.resetFailedFallback'))
       }
       setSuccess(true)
-      setSuccessMessage(data.message || 'Your password has been successfully reset.')
+      setSuccessMessage(data.message || t('auth.resetSuccessDefault'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Password reset failed.')
+      setError(err instanceof Error ? err.message : t('auth.errors.resetFailed'))
     } finally {
       setIsSubmitting(false)
     }
@@ -1648,16 +1702,16 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
 
   return (
     <main className="activation-page" data-theme={isDark ? 'dark' : 'light'}>
-      <ThemeToggle isDark={isDark} onToggle={onToggleTheme} />
+      <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />
       <section className="dashboard-card auth-card">
         <BrandMark />
-        <p className="dashboard-eyebrow">PASSWORD RESET</p>
+        <p className="dashboard-eyebrow">{t('auth.resetEyebrow')}</p>
 
         {isValidating ? (
           <div className="auth-card__state">
             <span className="username-availability__spinner" aria-hidden="true" style={{ width: 28, height: 28, borderWidth: 3 }} />
-            <h2>Verifying reset link…</h2>
-            <p className="auth-card__state-note">Checking token validity and expiration.</p>
+            <h2>{t('auth.verifyingResetLink')}</h2>
+            <p className="auth-card__state-note">{t('auth.checkingTokenNote')}</p>
           </div>
         ) : !tokenValid ? (
           <div className="auth-card__state">
@@ -1668,17 +1722,17 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
                 <line x1="9" y1="9" x2="15" y2="15" />
               </svg>
             </div>
-            <h2>Reset Link Invalid or Expired</h2>
+            <h2>{t('auth.resetInvalidTitle')}</h2>
             <p className="auth-card__state-message">{validationError}</p>
             <p className="auth-card__state-note">
-              Password reset links expire after 15 minutes and can only be used once.
+              {t('auth.resetExpiryNote')}
             </p>
             <div className="auth-card__actions">
               <Link className="primary-button" to="/forgot-password">
-                Request a new link
+                {t('auth.requestNewLink')}
               </Link>
               <Link className="text-button" to="/">
-                Return to Login
+                {t('auth.returnToLogin')}
               </Link>
             </div>
           </div>
@@ -1689,29 +1743,29 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
                 <path d="M20 6L9 17l-5-5" />
               </svg>
             </div>
-            <h2>Password reset successfully!</h2>
+            <h2>{t('auth.resetSuccessTitle')}</h2>
             <p className="auth-card__state-message">{successMessage}</p>
             <p className="auth-card__state-note">
-              You can now log in using your new password.
+              {t('auth.resetSuccessNote')}
             </p>
             <div className="auth-card__actions">
               <Link className="primary-button" to="/">
-                Log In Now →
+                {t('auth.logInNow')}
               </Link>
             </div>
           </div>
         ) : (
           <>
-            <h1>Create new password</h1>
+            <h1>{t('auth.createNewPasswordTitle')}</h1>
             <p className="auth-card__description">
-              Choose a strong password with at least 8 characters.
+              {t('auth.createNewPasswordDesc')}
             </p>
 
             <form className="activation-form" onSubmit={handleResetPasswordSubmit}>
               <PasswordField
                 id="reset-new-password"
                 name="password"
-                label="New Password"
+                label={t('auth.newPasswordLabel')}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value)
@@ -1724,7 +1778,7 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
               <PasswordField
                 id="reset-confirm-password"
                 name="confirmPassword"
-                label="Confirm Password"
+                label={t('auth.confirmNewPasswordLabel')}
                 value={confirmPassword}
                 onChange={(e) => {
                   setConfirmPassword(e.target.value)
@@ -1741,13 +1795,13 @@ function ResetPasswordPage({ isDark, onToggleTheme }) {
                 disabled={isSubmitting}
                 aria-busy={isSubmitting}
               >
-                {isSubmitting ? 'Resetting password…' : 'Reset Password'}
+                {isSubmitting ? t('auth.resettingPassword') : t('auth.resetPasswordButton')}
                 {!isSubmitting && <span aria-hidden="true">→</span>}
               </button>
 
               <div className="auth-card__footer">
                 <Link className="text-button" to="/">
-                  ← Cancel and return to Login
+                  {t('auth.cancelAndReturnLogin')}
                 </Link>
               </div>
             </form>
@@ -2237,14 +2291,46 @@ function App() {
       />
     )
   }
-  if (location.pathname === '/activate') {
+  return (
+    <StudentLanguageProvider>
+      <AuthRoutesView
+        pathname={location.pathname}
+        isDark={isDark}
+        onToggleTheme={toggleTheme}
+        isRegistering={isRegistering}
+        isAdminLogin={isAdminLogin}
+        activeMode={activeMode}
+        message={message}
+        setMessage={setMessage}
+        completeRegistration={completeRegistration}
+        switchMode={switchMode}
+      />
+    </StudentLanguageProvider>
+  )
+}
+
+function AuthRoutesView({
+  pathname,
+  isDark,
+  onToggleTheme,
+  isRegistering,
+  isAdminLogin,
+  activeMode,
+  message,
+  setMessage,
+  completeRegistration,
+  switchMode,
+}) {
+  const { t } = useStudentLanguage()
+
+  if (pathname === '/activate') {
     return <ActivationPage />
   }
-  if (location.pathname === '/forgot-password') {
-    return <ForgotPasswordPage isDark={isDark} onToggleTheme={toggleTheme} />
+  if (pathname === '/forgot-password') {
+    return <ForgotPasswordPage isDark={isDark} onToggleTheme={onToggleTheme} />
   }
-  if (location.pathname === '/reset-password') {
-    return <ResetPasswordPage isDark={isDark} onToggleTheme={toggleTheme} />
+  if (pathname === '/reset-password') {
+    return <ResetPasswordPage isDark={isDark} onToggleTheme={onToggleTheme} />
   }
 
   return (
@@ -2252,17 +2338,17 @@ function App() {
       className={`auth-page${isRegistering ? ' auth-page--register' : ''}${isAdminLogin ? ' auth-page--admin-login' : ''}`}
       data-theme={isDark ? 'dark' : 'light'}
     >
-      <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
-      <section className="welcome-panel" aria-label="Welcome to Morrow">
+      <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />
+      <section className="welcome-panel" aria-label={t('auth.welcomeAriaLabel')}>
         <div className="welcome-top">
           <BrandMark />
-          <span className="welcome-note">A brighter way to grow</span>
+          <span className="welcome-note">{t('auth.welcomeNote')}</span>
         </div>
 
         <div className="welcome-copy">
-          <span className="welcome-kicker"><span /> LEARN AT YOUR OWN PACE</span>
-          <h2>Small steps.<br />Remarkable <span>things.</span></h2>
-          <p>Make space for new ideas, meaningful skills, and the person you’re becoming.</p>
+          <span className="welcome-kicker"><span /> {t('auth.welcomeKicker')}</span>
+          <h2>{t('auth.welcomeHeadlineLine1')}<br />{t('auth.welcomeHeadlineBefore')}<span>{t('auth.welcomeHeadlineAccent')}</span></h2>
+          <p>{t('auth.welcomeBody')}</p>
         </div>
 
         {isRegistering && (
@@ -2309,15 +2395,15 @@ function App() {
             </svg>
           </div>
           <div className="card-copy">
-            <span>YOUR LEARNING JOURNEY</span>
-            <strong>Curiosity looks good on you.</strong>
+            <span>{t('auth.learningCardEyebrow')}</span>
+            <strong>{t('auth.learningCardTitle')}</strong>
           </div>
           <div className="card-sparkle">✳</div>
           <div className="progress-track"><span /></div>
-          <div className="progress-label"><span>One lesson at a time</span><span>✦</span></div>
+          <div className="progress-label"><span>{t('auth.learningCardProgress')}</span><span>✦</span></div>
         </div>
 
-        <div className="hero-features" aria-label="Learn, teach, and grow">
+        <div className="hero-features" aria-label={t('auth.heroFeaturesAria')}>
           <div className="hero-feature">
             <span className="feature-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none">
@@ -2325,8 +2411,8 @@ function App() {
                 <path d="M6.5 11.2v4.3c3.2 2.7 7.8 2.7 11 0v-4.3M21.5 9v6" />
               </svg>
             </span>
-            <strong>LEARN</strong>
-            <span className="feature-description">Anytime, anywhere</span>
+            <strong>{t('auth.featureLearnTitle')}</strong>
+            <span className="feature-description">{t('auth.featureLearnDesc')}</span>
           </div>
           <div className="hero-feature">
             <span className="feature-icon" aria-hidden="true">
@@ -2336,8 +2422,8 @@ function App() {
                 <path d="M16 5.3a3 3 0 0 1 0 5.8m2 2a5.5 5.5 0 0 1 2.5 4.6V19h-4" />
               </svg>
             </span>
-            <strong>TEACH</strong>
-            <span className="feature-description">Share your knowledge</span>
+            <strong>{t('auth.featureTeachTitle')}</strong>
+            <span className="feature-description">{t('auth.featureTeachDesc')}</span>
           </div>
           <div className="hero-feature">
             <span className="feature-icon" aria-hidden="true">
@@ -2346,8 +2432,8 @@ function App() {
                 <path d="m7 15 4-4 3 2 5-6M15.5 7H19v3.5" />
               </svg>
             </span>
-            <strong>GROW</strong>
-            <span className="feature-description">Build a better you</span>
+            <strong>{t('auth.featureGrowTitle')}</strong>
+            <span className="feature-description">{t('auth.featureGrowDesc')}</span>
           </div>
         </div>
 
@@ -2355,7 +2441,7 @@ function App() {
         <span className="welcome-orbit orbit-two" aria-hidden="true" />
       </section>
 
-      <section className={`form-panel${isRegistering ? '' : ' form-panel--login'}`} aria-label="Account access">
+      <section className={`form-panel${isRegistering ? '' : ' form-panel--login'}`} aria-label={t('auth.accountAccessAria')}>
         <div className="mobile-brand"><BrandMark /></div>
         <div className="auth-shell">
           <AuthForm
@@ -2375,25 +2461,25 @@ function App() {
           </div>
 
           {isAdminLogin ? (
-            <p className="auth-mode-prompt"><Link to="/">Back to learner login</Link></p>
+            <p className="auth-mode-prompt"><Link to="/">{t('auth.backToLearnerLogin')}</Link></p>
           ) : (
             <>
               <p className="auth-mode-prompt">
-                {isRegistering ? 'Already have an account?' : "Don't have an account?"}
+                {isRegistering ? t('auth.hasAccountPrompt') : t('auth.noAccountPrompt')}
                 <button
                   type="button"
                   onClick={() => switchMode(isRegistering ? 'login' : 'register')}
                 >
-                  {isRegistering ? 'Log in' : 'Sign up'}
+                  {isRegistering ? t('auth.logInAction') : t('auth.signUpAction')}
                 </button>
               </p>
               <p className="terms-note">
-                By continuing, you agree to our <a href="#terms">Terms</a> and <a href="#privacy">Privacy Policy</a>.
+                {t('auth.termsBefore')}<a href="#terms">{t('auth.termsLink')}</a>{t('auth.termsBetween')}<a href="#privacy">{t('auth.privacyLink')}</a>{t('auth.termsAfter')}
               </p>
             </>
           )}
         </div>
-        <div className="form-bottom"><span>Made for curious minds</span><span>© 2025 LMS</span></div>
+        <div className="form-bottom"><span>{t('welcome.footerMadeFor')}</span><span>{t('auth.footerCopyright')}</span></div>
       </section>
     </main>
   )
