@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  MOCK_INTERVIEW_REVIEW_STORAGE_KEY,
   MOCK_INTERVIEW_SETUP_STORAGE_KEY,
+  readMockInterviewReviewSetup,
   readMockInterviewSetup,
+  saveMockInterviewReviewSetup,
   saveMockInterviewSetup,
 } from './mock-interview-state.js'
 
@@ -39,7 +42,28 @@ test('persists and restores the complete interview setup', () => {
 test('returns safe defaults for missing or invalid setup storage', () => {
   const storage = createMemoryStorage()
 
-  assert.equal(readMockInterviewSetup(storage).jobRole, 'Frontend Developer')
+  assert.equal(readMockInterviewSetup(storage).jobRole, '')
   storage.setItem(MOCK_INTERVIEW_SETUP_STORAGE_KEY, '{invalid')
-  assert.equal(readMockInterviewSetup(storage).experience, 'entry')
+  assert.equal(readMockInterviewSetup(storage).experience, '')
+})
+
+test('returns empty Page 2 defaults and persists Page 2 selections', () => {
+  const storage = createMemoryStorage()
+  const emptyReviewSetup = readMockInterviewReviewSetup(storage)
+
+  assert.equal(emptyReviewSetup.duration, '')
+  assert.equal(emptyReviewSetup.interviewerExperience, '')
+  assert.equal(emptyReviewSetup.interviewerGender, '')
+
+  const reviewSetup = {
+    duration: '20',
+    interviewerExperience: 'character',
+    interviewerGender: 'male',
+  }
+  assert.equal(saveMockInterviewReviewSetup(reviewSetup, storage), true)
+  assert.equal(
+    storage.getItem(MOCK_INTERVIEW_REVIEW_STORAGE_KEY),
+    JSON.stringify(reviewSetup),
+  )
+  assert.deepEqual(readMockInterviewReviewSetup(storage), reviewSetup)
 })

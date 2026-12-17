@@ -370,11 +370,34 @@
 }
 
 .auth-page--register .form-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  justify-content: stretch;
   height: 100vh;
   min-height: 0;
-  justify-content: flex-start;
+  padding: 24px 28px 22px;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+
+.auth-page--register .auth-top-controls {
+  position: static;
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  margin: 0;
+}
+
+.auth-page--register .mobile-brand {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.auth-page--register .auth-shell {
+  grid-column: 1 / -1;
+  grid-row: 2;
 }
 
 .form-panel--login {

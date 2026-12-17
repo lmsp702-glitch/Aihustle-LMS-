@@ -244,6 +244,7 @@ function PasswordField({ id, name = id, label, placeholder, value, onChange, aut
 
 function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
   const { t } = useStudentLanguage()
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [username, setUsername] = useState('')
@@ -1162,9 +1163,13 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
               id="identifier"
               name="identifier"
               type="text"
-              autoComplete="username"
+              autoComplete="off"
+              value={identifier}
               placeholder={isMainAdminLogin ? t('auth.adminUsernamePlaceholder') : t('auth.identifierPlaceholder')}
-              onChange={(event) => event.currentTarget.setCustomValidity('')}
+              onChange={(event) => {
+                setIdentifier(event.currentTarget.value)
+                event.currentTarget.setCustomValidity('')
+              }}
               aria-invalid={Boolean(fieldErrors.identifier)}
               aria-describedby={fieldErrors.identifier ? 'identifier-error' : undefined}
               required
@@ -1288,7 +1293,7 @@ function AuthForm({ mode, role, onMessage, onRegistrationSuccess }) {
           placeholder={isRegistering ? undefined : t('auth.passwordPlaceholder')}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          autoComplete={isRegistering ? 'new-password' : 'current-password'}
+          autoComplete={isRegistering ? 'new-password' : 'off'}
           error={fieldErrors.password}
         />
 
@@ -2338,7 +2343,7 @@ function AuthRoutesView({
       className={`auth-page${isRegistering ? ' auth-page--register' : ''}${isAdminLogin ? ' auth-page--admin-login' : ''}`}
       data-theme={isDark ? 'dark' : 'light'}
     >
-      <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />
+      {!isRegistering && <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />}
       <section className="welcome-panel" aria-label={t('auth.welcomeAriaLabel')}>
         <div className="welcome-top">
           <BrandMark />
@@ -2442,6 +2447,7 @@ function AuthRoutesView({
       </section>
 
       <section className={`form-panel${isRegistering ? '' : ' form-panel--login'}`} aria-label={t('auth.accountAccessAria')}>
+        {isRegistering && <AuthTopControls isDark={isDark} onToggleTheme={onToggleTheme} />}
         <div className="mobile-brand"><BrandMark /></div>
         <div className="auth-shell">
           <AuthForm
@@ -2479,7 +2485,7 @@ function AuthRoutesView({
             </>
           )}
         </div>
-        <div className="form-bottom"><span>{t('welcome.footerMadeFor')}</span><span>{t('auth.footerCopyright')}</span></div>
+        {!isRegistering && <div className="form-bottom"><span>{t('welcome.footerMadeFor')}</span><span>{t('auth.footerCopyright')}</span></div>}
       </section>
     </main>
   )

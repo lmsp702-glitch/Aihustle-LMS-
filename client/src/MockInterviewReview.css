@@ -297,6 +297,13 @@
   font-weight: 650;
 }
 
+.mock-review__characters .mock-review__choice > .mock-review__choice-check {
+  display: grid;
+  place-items: center;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
 .mock-review__radio {
   width: 15px;
   height: 15px;
@@ -418,6 +425,13 @@
   background: #f4cd65;
   color: #2d332f;
   cursor: pointer;
+}
+
+.mock-review__start:disabled {
+  border-color: #d7d3cc;
+  background: #e6e2db;
+  color: #7c817e;
+  cursor: not-allowed;
 }
 
 @media (max-width: 980px) {

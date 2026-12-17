@@ -1,6 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { readMockInterviewSetup } from './mock-interview-state.js'
+import {
+  readMockInterviewReviewSetup,
+  readMockInterviewSetup,
+  saveMockInterviewReviewSetup,
+} from './mock-interview-state.js'
 import './MockInterviewReview.css'
 
 function ReviewIcon({ name, size = 20 }) {
@@ -35,6 +39,7 @@ function ChoiceButton({ selected, onClick, children, className = '' }) {
       onClick={onClick}
     >
       {children}
+      {selected && <span className="mock-review__choice-check"><ReviewIcon name="check" size={14} /></span>}
     </button>
   )
 }
@@ -88,16 +93,47 @@ const difficultyLabels = {
 
 export default function MockInterviewReview() {
   const [setup] = useState(() => readMockInterviewSetup())
-  const [duration, setDuration] = useState('15')
-  const [interviewerExperience, setInterviewerExperience] = useState('character')
-  const [interviewerGender, setInterviewerGender] = useState('female')
+  const [reviewSetup, setReviewSetup] = useState(() => readMockInterviewReviewSetup())
+  const {
+    duration,
+    interviewerExperience,
+    interviewerGender,
+  } = reviewSetup
+
+  useEffect(() => {
+    saveMockInterviewReviewSetup(reviewSetup)
+  }, [reviewSetup])
+
+  function updateReviewSetup(field, value) {
+    setReviewSetup((current) => ({ ...current, [field]: value }))
+  }
 
   const role = setup.jobRole === 'Other (Specify)'
     ? setup.customJobRole.trim() || 'Other (Specify)'
     : setup.jobRole
   const interviewer = interviewerExperience === 'character'
-    ? `AI Character - ${interviewerGender === 'female' ? 'Female' : 'Male'}`
-    : 'Voice Only'
+    ? interviewerGender
+      ? `AI Character - ${interviewerGender === 'female' ? 'Female' : 'Male'}`
+      : 'AI Character'
+    : interviewerExperience === 'voice'
+      ? interviewerGender
+        ? `Voice Only - ${interviewerGender === 'female' ? 'Female' : 'Male'}`
+        : 'Voice Only'
+      : 'Not selected'
+  const isPageOneComplete = Boolean(
+    setup.jobRole
+    && setup.experience
+    && setup.interviewType
+    && setup.difficulty
+    && setup.interviewLanguage
+    && setup.answerMode
+    && (setup.jobRole !== 'Other (Specify)' || setup.customJobRole.trim()),
+  )
+  const isReviewComplete = Boolean(
+    duration
+    && interviewerExperience
+    && (interviewerExperience === 'voice' || interviewerGender),
+  )
 
   return (
     <div className="mock-review">
@@ -130,7 +166,7 @@ export default function MockInterviewReview() {
                 <ChoiceButton
                   key={option.value}
                   selected={duration === option.value}
-                  onClick={() => setDuration(option.value)}
+                  onClick={() => updateReviewSetup('duration', option.value)}
                 >
                   <strong>{option.label}</strong>
                   <small>{option.questions}</small>
@@ -147,7 +183,7 @@ export default function MockInterviewReview() {
             <div className="mock-review__experience">
               <ChoiceButton
                 selected={interviewerExperience === 'character'}
-                onClick={() => setInterviewerExperience('character')}
+                onClick={() => updateReviewSetup('interviewerExperience', 'character')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="user" size={22} /></span>
@@ -156,7 +192,7 @@ export default function MockInterviewReview() {
               </ChoiceButton>
               <ChoiceButton
                 selected={interviewerExperience === 'voice'}
-                onClick={() => setInterviewerExperience('voice')}
+                onClick={() => updateReviewSetup('interviewerExperience', 'voice')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="mic" size={22} /></span>
@@ -172,11 +208,11 @@ export default function MockInterviewReview() {
               <div><h2>Choose Interviewer Character</h2><p>Select the AI interviewer you'd like to interact with.</p></div>
             </div>
             <div className="mock-review__characters">
-              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => setInterviewerGender('male')}>
+              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => updateReviewSetup('interviewerGender', 'male')}>
                 <Avatar gender="male" />
                 <span><i className="mock-review__radio" />Male Interviewer</span>
               </ChoiceButton>
-              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => setInterviewerGender('female')}>
+              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => updateReviewSetup('interviewerGender', 'female')}>
                 <Avatar gender="female" />
                 <span><i className="mock-review__radio" />Female Interviewer</span>
               </ChoiceButton>
@@ -197,7 +233,7 @@ export default function MockInterviewReview() {
               <div><dt><ReviewIcon name="chart" size={18} />Difficulty</dt><dd>{difficultyLabels[setup.difficulty]}</dd></div>
               <div><dt><ReviewIcon name="globe" size={18} />Language</dt><dd>{setup.interviewLanguage === 'fr' ? 'French' : 'English'}</dd></div>
               <div><dt><ReviewIcon name="message" size={18} />Answer Mode</dt><dd>{setup.answerMode === 'text' ? 'Text' : 'Voice'}</dd></div>
-              <div><dt><ReviewIcon name="clock" size={18} />Interview Duration</dt><dd>{duration} Minutes</dd></div>
+              <div><dt><ReviewIcon name="clock" size={18} />Interview Duration</dt><dd>{duration ? `${duration} Minutes` : 'Not selected'}</dd></div>
               <div><dt><ReviewIcon name="monitor" size={18} />Interviewer</dt><dd>{interviewer}</dd></div>
             </dl>
             <p className="mock-review__note"><ReviewIcon name="info" size={18} />You can go back and change your interview setup before starting.</p>
@@ -206,7 +242,7 @@ export default function MockInterviewReview() {
             <Link className="mock-review__back-action" to="/student/mock-interview/setup">
               <ReviewIcon name="arrowLeft" size={18} />Back to Setup
             </Link>
-            <button type="button" className="mock-review__start">
+            <button type="button" className="mock-review__start" disabled={!isPageOneComplete || !isReviewComplete}>
               Start Interview <ReviewIcon name="arrowRight" size={18} />
             </button>
           </div>

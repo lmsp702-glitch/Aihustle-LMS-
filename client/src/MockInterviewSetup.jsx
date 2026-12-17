@@ -1,10 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useStudentLanguage } from './i18n/StudentLanguageContext.jsx'
-import {
-  readMockInterviewLanguage,
-  saveMockInterviewLanguage,
-} from './mock-interview-language.js'
 import {
   readMockInterviewSetup,
   saveMockInterviewSetup,
@@ -145,7 +140,7 @@ function JobRoleDropdown({ value, onChange }) {
         }}
       >
         <span><SetupIcon name="briefcase" size={19} /></span>
-        <strong>{value}</strong>
+        <strong>{value || 'Select a job role'}</strong>
         <SetupIcon name="chevron" size={18} />
       </button>
       {isOpen && (
@@ -187,16 +182,208 @@ function JobRoleDropdown({ value, onChange }) {
   )
 }
 
-export default function MockInterviewSetup() {
-  const { language: dashboardLanguage } = useStudentLanguage()
-  const navigate = useNavigate()
-  const [setup, setSetup] = useState(() => {
-    const savedSetup = readMockInterviewSetup()
-    return {
-      ...savedSetup,
-      interviewLanguage: readMockInterviewLanguage(dashboardLanguage),
+const interviewLanguageOptions = [
+  { value: 'en', label: 'English' },
+  { value: 'fr', label: 'Français' },
+]
+
+function InterviewLanguageDropdown({ value, onChange }) {
+  const [isOpen, setIsOpen] = useState(false)
+  const [isClosing, setIsClosing] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [placement, setPlacement] = useState('down')
+  const dropdownRef = useRef(null)
+  const menuRef = useRef(null)
+  const closeTimeoutRef = useRef(null)
+  const selectedIndex = interviewLanguageOptions.findIndex((option) => option.value === value)
+  const selectedOption = interviewLanguageOptions[selectedIndex]
+
+  function openMenu(index = selectedIndex >= 0 ? selectedIndex : 0) {
+    if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current)
+    setIsClosing(false)
+    setActiveIndex(index)
+    setIsOpen(true)
+  }
+
+  function closeMenu() {
+    if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current)
+    setIsClosing(true)
+    closeTimeoutRef.current = setTimeout(() => {
+      setIsOpen(false)
+      setIsClosing(false)
+    }, 180)
+  }
+
+  useLayoutEffect(() => {
+    if (!isOpen) return undefined
+
+    function recalculatePlacement() {
+      const triggerRect = dropdownRef.current?.getBoundingClientRect()
+      const menuHeight = menuRef.current?.offsetHeight
+      if (!triggerRect || !menuHeight) return
+
+      const visualViewport = window.visualViewport
+      const viewportTop = visualViewport?.offsetTop || 0
+      const viewportHeight = visualViewport?.height || window.innerHeight
+      const spaceBelow = viewportTop + viewportHeight - triggerRect.bottom
+      const spaceAbove = triggerRect.top - viewportTop
+
+      if (spaceBelow >= menuHeight) {
+        setPlacement('down')
+      } else if (spaceAbove >= menuHeight) {
+        setPlacement('up')
+      } else {
+        setPlacement(spaceBelow >= spaceAbove ? 'down' : 'up')
+      }
     }
-  })
+
+    recalculatePlacement()
+    window.addEventListener('resize', recalculatePlacement)
+    window.addEventListener('scroll', recalculatePlacement, true)
+    return () => {
+      window.removeEventListener('resize', recalculatePlacement)
+      window.removeEventListener('scroll', recalculatePlacement, true)
+    }
+  }, [isOpen])
+
+  useEffect(() => {
+    if (!isOpen) return undefined
+
+    function handleOutsideClick(event) {
+      if (!dropdownRef.current?.contains(event.target)) closeMenu()
+    }
+
+    document.addEventListener('pointerdown', handleOutsideClick)
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick)
+    }
+  }, [isOpen])
+
+  useEffect(() => () => {
+    if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current)
+  }, [])
+
+  function selectLanguage(language) {
+    onChange(language)
+    closeMenu()
+  }
+
+  function handleTriggerKeyDown(event) {
+    const lastIndex = interviewLanguageOptions.length - 1
+
+    switch (event.key) {
+      case 'ArrowDown':
+        event.preventDefault()
+        if (!isOpen) {
+          openMenu(selectedIndex >= 0 ? selectedIndex : 0)
+        } else {
+          setActiveIndex((index) => Math.min(index + 1, lastIndex))
+        }
+        break
+      case 'ArrowUp':
+        event.preventDefault()
+        if (!isOpen) {
+          openMenu(selectedIndex >= 0 ? selectedIndex : lastIndex)
+        } else {
+          setActiveIndex((index) => Math.max(index - 1, 0))
+        }
+        break
+      case 'Home':
+        event.preventDefault()
+        if (!isOpen) openMenu(0)
+        else setActiveIndex(0)
+        break
+      case 'End':
+        event.preventDefault()
+        if (!isOpen) openMenu(lastIndex)
+        else setActiveIndex(lastIndex)
+        break
+      case 'Enter':
+      case ' ':
+        event.preventDefault()
+        if (isOpen) selectLanguage(interviewLanguageOptions[activeIndex].value)
+        else openMenu(selectedIndex >= 0 ? selectedIndex : 0)
+        break
+      case 'Escape':
+        if (isOpen) {
+          event.preventDefault()
+          closeMenu()
+        }
+        break
+      case 'Tab':
+        if (isOpen) closeMenu()
+        break
+      default:
+        break
+    }
+  }
+
+  return (
+    <div
+      className={`mock-setup__language-dropdown${isOpen ? ' is-open' : ''}`}
+      ref={dropdownRef}
+    >
+      <button
+        type="button"
+        className="mock-setup__language-trigger"
+        role="combobox"
+        aria-label="Interview language"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls="mock-interview-language-listbox"
+        aria-activedescendant={isOpen ? `mock-interview-language-option-${interviewLanguageOptions[activeIndex].value}` : undefined}
+        onClick={() => {
+          if (isOpen) closeMenu()
+          else openMenu()
+        }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <span><SetupIcon name="globe" size={19} /></span>
+        <strong>{selectedOption?.label || 'Select language'}</strong>
+        <SetupIcon name="chevron" size={18} />
+      </button>
+      {isOpen && (
+        <div
+          id="mock-interview-language-listbox"
+          ref={menuRef}
+          className={[
+            'mock-setup__language-menu',
+            placement === 'up' ? 'is-up' : '',
+            isClosing ? 'is-closing' : '',
+          ].filter(Boolean).join(' ')}
+          role="listbox"
+          aria-label="Interview languages"
+        >
+          {interviewLanguageOptions.map((option, index) => (
+            <button
+              type="button"
+              role="option"
+              id={`mock-interview-language-option-${option.value}`}
+              aria-selected={value === option.value}
+              className={[
+                'mock-setup__language-option',
+                value === option.value ? 'is-selected' : '',
+                activeIndex === index ? 'is-active' : '',
+              ].filter(Boolean).join(' ')}
+              key={option.value}
+              onMouseEnter={() => setActiveIndex(index)}
+              onClick={() => selectLanguage(option.value)}
+            >
+              <span>{option.label}</span>
+              {value === option.value && (
+                <span className="mock-setup__language-option-check"><SetupIcon name="check" size={15} /></span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default function MockInterviewSetup() {
+  const navigate = useNavigate()
+  const [setup, setSetup] = useState(() => readMockInterviewSetup())
 
   const {
     jobRole,
@@ -212,40 +399,53 @@ export default function MockInterviewSetup() {
     setSetup((current) => ({ ...current, [field]: value }))
   }
 
-  useEffect(() => {
-    saveMockInterviewLanguage(interviewLanguage)
-  }, [interviewLanguage])
-
-  function handleInterviewLanguageChange(event) {
-    updateSetup('interviewLanguage', event.target.value)
+  function handleInterviewLanguageChange(language) {
+    updateSetup('interviewLanguage', language)
   }
 
+  const isSetupComplete = Boolean(
+    jobRole
+    && experience
+    && interviewType
+    && difficulty
+    && interviewLanguage
+    && answerMode
+    && (jobRole !== 'Other (Specify)' || customJobRole.trim()),
+  )
+
   function continueToReview() {
+    if (!isSetupComplete) return
     saveMockInterviewSetup(setup)
     navigate('/student/mock-interview/review')
   }
 
   const summary = {
     role: jobRole === 'Other (Specify)'
-      ? customJobRole.trim() || 'Other (Specify)'
-      : jobRole,
+      ? customJobRole.trim() || 'Not selected'
+      : jobRole || 'Not selected',
     experience: {
       fresher: 'Fresher',
       entry: '0 – 1 Year (Entry Level)',
       mid: '1 – 3 Years (Intermediate)',
-    }[experience],
+    }[experience] || 'Not selected',
     interviewType: {
       technical: 'Technical',
       behavioral: 'Behavioral',
       mixed: 'Mixed',
-    }[interviewType],
+    }[interviewType] || 'Not selected',
     difficulty: {
       beginner: 'Beginner',
       intermediate: 'Intermediate',
       advanced: 'Advanced',
-    }[difficulty],
-    language: interviewLanguage === 'fr' ? 'French' : 'English',
-    answerMode: answerMode === 'text' ? 'Text' : 'Voice',
+    }[difficulty] || 'Not selected',
+    language: {
+      en: 'English',
+      fr: 'French',
+    }[interviewLanguage] || 'Not selected',
+    answerMode: {
+      voice: 'Voice',
+      text: 'Text',
+    }[answerMode] || 'Not selected',
   }
 
   return (
@@ -344,6 +544,9 @@ export default function MockInterviewSetup() {
               <div><h2>Difficulty Level <SetupIcon name="info" size={15} /></h2></div>
             </div>
             <div className="mock-setup__choices mock-setup__choices--difficulty">
+              {!difficulty && (
+                <span className="mock-setup__difficulty-placeholder">Select difficulty</span>
+              )}
               {['Beginner', 'Intermediate', 'Advanced'].map((level) => (
                 <ChoiceButton key={level} selected={difficulty === level.toLowerCase()} onClick={() => updateSetup('difficulty', level.toLowerCase())}>
                   <strong>{level}</strong>
@@ -358,17 +561,10 @@ export default function MockInterviewSetup() {
                 <span><SetupIcon name="globe" size={23} /></span>
                 <div><h2>Interview Language <SetupIcon name="info" size={15} /></h2></div>
               </div>
-              <label className="mock-setup__select mock-setup__select--compact">
-                <select
-                  aria-label="Interview language"
-                  value={interviewLanguage}
-                  onChange={handleInterviewLanguageChange}
-                >
-                  <option value="en">English</option>
-                  <option value="fr">French</option>
-                </select>
-                <SetupIcon name="chevron" size={18} />
-              </label>
+              <InterviewLanguageDropdown
+                value={interviewLanguage}
+                onChange={handleInterviewLanguageChange}
+              />
             </div>
             <div>
               <div className="mock-setup__field-title">
@@ -407,7 +603,7 @@ export default function MockInterviewSetup() {
               </div>
               <div><dt><SetupIcon name="message" size={18} />Answer Mode</dt><dd>{summary.answerMode}</dd></div>
             </dl>
-            <button type="button" className="mock-setup__continue" onClick={continueToReview}>
+            <button type="button" className="mock-setup__continue" onClick={continueToReview} disabled={!isSetupComplete}>
               <span>Continue to Review</span>
               <SetupIcon name="arrowRight" size={20} />
             </button>
