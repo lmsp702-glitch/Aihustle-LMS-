@@ -233,20 +233,35 @@ export default function StudentProfile({ user, onLogout, onAccountUpdated }) {
 
     try {
       setIsDownloadingResume(true)
+      setError('')
+      setStatusMessage('')
       const response = await fetchWithAuth(`${API_BASE_URL}/student/profile/resume`, {
         headers: { Authorization: `Bearer ${auth.token}` },
       }, API_BASE_URL, auth.token)
 
-      if (!response.ok) {
+      const contentType = response.headers.get('content-type') || ''
+      if (!response.ok || contentType.includes('application/json')) {
         const errorJson = await response.json().catch(() => ({}))
+        if (isInvalidSessionResponse(response, errorJson)) {
+          onLogout()
+          return
+        }
         throw new Error(errorJson.message || t('profile.resumeError'))
       }
 
       const blob = await response.blob()
+      if (!blob || blob.size === 0) {
+        throw new Error(t('profile.resumeError'))
+      }
+
+      const disposition = response.headers.get('content-disposition') || ''
+      const filenameMatch = disposition.match(/filename="?([^";]+)"?/i)
+      const fallbackName = `${(accountData?.fullName || user?.fullName || 'Student').replace(/[^a-zA-Z0-9_-]/g, '_')}_Resume.pdf`
+
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `${(accountData?.fullName || user?.fullName || 'Student').replace(/[^a-zA-Z0-9_-]/g, '_')}_Resume.pdf`
+      a.download = filenameMatch?.[1]?.trim() || fallbackName
       document.body.appendChild(a)
       a.click()
       window.URL.revokeObjectURL(url)

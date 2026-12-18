@@ -3690,3 +3690,235 @@ class StudentApiTests(SimpleTestCase):
             [item["name"] for item in allowed.json()["profile"]["skills"]],
             ["Python Programming"],
         )
+
+    def test_resume_download_extracts_skill_names_and_excludes_raw_metadata(self):
+        self._install_in_memory_student_profiles([
+            {
+                "studentId": str(self.user_id),
+                "headline": "Full Stack & AI Learner",
+                "bio": "Building reliable web apps & Python tools <for production>.",
+                "location": "Bengaluru, India",
+                "phone": "+91 98765 43210",
+                "skills": [
+                    {
+                        "_id": "course-skill:python programming",
+                        "name": "Python Programming",
+                        "category": "Python",
+                        "source": "course_completion",
+                        "courseId": "course-1",
+                        "earnedAt": datetime(2026, 12, 10, tzinfo=timezone.utc),
+                    },
+                    {
+                        "_id": "course-skill:react development",
+                        "name": "React Development",
+                        "category": "Full Stack Development",
+                        "source": "course_completion",
+                    },
+                    {
+                        "_id": "dup-skill",
+                        "name": "python   programming",
+                        "category": "Full Stack Development",
+                    },
+                    {"_id": "broken-skill", "name": "[object Object]"},
+                ],
+                "socialLinks": {
+                    "linkedin": "https://linkedin.com/in/external-learner",
+                    "github": "https://github.com/external-learner",
+                },
+                "education": [
+                    {
+                        "institution": "National Institute of Technology",
+                        "degree": "B.Tech",
+                        "fieldOfStudy": "Computer Science",
+                        "startYear": "2022",
+                        "endYear": "2026",
+                        "academicDetails": "GPA: 8.9/10",
+                    }
+                ],
+                "projects": [
+                    {
+                        "title": "LMS Analytics Dashboard",
+                        "role": "Lead Developer",
+                        "completionDate": "Nov 2026",
+                        "technologies": ["React", "Django", "MongoDB"],
+                        "githubUrl": "https://github.com/external-learner/lms-analytics",
+                        "description": "Built cohort tracking & real-time exports.",
+                    }
+                ],
+                "experience": [
+                    {
+                        "organization": "Acme Tech",
+                        "position": "Software Intern",
+                        "employmentType": "Internship",
+                        "startDate": "May 2026",
+                        "endDate": "Aug 2026",
+                        "description": "Developed REST endpoints\nAutomated test pipelines",
+                    }
+                ],
+                "externalCertifications": [
+                    {
+                        "name": "AWS Cloud Practitioner",
+                        "issuingOrganization": "Amazon Web Services",
+                        "issueDate": "Oct 2026",
+                        "credentialUrl": "https://credly.com/badges/123",
+                    }
+                ],
+            }
+        ])
+        self._collection("users").find_one.return_value = {
+            **self.user_document,
+            "fullName": "Asha Nair",
+        }
+        completed_course_id = ObjectId()
+        in_progress_course_id = ObjectId()
+        self._collection("courses").find_one.side_effect = lambda query: (
+            {"_id": completed_course_id, "title": "Python"}
+            if str(completed_course_id) in {str(query.get("_id")), *(map(str, query.get("_id", {}).get("$in", [])) if isinstance(query.get("_id"), dict) else [])}
+            else {"_id": in_progress_course_id, "title": "Incomplete Course"}
+        )
+        self._collection("enrollments").find.return_value.sort.return_value.limit.return_value = [
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(completed_course_id),
+                "status": "completed",
+                "completedAt": datetime(2026, 12, 10, tzinfo=timezone.utc),
+            },
+            {
+                "_id": ObjectId(),
+                "studentId": str(self.user_id),
+                "courseId": str(in_progress_course_id),
+                "status": "in-progress",
+            },
+        ]
+        self._collection("certificates").find.return_value.sort.return_value.limit.return_value = [
+            {
+                "_id": "course-completion-1",
+                "certificateId": "AH-VERIFY1234",
+                "courseId": str(completed_course_id),
+                "courseName": "Python",
+                "issuedAt": datetime(2026, 12, 10, tzinfo=timezone.utc),
+            }
+        ]
+
+        rendered_paragraphs = []
+        from student_api import resume_generation
+
+        orig_paragraph = resume_generation.Paragraph
+
+        def capture_paragraph(text, *args, **kwargs):
+            rendered_paragraphs.append(str(text))
+            return orig_paragraph(text, *args, **kwargs)
+
+        with patch.object(resume_generation, "Paragraph", side_effect=capture_paragraph):
+            response = self._request("get", "/api/student/profile/resume")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(
+            response["Content-Disposition"],
+            'attachment; filename="Asha_Nair_Resume.pdf"',
+        )
+        self.assertTrue(response.content.startswith(b"%PDF-1."))
+        self.assertTrue(response.content.rstrip().endswith(b"%%EOF"))
+
+        joined = "\n".join(rendered_paragraphs)
+        for expected in (
+            "Asha Nair",
+            "learner@example.com",
+            "+91 98765 43210",
+            "Bengaluru, India",
+            "linkedin.com/in/external-learner",
+            "github.com/external-learner",
+            "Python Programming",
+            "React Development",
+            "National Institute of Technology",
+            "LMS Analytics Dashboard",
+            "Software Intern",
+            "AH-VERIFY1234",
+            "AWS Cloud Practitioner",
+        ):
+            self.assertIn(expected, joined)
+
+        self.assertEqual(joined.count("Python Programming"), 1)
+        self.assertNotIn("Incomplete Course", joined)
+        for forbidden in ("course_completion", "course-skill:", "earnedAt", "[object Object]", "'_id'"):
+            self.assertNotIn(forbidden, joined)
+
+    def test_resume_download_with_minimal_profile_omits_empty_sections(self):
+        self._install_in_memory_student_profiles([
+            {"studentId": str(self.user_id), "skills": []}
+        ])
+        self._collection("users").find_one.return_value = {
+            "_id": self.user_id,
+            "email": "minimal@example.com",
+            "fullName": "Sam Minimal",
+            "role": "student",
+        }
+        self._collection("enrollments").find.return_value.sort.return_value.limit.return_value = []
+        self._collection("certificates").find.return_value.sort.return_value.limit.return_value = []
+
+        rendered_paragraphs = []
+        from student_api import resume_generation
+
+        orig_paragraph = resume_generation.Paragraph
+
+        def capture_paragraph(text, *args, **kwargs):
+            rendered_paragraphs.append(str(text))
+            return orig_paragraph(text, *args, **kwargs)
+
+        with patch.object(resume_generation, "Paragraph", side_effect=capture_paragraph):
+            response = self._request("get", "/api/student/profile/resume")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b"%PDF-1."))
+        joined = "\n".join(rendered_paragraphs)
+        self.assertIn("Sam Minimal", joined)
+        self.assertIn("minimal@example.com", joined)
+        for omitted_heading in (
+            "PROFESSIONAL SUMMARY",
+            "SKILLS",
+            "EXPERIENCE",
+            "PROJECTS",
+            "EDUCATION",
+            "COURSES &amp; CERTIFICATIONS",
+        ):
+            self.assertNotIn(omitted_heading, joined)
+
+    def test_resume_pdf_renders_page_numbers_across_multiple_pages(self):
+        import re as _re
+        from student_api.resume_generation import (
+            _ResumeNumberedCanvas,
+            build_resume_context,
+            generate_resume_pdf,
+        )
+
+        context = build_resume_context(
+            {"fullName": "Jordan Lee", "email": "jordan@example.com"},
+            {
+                "bio": "Dedicated engineer with broad technical training.",
+                "skills": [{"name": f"Technical Skill {i}"} for i in range(1, 175)],
+            },
+        )
+        self.assertEqual(len(context["skills"]), 174)
+
+        footer_labels = []
+        with patch.object(
+            _ResumeNumberedCanvas,
+            "drawRightString",
+            side_effect=lambda *args: footer_labels.append(args[3]),
+            autospec=True,
+        ):
+            pdf_bytes = generate_resume_pdf(context)
+
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-1."))
+        page_counts = [int(count) for count in _re.findall(rb"/Count (\d+)", pdf_bytes)]
+        self.assertTrue(any(count >= 2 for count in page_counts))
+        self.assertEqual(len(footer_labels), max(page_counts))
+        self.assertEqual(footer_labels[0], f"Page 1 of {max(page_counts)}")
+        self.assertEqual(footer_labels[-1], f"Page {max(page_counts)} of {max(page_counts)}")
+
+    def test_resume_endpoint_requires_authentication(self):
+        unauthenticated = APIClient()
+        response = unauthenticated.get("/api/student/profile/resume")
+        self.assertEqual(response.status_code, 401)

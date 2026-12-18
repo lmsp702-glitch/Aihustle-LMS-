@@ -2041,45 +2041,66 @@ class StudentProfileView(StudentAPIView):
 class StudentProfileResumeView(StudentAPIView):
     def get(self, request):
         try:
-            from reportlab.lib.enums import TA_CENTER
-            from reportlab.lib.pagesizes import A4
-            from reportlab.lib.styles import getSampleStyleSheet
-            from reportlab.lib.units import inch
-            from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+            from student_api.resume_generation import (
+                build_resume_context,
+                generate_resume_pdf,
+            )
         except ImportError:
-            return Response({"message": "Resume generation is not available."}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response(
+                {"message": "Resume generation is not available."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         user = collection("users").find_one({"_id": _object_id(request.user.id)})
         if user is None:
-            return Response({"message": "Student account could not be found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response(
+                {"message": "Student account could not be found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
         profile = _student_profile_document(request.user)
-        full_name = user.get("fullName") or user.get("name") or "Student"
-        output = io.BytesIO()
-        doc = SimpleDocTemplate(output, pagesize=A4, rightMargin=0.6 * inch, leftMargin=0.6 * inch, topMargin=0.6 * inch, bottomMargin=0.6 * inch)
-        styles = getSampleStyleSheet()
-        styles["Title"].alignment = TA_CENTER
-        story = [
-            Paragraph(str(full_name), styles["Title"]),
-            Paragraph(str(user.get("email") or ""), styles["Normal"]),
-            Spacer(1, 0.15 * inch),
+        platform_certificates = [
+            _document(item)
+            for item in collection("certificates")
+            .find(_user_query(request.user))
+            .sort("issuedAt", -1)
+            .limit(100)
         ]
-        for label, value in (
-            ("Headline", profile.get("headline") or user.get("headline")),
-            ("Bio", profile.get("bio") or user.get("bio")),
-            ("Location", profile.get("location") or user.get("location")),
+
+        completed_courses = []
+        for item in (
+            collection("enrollments")
+            .find(_user_query(request.user))
+            .sort("updatedAt", -1)
+            .limit(200)
         ):
-            if value:
-                story.extend([Paragraph(f"<b>{label}</b>", styles["Heading2"]), Paragraph(str(value), styles["Normal"])])
-        for label, key in (("Skills", "skills"), ("Education", "education"), ("Projects", "projects"), ("Experience", "experience")):
-            items = profile.get(key, [])
-            if isinstance(items, list) and items:
-                story.append(Paragraph(label, styles["Heading2"]))
-                for item in items:
-                    story.append(Paragraph(str(item), styles["Normal"]))
-        doc.build(story)
-        filename = re.sub(r"[^a-zA-Z0-9_-]", "_", full_name) + "_Resume.pdf"
-        response = HttpResponse(output.getvalue(), content_type="application/pdf")
+            enrollment = _document(item)
+            if str(enrollment.get("status") or "").strip().lower() != "completed":
+                continue
+            course = _course_document(
+                enrollment.get("courseId") or enrollment.get("course_id")
+            )
+            if not course:
+                continue
+            completed_courses.append({
+                "_id": str(course["_id"]),
+                "courseId": str(course["_id"]),
+                "title": course.get("title") or course.get("name") or "",
+                "completedAt": enrollment.get("completedAt") or enrollment.get("updatedAt"),
+            })
+
+        context = build_resume_context(
+            user,
+            profile,
+            completed_courses=completed_courses,
+            platform_certificates=platform_certificates,
+        )
+        pdf_bytes = generate_resume_pdf(context)
+        safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", context["fullName"]).strip("_") or "Student"
+        filename = f"{safe_name}_Resume.pdf"
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        response["Cache-Control"] = "no-store"
         return response
 
 
