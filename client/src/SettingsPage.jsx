@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
-import { fetchWithAuth } from './auth-session.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import AdminCertificateTemplateSettings from './AdminCertificateTemplateSettings.jsx'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './SettingsPage.css'
@@ -42,6 +42,10 @@ async function settingsRequest(path, options = {}, t) {
     const result = await response.json().catch(() => ({}))
     const error = new Error(result.message || (t ? t('settings.requestError') : 'The settings request could not be completed.'))
     error.status = response.status
+    error.isInvalidSession = isInvalidSessionResponse(response, result)
+    if (typeof result.retryAfterSeconds === 'number') {
+      error.retryAfterSeconds = result.retryAfterSeconds
+    }
     throw error
   }
   return response
@@ -88,6 +92,8 @@ function SettingsPage({
   )
   const [twoFactorEnabledAt, setTwoFactorEnabledAt] = useState(user?.twoFactorEnabledAt || null)
   const [twoFactorEmail, setTwoFactorEmail] = useState(() => maskEmail(user?.email))
+  const [isCheckingTwoFactor, setIsCheckingTwoFactor] = useState(true)
+  const [twoFactorStatusError, setTwoFactorStatusError] = useState('')
   const [twoFactorChallenge, setTwoFactorChallenge] = useState(null)
   const [twoFactorCode, setTwoFactorCode] = useState('')
   const [twoFactorError, setTwoFactorError] = useState('')
@@ -121,38 +127,67 @@ function SettingsPage({
   const [deleteError, setDeleteError] = useState('')
   const [deleteModalError, setDeleteModalError] = useState('')
 
+  const mountedRef = useRef(true)
+
   useEffect(() => {
-    let active = true
-    settingsRequest('/', {}, t)
-      .then((response) => response.json())
-      .then(({ account: result }) => {
-        if (active) {
-          const settingsAccount = (
-            result.accountType === 'College Student' ||
-            result.accountType === 'college' ||
-            result.studentType === 'college'
-          ) && result.studentId
-            ? { ...result, username: result.studentId.trim().toLowerCase() }
-            : result
-          setAccount(settingsAccount)
-          setName(settingsAccount.fullName)
-          setUsername(settingsAccount.username)
-          setEmailInput(result.email)
-          setPendingEmail(result.pendingEmail || '')
-          setUsernameState('current')
-          setTwoFactorEnabled(result.twoFactorEnabled === true)
-          setTwoFactorEnabledAt(result.twoFactorEnabledAt || null)
-          setTwoFactorEmail(maskEmail(result.email))
-        }
-      })
-      .catch((error) => {
-        if (active) setPageError(error instanceof Error ? error.message : t('settings.loadError'))
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
-      })
-    return () => { active = false }
-  }, [t])
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const loadAccountSettings = useCallback(async ({ signal } = {}) => {
+    setPageError('')
+    setTwoFactorStatusError('')
+    setIsCheckingTwoFactor(true)
+    try {
+      const response = await settingsRequest('/', signal ? { signal } : {}, t)
+      const payload = await response.json().catch(() => null)
+      const result = payload?.account
+      if (!result || typeof result !== 'object' || typeof result.twoFactorEnabled !== 'boolean') {
+        throw new Error(t('settings.twoFactorLoadError'))
+      }
+      if (!mountedRef.current || signal?.aborted) return
+      const settingsAccount = (
+        result.accountType === 'College Student' ||
+        result.accountType === 'college' ||
+        result.studentType === 'college'
+      ) && result.studentId
+        ? { ...result, username: result.studentId.trim().toLowerCase() }
+        : result
+      setAccount(settingsAccount)
+      setName(settingsAccount.fullName)
+      setUsername(settingsAccount.username)
+      setEmailInput(result.email)
+      setPendingEmail(result.pendingEmail || '')
+      setUsernameState('current')
+      setTwoFactorEnabled(result.twoFactorEnabled === true)
+      setTwoFactorEnabledAt(result.twoFactorEnabledAt || null)
+      setTwoFactorEmail(result.twoFactorEmail || maskEmail(result.email))
+    } catch (error) {
+      if (error?.name === 'AbortError' || signal?.aborted || !mountedRef.current) return
+      if (error?.isInvalidSession) {
+        onLogout?.()
+        return
+      }
+      const message = error instanceof Error && error.message
+        ? error.message
+        : t('settings.twoFactorLoadError')
+      setPageError(message)
+      setTwoFactorStatusError(message)
+    } finally {
+      if (mountedRef.current && !signal?.aborted) {
+        setIsCheckingTwoFactor(false)
+        setIsLoading(false)
+      }
+    }
+  }, [onLogout, t])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    loadAccountSettings({ signal: controller.signal })
+    return () => controller.abort()
+  }, [loadAccountSettings])
 
   useEffect(() => {
     if (!twoFactorChallenge || twoFactorResendCountdown <= 0) return undefined
@@ -377,6 +412,9 @@ function SettingsPage({
       setTwoFactorEmail(result.maskedEmail || twoFactorEmail)
       setTwoFactorCode('')
     } catch (error) {
+      if (typeof error?.retryAfterSeconds === 'number') {
+        setTwoFactorResendCountdown(error.retryAfterSeconds)
+      }
       setTwoFactorError(error instanceof Error ? error.message : t('settings.twoFactorResendError'))
     } finally {
       setIsResendingTwoFactor(false)
@@ -582,9 +620,17 @@ function SettingsPage({
       )}
       <div className={standalone ? 'main-admin-settings__content-card' : undefined}>
       {isLoading ? <p className="settings-loading" role="status">{t('settings.loading')}</p> : !account ? (
-        <p className="settings-message is-error" role="alert">
-          {pageError || t('settings.loadFallbackError')}
-        </p>
+        <div className="settings-two-factor__status-error" role="alert">
+          <p className="settings-message is-error">{pageError || t('settings.loadFallbackError')}</p>
+          <button
+            className="settings-secondary-button"
+            type="button"
+            onClick={() => loadAccountSettings()}
+            disabled={isCheckingTwoFactor}
+          >
+            {t('common.retry')}
+          </button>
+        </div>
       ) : (
         <>
           <SettingsSection
@@ -727,9 +773,28 @@ function SettingsPage({
                     <span>{twoFactorEmail || t('common.emailUnavailable')}</span>
                   </div>
                   <span className={`settings-pill${twoFactorEnabled ? ' is-connected' : ''}`}>
-                    {twoFactorEnabled === null ? t('settings.checkingStatus') : twoFactorEnabled ? t('settings.enabled') : t('settings.disabled')}
+                    {isCheckingTwoFactor && twoFactorEnabled === null
+                      ? t('settings.checkingStatus')
+                      : twoFactorEnabled === true
+                        ? t('settings.enabled')
+                        : twoFactorEnabled === false
+                          ? t('settings.disabled')
+                          : t('settings.statusUnavailable')}
                   </span>
                 </div>
+                {twoFactorStatusError && (
+                  <div className="settings-two-factor__status-error" role="alert">
+                    <p className="settings-message is-error">{twoFactorStatusError}</p>
+                    <button
+                      className="settings-secondary-button"
+                      type="button"
+                      onClick={() => loadAccountSettings()}
+                      disabled={isCheckingTwoFactor}
+                    >
+                      {t('common.retry')}
+                    </button>
+                  </div>
+                )}
                 {twoFactorChallenge ? (
                   <form className="settings-two-factor__verification" onSubmit={verifyTwoFactorChange}>
                     <p>
@@ -776,7 +841,7 @@ function SettingsPage({
                     <input
                       type="checkbox"
                       checked={twoFactorEnabled === true}
-                      disabled={twoFactorEnabled === null || isLoading || isRequestingTwoFactor}
+                      disabled={isCheckingTwoFactor || twoFactorEnabled === null || isLoading || isRequestingTwoFactor}
                       onChange={(event) => beginTwoFactorChange(event.currentTarget.checked ? 'enable' : 'disable')}
                     />
                     <span>

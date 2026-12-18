@@ -289,6 +289,19 @@ test('StudentProfile removes manual skill editing controls and refreshes on lear
   assert.doesNotMatch(profileSource, /handleSaveSkill|handleDeleteSkill|SkillModal|profile\.addSkill|activeModal\s*===\s*'skill'/)
   assert.match(profileSource, /student-overview-skill__label/)
   assert.match(profileSource, /STUDENT_LEARNING_PROGRESS_UPDATED_EVENT/)
+  assert.match(profileSource, /handleDownloadResume/)
+  assert.match(profileSource, /content-type/)
+  assert.match(profileSource, /isDownloadingResume/)
   assert.notEqual(en.profile.skillsEmpty, 'Add skills to show what you are learning.')
   assert.notEqual(fr.profile.skillsEmpty, 'Ajoutez des compétences pour mettre en valeur votre parcours.')
+})
+
+test('SettingsPage handles 2FA loading completion, unavailable fallback, and retry button', () => {
+  const settingsSource = fs.readFileSync(new URL('../SettingsPage.jsx', import.meta.url), 'utf8')
+
+  assert.match(settingsSource, /isCheckingTwoFactor/)
+  assert.match(settingsSource, /twoFactorStatusError/)
+  assert.match(settingsSource, /settings\.statusUnavailable/)
+  assert.match(settingsSource, /loadAccountSettings/)
+  assert.match(settingsSource, /common\.retry/)
 })

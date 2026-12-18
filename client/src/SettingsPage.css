@@ -379,6 +379,19 @@
   gap: 8px;
 }
 
+.settings-two-factor__status-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-two-factor__status-error .settings-message {
+  flex: 1 1 220px;
+  margin: 0;
+}
+
 .settings-two-factor__verification > p {
   margin: 0 0 3px;
 }

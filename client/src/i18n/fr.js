@@ -1441,6 +1441,8 @@ const fr = {
     twoFactorDesc: 'Lorsqu’elle est activée, un code de sécurité à usage unique vous est envoyé par e-mail après votre connexion.',
     registeredEmail: 'E-mail enregistré',
     checkingStatus: 'Vérification du statut…',
+    statusUnavailable: 'Indisponible',
+    twoFactorLoadError: 'Impossible de vérifier le statut de l’authentification à deux facteurs.',
     enabled: 'Activée',
     disabled: 'Désactivée',
     enterSixDigitPrompt: 'Saisissez le code à 6 chiffres envoyé à',

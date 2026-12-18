@@ -4,6 +4,9 @@ from authentication.views import (
     CollegeAdminCreateView,
     GoogleLoginView,
     GoogleRegistrationView,
+    LoginTwoFactorCancelView,
+    LoginTwoFactorResendView,
+    LoginTwoFactorVerifyView,
     LoginView,
     MeView,
     RefreshView,
@@ -20,6 +23,9 @@ from authentication.views import (
 urlpatterns = [
     path("register/", RegisterView.as_view(), name="register"),
     path("login/", LoginView.as_view(), name="login"),
+    path("two-factor/verify", LoginTwoFactorVerifyView.as_view(), name="auth-two-factor-verify"),
+    path("two-factor/resend", LoginTwoFactorResendView.as_view(), name="auth-two-factor-resend"),
+    path("two-factor/cancel", LoginTwoFactorCancelView.as_view(), name="auth-two-factor-cancel"),
     path("check-username", UsernameAvailabilityView.as_view(), name="check-username"),
     path(
         "registration/email/send",

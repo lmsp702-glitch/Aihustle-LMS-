@@ -17,6 +17,7 @@ urlpatterns = [
         name="api-docs",
     ),
     path("api/", include("student_api.urls")),
+    path("api/settings/", include("student_api.settings_urls")),
     path("api/auth/", include("authentication.urls")),
     path("api/users/", include("users.urls")),
     path("api/colleges/", include("colleges.urls")),

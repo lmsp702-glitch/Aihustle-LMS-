@@ -1721,3 +1721,341 @@ class GoogleLoginTests(SimpleTestCase):
                 "authorization-code",
                 redirect_uri="http://localhost:5173",
             )
+
+
+@override_settings(
+    EMAIL_HOST="smtp.gmail.com",
+    EMAIL_PORT=587,
+    EMAIL_USE_TLS=True,
+    EMAIL_USE_SSL=False,
+    EMAIL_HOST_USER="noreply@example.com",
+    EMAIL_HOST_PASSWORD="app-password",
+    DEFAULT_FROM_EMAIL="noreply@example.com",
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+)
+class TwoFactorAuthenticationTests(SimpleTestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.student_id = ObjectId()
+        self.users_store = {
+            self.student_id: {
+                "_id": self.student_id,
+                "fullName": "Priya Verma",
+                "name": "Priya Verma",
+                "email": "priya@example.com",
+                "username": "priya.verma",
+                "password_hash": make_password("StrongPass123"),
+                "role": "student",
+                "accountType": "hustler",
+                "studentType": "independent",
+                "status": "approved",
+                "approvalStatus": "approved",
+                "is_active": True,
+                "twoFactorEnabled": False,
+            }
+        }
+        self.challenges_store = {}
+        self.colleges_store = {}
+
+        access_token = jwt.encode(
+            {"sub": str(self.student_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access_token}")
+
+    def _collections(self, name):
+        users_store = self.users_store
+        challenges_store = self.challenges_store
+
+        class FakeUsers:
+            def find_one(self, query):
+                for doc in users_store.values():
+                    if "_id" in query:
+                        target_id = query["_id"]
+                        if isinstance(target_id, dict) and "$ne" in target_id:
+                            if doc["_id"] == target_id["$ne"]:
+                                continue
+                        elif str(doc["_id"]) != str(target_id):
+                            continue
+                    if "$or" in query:
+                        if not any(
+                            doc.get(k) == v
+                            for clause in query["$or"]
+                            for k, v in clause.items()
+                        ):
+                            continue
+                    if "email" in query and doc.get("email") != query["email"]:
+                        continue
+                    return dict(doc)
+                return None
+
+            def update_one(self, query, update):
+                doc = users_store.get(query.get("_id"))
+                if not doc:
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                if "$set" in update:
+                    doc.update(update["$set"])
+                if "$unset" in update:
+                    for key in update["$unset"]:
+                        doc.pop(key, None)
+                return SimpleNamespace(matched_count=1, modified_count=1)
+
+        class FakeChallenges:
+            def create_index(self, *args, **kwargs):
+                return "idx"
+
+            def insert_one(self, doc):
+                oid = ObjectId()
+                stored = {**doc, "_id": oid}
+                challenges_store[stored["token_hash"]] = stored
+                return SimpleNamespace(inserted_id=oid)
+
+            def find_one(self, query):
+                if "token_hash" in query:
+                    doc = challenges_store.get(query["token_hash"])
+                    return dict(doc) if doc is not None else None
+                return None
+
+            def update_one(self, query, update):
+                doc = None
+                for candidate in challenges_store.values():
+                    if "_id" in query and candidate["_id"] == query["_id"]:
+                        doc = candidate
+                        break
+                if doc is None:
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                if "attempts" in query and "$lt" in query["attempts"]:
+                    if doc.get("attempts", 0) >= query["attempts"]["$lt"]:
+                        return SimpleNamespace(matched_count=0, modified_count=0)
+                if "$set" in update:
+                    doc.update(update["$set"])
+                if "$inc" in update:
+                    for key, delta in update["$inc"].items():
+                        doc[key] = doc.get(key, 0) + delta
+                return SimpleNamespace(matched_count=1, modified_count=1)
+
+            def find_one_and_update(self, query, update, **kwargs):
+                for candidate in challenges_store.values():
+                    if "_id" in query and candidate["_id"] != query["_id"]:
+                        continue
+                    if "code_hash" in query and candidate.get("code_hash") != query["code_hash"]:
+                        continue
+                    if "consumed" in query and candidate.get("consumed") != query["consumed"]:
+                        continue
+                    if "attempts" in query and candidate.get("attempts", 0) >= query["attempts"]["$lt"]:
+                        return None
+                    if "expires_at" in query and candidate["expires_at"] <= query["expires_at"]["$gt"]:
+                        return None
+                    if "$set" in update:
+                        candidate.update(update["$set"])
+                    return dict(candidate)
+                return None
+
+            def delete_one(self, query):
+                token_hash = query.get("token_hash")
+                if token_hash in challenges_store:
+                    del challenges_store[token_hash]
+                    return SimpleNamespace(deleted_count=1)
+                return SimpleNamespace(deleted_count=0)
+
+        if name == "users":
+            return FakeUsers()
+        if name == "two_factor_challenges":
+            return FakeChallenges()
+        return MagicMock()
+
+    def _patch_collections(self):
+        return (
+            patch("authentication.jwt.collection", side_effect=self._collections),
+            patch("authentication.services.collection", side_effect=self._collections),
+            patch("authentication.two_factor.collection", side_effect=self._collections),
+            patch("student_api.settings_views.collection", side_effect=self._collections),
+        )
+
+    def test_settings_endpoint_returns_and_persists_two_factor_enable_disable_flow(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        p1, p2, p3, p4 = self._patch_collections()
+        with p1, p2, p3, p4:
+            initial = self.client.get("/api/settings/")
+            self.assertEqual(initial.status_code, 200)
+            self.assertEqual(initial.json()["account"]["twoFactorEnabled"], False)
+
+            challenge_res = self.client.post(
+                "/api/settings/two-factor/challenge",
+                {"action": "enable"},
+                format="json",
+            )
+            self.assertEqual(challenge_res.status_code, 200)
+            challenge_token = challenge_res.json()["challengeToken"]
+            self.assertEqual(len(mail.outbox), 1)
+            code_match = re.search(r"\b(\d{6})\b", mail.outbox[0].body)
+            self.assertIsNotNone(code_match)
+            otp_code = code_match.group(1)
+
+            wrong_res = self.client.post(
+                "/api/settings/two-factor/verify",
+                {"challengeToken": challenge_token, "code": "000000" if otp_code != "000000" else "111111"},
+                format="json",
+            )
+            self.assertEqual(wrong_res.status_code, 400)
+            self.assertFalse(self.users_store[self.student_id]["twoFactorEnabled"])
+
+            verify_res = self.client.post(
+                "/api/settings/two-factor/verify",
+                {"challengeToken": challenge_token, "code": otp_code},
+                format="json",
+            )
+            self.assertEqual(verify_res.status_code, 200)
+            self.assertTrue(verify_res.json()["account"]["twoFactorEnabled"])
+            self.assertIsNotNone(verify_res.json()["account"]["twoFactorEnabledAt"])
+
+            # Verify persistence on page refresh.
+            refreshed = self.client.get("/api/settings/")
+            self.assertEqual(refreshed.status_code, 200)
+            self.assertTrue(refreshed.json()["account"]["twoFactorEnabled"])
+
+            # Disable 2FA via OTP verification.
+            disable_res = self.client.post(
+                "/api/settings/two-factor/challenge",
+                {"action": "disable"},
+                format="json",
+            )
+            self.assertEqual(disable_res.status_code, 200)
+            disable_token = disable_res.json()["challengeToken"]
+            disable_code = re.search(r"\b(\d{6})\b", mail.outbox[-1].body).group(1)
+            disable_verify = self.client.post(
+                "/api/settings/two-factor/verify",
+                {"challengeToken": disable_token, "code": disable_code},
+                format="json",
+            )
+            self.assertEqual(disable_verify.status_code, 200)
+            self.assertFalse(disable_verify.json()["account"]["twoFactorEnabled"])
+
+    def test_login_requires_six_digit_otp_when_two_factor_enabled(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        self.users_store[self.student_id]["twoFactorEnabled"] = True
+        self.users_store[self.student_id]["twoFactorEnabledAt"] = datetime.now(timezone.utc)
+        anon_client = APIClient()
+
+        p1, p2, p3, p4 = self._patch_collections()
+        with p1, p2, p3, p4:
+            login_res = anon_client.post(
+                "/api/auth/login/",
+                {"identifier": "priya@example.com", "password": "StrongPass123", "role": "student"},
+                format="json",
+            )
+            self.assertEqual(login_res.status_code, 200)
+            body = login_res.json()
+            self.assertTrue(body["requiresTwoFactor"])
+            self.assertNotIn("token", body)
+            self.assertIn("challengeToken", body)
+            self.assertEqual(len(mail.outbox), 1)
+            otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+            bad_otp = anon_client.post(
+                "/api/auth/two-factor/verify",
+                {"challengeToken": body["challengeToken"], "code": "999999" if otp_code != "999999" else "888888"},
+                format="json",
+            )
+            self.assertEqual(bad_otp.status_code, 400)
+
+            good_otp = anon_client.post(
+                "/api/auth/two-factor/verify",
+                {"challengeToken": body["challengeToken"], "code": otp_code},
+                format="json",
+            )
+            self.assertEqual(good_otp.status_code, 200)
+            self.assertIn("token", good_otp.json())
+            self.assertIn("refresh", good_otp.json())
+            self.assertTrue(good_otp.json()["user"]["twoFactorEnabled"])
+
+            # Reusing an already consumed challenge fails cleanly.
+            replay = anon_client.post(
+                "/api/auth/two-factor/verify",
+                {"challengeToken": body["challengeToken"], "code": otp_code},
+                format="json",
+            )
+            self.assertEqual(replay.status_code, 410)
+
+    def test_expired_and_smtp_failed_two_factor_challenges_are_handled_gracefully(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        p1, p2, p3, p4 = self._patch_collections()
+        with p1, p2, p3, p4:
+            # Expired OTP fails cleanly.
+            challenge_res = self.client.post(
+                "/api/settings/two-factor/challenge",
+                {"action": "enable"},
+                format="json",
+            )
+            self.assertEqual(challenge_res.status_code, 200)
+            token = challenge_res.json()["challengeToken"]
+            code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+            stored = next(iter(self.challenges_store.values()))
+            stored["expires_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+            expired_res = self.client.post(
+                "/api/settings/two-factor/verify",
+                {"challengeToken": token, "code": code},
+                format="json",
+            )
+            self.assertEqual(expired_res.status_code, 410)
+
+            # SMTP failure cleans up the challenge and returns 502.
+            self.challenges_store.clear()
+            with patch(
+                "authentication.two_factor.EmailMultiAlternatives.send",
+                side_effect=smtplib.SMTPException("SMTP down"),
+            ):
+                failed_send = self.client.post(
+                    "/api/settings/two-factor/challenge",
+                    {"action": "enable"},
+                    format="json",
+                )
+            self.assertEqual(failed_send.status_code, 502)
+            self.assertEqual(len(self.challenges_store), 0)
+
+    def test_google_login_also_enforces_two_factor_when_enabled(self):
+        from django.core import mail
+
+        mail.outbox.clear()
+        self.users_store[self.student_id]["twoFactorEnabled"] = True
+        anon_client = APIClient()
+
+        p1, p2, p3, p4 = self._patch_collections()
+        with (
+            p1,
+            p2,
+            p3,
+            p4,
+            patch(
+                "authentication.views.authenticate_google_authorization_code",
+                return_value={"email": "priya@example.com", "name": "Priya Verma"},
+            ),
+        ):
+            google_res = anon_client.post(
+                "/api/auth/google",
+                {"code": "auth-code", "role": "student"},
+                format="json",
+                HTTP_X_REQUESTED_WITH="XmlHttpRequest",
+                HTTP_ORIGIN="http://localhost:5173",
+            )
+            self.assertEqual(google_res.status_code, 200)
+            self.assertTrue(google_res.json()["requiresTwoFactor"])
+            self.assertNotIn("token", google_res.json())
+            otp_code = re.search(r"\b(\d{6})\b", mail.outbox[0].body).group(1)
+
+            verify_res = anon_client.post(
+                "/api/auth/two-factor/verify",
+                {"challengeToken": google_res.json()["challengeToken"], "code": otp_code},
+                format="json",
+            )
+            self.assertEqual(verify_res.status_code, 200)
+            self.assertIn("token", verify_res.json())
+            self.assertEqual(verify_res.json()["user"]["email"], "priya@example.com")

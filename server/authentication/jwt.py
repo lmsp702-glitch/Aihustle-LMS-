@@ -30,6 +30,8 @@ class AuthenticatedUser:
     status: str = "active"
     college_id: str = None
     approval_status: str = None
+    two_factor_enabled: bool = False
+    two_factor_enabled_at: object = None
     is_active: bool = True
     is_authenticated: bool = True
 
@@ -76,6 +78,8 @@ class JWTAuthentication(BaseAuthentication):
                 if document.get("collegeId") or document.get("college_id")
                 else None
             ),
+            two_factor_enabled=document.get("twoFactorEnabled") is True,
+            two_factor_enabled_at=document.get("twoFactorEnabledAt"),
         )
         return user, parts[1]
 

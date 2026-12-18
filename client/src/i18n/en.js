@@ -1441,6 +1441,8 @@ const en = {
     twoFactorDesc: 'When enabled, we’ll email a one-time security code after your password or Google sign-in.',
     registeredEmail: 'Registered email',
     checkingStatus: 'Checking status…',
+    statusUnavailable: 'Unavailable',
+    twoFactorLoadError: 'Could not check two-factor authentication status.',
     enabled: 'Enabled',
     disabled: 'Disabled',
     enterSixDigitPrompt: 'Enter the 6-digit code sent to',

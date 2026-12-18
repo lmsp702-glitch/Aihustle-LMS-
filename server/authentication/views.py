@@ -65,6 +65,15 @@ from authentication.google_oauth import (
     GoogleOAuthProviderError,
     authenticate_google_authorization_code,
 )
+from authentication.two_factor import (
+    TwoFactorExpiredError,
+    TwoFactorInvalidCodeError,
+    cancel_two_factor_challenge,
+    create_two_factor_challenge,
+    is_two_factor_enabled,
+    resend_two_factor_challenge,
+    verify_two_factor_challenge,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -73,6 +82,15 @@ logger = logging.getLogger(__name__)
 class GoogleLoginSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=4096, trim_whitespace=True)
     role = serializers.ChoiceField(choices=("student",), required=False, default="student")
+
+
+class TwoFactorChallengeTokenSerializer(serializers.Serializer):
+    challengeToken = serializers.CharField(max_length=512, trim_whitespace=True)
+
+
+class TwoFactorVerifySerializer(serializers.Serializer):
+    challengeToken = serializers.CharField(max_length=512, trim_whitespace=True)
+    code = serializers.RegexField(r"^\d{6}$", trim_whitespace=True)
 
 
 class RegisterView(GenericAPIView):
@@ -159,6 +177,16 @@ class LoginView(GenericAPIView):
         approval_error = hustler_authentication_error(user)
         if approval_error:
             return Response({"message": approval_error}, status=status.HTTP_403_FORBIDDEN)
+        if is_two_factor_enabled(user):
+            try:
+                challenge = create_two_factor_challenge(user, purpose="login")
+            except EmailVerificationConfigurationError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            except EmailVerificationDeliveryError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+            except ValueError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(challenge)
         try:
             pair = issue_token_pair(user)
         except HustlerAccessDenied as exc:
@@ -223,6 +251,17 @@ class GoogleLoginView(GoogleOAuthView):
             return Response({"message": str(exc)}, status=status.HTTP_404_NOT_FOUND)
         except (HustlerAccessDenied, GoogleHustlerAccountConflict) as exc:
             return Response({"message": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+        if is_two_factor_enabled(user):
+            try:
+                challenge = create_two_factor_challenge(user, purpose="login")
+            except EmailVerificationConfigurationError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            except EmailVerificationDeliveryError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+            except ValueError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(challenge)
 
         try:
             pair = issue_token_pair(user)
@@ -465,6 +504,92 @@ class ResetPasswordView(GenericAPIView):
         return Response({"message": "Your password has been successfully reset."})
 
 
+class LoginTwoFactorVerifyView(GenericAPIView):
+    serializer_class = TwoFactorVerifySerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            _, user = verify_two_factor_challenge(
+                serializer.validated_data["challengeToken"],
+                serializer.validated_data["code"],
+                expected_purposes={"login"},
+            )
+        except TwoFactorExpiredError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_410_GONE)
+        except TwoFactorInvalidCodeError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not user.get("is_active", True) and not hustler_authentication_error(user):
+            return Response({"message": "This account is unavailable."}, status=status.HTTP_403_FORBIDDEN)
+        approval_error = hustler_authentication_error(user)
+        if approval_error:
+            return Response({"message": approval_error}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            pair = issue_token_pair(user)
+        except HustlerAccessDenied as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(
+            {
+                "user": public_user(user),
+                "token": pair["access"],
+                "access": pair["access"],
+                "refresh": pair["refresh"],
+                "tokenType": pair.get("token_type", "Bearer"),
+                "token_type": pair.get("token_type", "Bearer"),
+                "expiresIn": pair.get("expires_in", 0),
+            }
+        )
+
+
+class LoginTwoFactorResendView(GenericAPIView):
+    serializer_class = TwoFactorChallengeTokenSerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            challenge = resend_two_factor_challenge(
+                serializer.validated_data["challengeToken"],
+                expected_purposes={"login"},
+            )
+        except TwoFactorExpiredError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_410_GONE)
+        except EmailVerificationRateLimitError as exc:
+            return Response(
+                {"message": str(exc), "retryAfterSeconds": exc.retry_after_seconds},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except EmailVerificationConfigurationError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        except EmailVerificationDeliveryError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(challenge)
+
+
+class LoginTwoFactorCancelView(GenericAPIView):
+    serializer_class = TwoFactorChallengeTokenSerializer
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            cancel_two_factor_challenge(
+                serializer.validated_data["challengeToken"],
+                expected_purposes={"login"},
+            )
+        except TwoFactorExpiredError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_410_GONE)
+        return Response({"cancelled": True})
+
+
 class DashboardSessionView(GenericAPIView):
     serializer_class = DashboardSessionSerializer
     permission_classes = [IsAuthenticated]
@@ -538,6 +663,8 @@ def public_user(user):
             "isActive": getattr(user, "is_active", True),
             "username": getattr(user, "username", None),
             "collegeId": getattr(user, "college_id", None),
+            "twoFactorEnabled": getattr(user, "two_factor_enabled", False),
+            "twoFactorEnabledAt": getattr(user, "two_factor_enabled_at", None),
         }
     document.pop("password_hash", None)
     return {
@@ -553,4 +680,6 @@ def public_user(user):
         "approvalStatus": document.get("approvalStatus"),
         "isActive": document.get("isActive", document.get("is_active", True)),
         "collegeId": document.get("collegeId") or document.get("college_id"),
+        "twoFactorEnabled": document.get("twoFactorEnabled") is True,
+        "twoFactorEnabledAt": document.get("twoFactorEnabledAt"),
     }
