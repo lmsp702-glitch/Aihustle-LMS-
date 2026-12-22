@@ -204,11 +204,14 @@ def _generate_with_retries(client, model, prompt, config, max_retries=GEMINI_MAX
             _sleep_before_retry(attempt, model)
 
 
-def _generate_questions_with_gemini(data):
-    prompt = _build_interview_prompt(data)
-    schema = _response_schema(data["interviewType"], data["difficulty"])
-    max_output_tokens = min(8192, max(1024, data["questionCount"] * 260))
-
+def _call_gemini_structured(
+    prompt,
+    schema,
+    *,
+    max_output_tokens,
+    temperature=0.4,
+    log_label="generation",
+):
     client = genai.Client(
         api_key=settings.GEMINI_API_KEY,
         http_options=types.HttpOptions(
@@ -231,7 +234,7 @@ def _generate_questions_with_gemini(data):
             config = types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=schema,
-                temperature=0.4,
+                temperature=temperature,
                 max_output_tokens=max_output_tokens,
                 thinking_config=types.ThinkingConfig(
                     thinking_level=thinking_level,
@@ -247,12 +250,26 @@ def _generate_questions_with_gemini(data):
                 ):
                     raise
                 logger.warning(
-                    "Gemini mock interview generation is switching from model %s to fallback model %s.",
+                    "Gemini mock interview %s is switching from model %s to fallback model %s.",
+                    log_label,
                     model,
                     models[index + 1],
                 )
     finally:
         client.close()
+
+
+def _generate_questions_with_gemini(data):
+    prompt = _build_interview_prompt(data)
+    schema = _response_schema(data["interviewType"], data["difficulty"])
+    max_output_tokens = min(8192, max(1024, data["questionCount"] * 260))
+    return _call_gemini_structured(
+        prompt,
+        schema,
+        max_output_tokens=max_output_tokens,
+        temperature=0.4,
+        log_label="generation",
+    )
 
 
 def _validated_questions(response_text, data):
@@ -334,9 +351,30 @@ def _generation_error_response(exc):
     )
 
 
+def _format_iso_timestamp(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.isoformat()
+    return None
+
+
+def _sanitize_submitted_answers_dict(raw_answers):
+    if not isinstance(raw_answers, dict):
+        return {}
+    return {
+        str(key): value
+        for key, value in raw_answers.items()
+        if isinstance(value, str)
+    }
+
+
 def _public_session_payload(session_doc):
+    evaluation = session_doc.get("evaluation")
     return {
         "sessionId": str(session_doc["_id"]),
+        "status": session_doc.get("status", "ready"),
+        "completedAt": _format_iso_timestamp(session_doc.get("completedAt")),
         "questionCount": session_doc["questionCount"],
         "language": session_doc["language"],
         "setup": {
@@ -351,7 +389,333 @@ def _public_session_payload(session_doc):
             "interviewerGender": session_doc.get("interviewerGender", "female"),
         },
         "questions": session_doc.get("questions", []),
+        "submittedAnswers": _sanitize_submitted_answers_dict(session_doc.get("submittedAnswers")),
+        "hasEvaluation": isinstance(evaluation, dict),
     }
+
+
+def _public_results_payload(session_doc):
+    evaluation = session_doc.get("evaluation") or {}
+    return {
+        "sessionId": str(session_doc["_id"]),
+        "status": session_doc.get("status", "completed"),
+        "completedAt": _format_iso_timestamp(session_doc.get("completedAt")),
+        "evaluatedAt": _format_iso_timestamp(evaluation.get("evaluatedAt") or session_doc.get("completedAt")),
+        "language": session_doc.get("language", "en"),
+        "questionCount": session_doc.get("questionCount", len(session_doc.get("questions", []))),
+        "setup": {
+            "jobRole": session_doc.get("jobRole", ""),
+            "experience": session_doc.get("experience", ""),
+            "interviewType": session_doc.get("interviewType", ""),
+            "difficulty": session_doc.get("difficulty", ""),
+            "language": session_doc.get("language", "en"),
+            "duration": session_doc.get("duration", ""),
+            "answerMode": session_doc.get("answerMode", "text"),
+            "interviewerExperience": session_doc.get("interviewerExperience", "character"),
+            "interviewerGender": session_doc.get("interviewerGender", "female"),
+        },
+        "overallScore": evaluation.get("overallScore", 0),
+        "overallFeedback": evaluation.get("overallFeedback", ""),
+        "strengths": evaluation.get("strengths", []),
+        "areasForImprovement": evaluation.get("areasForImprovement", []),
+        "recommendations": evaluation.get("recommendations", []),
+        "questionEvaluations": evaluation.get("questionEvaluations", []),
+    }
+
+
+class MockInterviewSubmissionSerializer(serializers.Serializer):
+    answers = serializers.JSONField()
+
+    def validate_answers(self, value):
+        valid_ids = set(self.context.get("question_ids") or [])
+        if not valid_ids:
+            raise serializers.ValidationError("This interview session has no questions to evaluate.")
+
+        normalized = {}
+        if isinstance(value, dict):
+            items = list(value.items())
+        elif isinstance(value, list):
+            items = []
+            for entry in value:
+                if not isinstance(entry, dict) or "questionId" not in entry or "answer" not in entry:
+                    raise serializers.ValidationError(
+                        "Each answer entry must include questionId and answer."
+                    )
+                items.append((entry["questionId"], entry["answer"]))
+        else:
+            raise serializers.ValidationError("Provide answers as a mapping of questionId to response text.")
+
+        for question_id, answer_text in items:
+            if not isinstance(question_id, str) or question_id not in valid_ids:
+                raise serializers.ValidationError(f"Unknown interview question identifier: {question_id!r}.")
+            if not isinstance(answer_text, str):
+                raise serializers.ValidationError(f"Answer for {question_id} must be a text string.")
+            if len(answer_text) > 10000:
+                raise serializers.ValidationError(f"Answer for {question_id} exceeds the maximum length of 10,000 characters.")
+            normalized[question_id] = answer_text.strip()
+
+        ordered_answers = {
+            qid: normalized.get(qid, "")
+            for qid in self.context.get("question_ids", [])
+        }
+        if not any(ordered_answers.values()):
+            raise serializers.ValidationError(
+                "Please answer at least one interview question before completing the interview."
+            )
+        return ordered_answers
+
+
+def _evaluation_response_schema(question_ids):
+    return {
+        "type": "OBJECT",
+        "properties": {
+            "overallScore": {"type": "INTEGER"},
+            "overallFeedback": {"type": "STRING"},
+            "strengths": {
+                "type": "ARRAY",
+                "items": {"type": "STRING"},
+            },
+            "areasForImprovement": {
+                "type": "ARRAY",
+                "items": {"type": "STRING"},
+            },
+            "recommendations": {
+                "type": "ARRAY",
+                "items": {"type": "STRING"},
+            },
+            "questionEvaluations": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "questionId": {"type": "STRING", "enum": list(question_ids)},
+                        "score": {"type": "INTEGER"},
+                        "qualityAndRelevance": {"type": "STRING"},
+                        "technicalAccuracy": {"type": "STRING"},
+                        "detailedFeedback": {"type": "STRING"},
+                        "whatWasGood": {
+                            "type": "ARRAY",
+                            "items": {"type": "STRING"},
+                        },
+                        "whatCouldBeImproved": {
+                            "type": "ARRAY",
+                            "items": {"type": "STRING"},
+                        },
+                        "suggestedBetterAnswer": {"type": "STRING"},
+                    },
+                    "required": [
+                        "questionId",
+                        "score",
+                        "qualityAndRelevance",
+                        "technicalAccuracy",
+                        "detailedFeedback",
+                        "whatWasGood",
+                        "whatCouldBeImproved",
+                        "suggestedBetterAnswer",
+                    ],
+                },
+            },
+        },
+        "required": [
+            "overallScore",
+            "overallFeedback",
+            "strengths",
+            "areasForImprovement",
+            "recommendations",
+            "questionEvaluations",
+        ],
+    }
+
+
+def _build_evaluation_prompt(session_doc, submitted_answers):
+    language = session_doc.get("language", "en")
+    language_name = "French" if language == "fr" else "English"
+    experience = session_doc.get("experience", "fresher")
+    experience_text = _EXPERIENCE_DESCRIPTIONS.get(experience, experience)
+    questions = session_doc.get("questions", [])
+
+    qa_sections = []
+    for index, q in enumerate(questions, start=1):
+        qid = q["id"]
+        answer = submitted_answers.get(qid, "").strip()
+        answer_block = answer if answer else "[No answer provided]"
+        qa_sections.append(
+            f"Question {index} (id: {qid}, category: {q.get('category', 'mixed')}, focusArea: {q.get('focusArea', '')}):\n"
+            f"Prompt: {q.get('question', '')}\n"
+            f"Candidate Answer: {answer_block}"
+        )
+
+    qa_payload = "\n\n".join(qa_sections)
+    return (
+        "You are a senior hiring manager and technical interview evaluator reviewing a completed mock interview.\n"
+        f"Target job role: {session_doc.get('jobRole', '')}\n"
+        f"Candidate experience level: {experience_text}\n"
+        f"Interview type: {session_doc.get('interviewType', 'mixed')}\n"
+        f"Difficulty: {session_doc.get('difficulty', 'intermediate')}\n\n"
+        "Evaluation Rules:\n"
+        f"- Evaluate every single question ({len(questions)} total) and return one entry in 'questionEvaluations' per questionId.\n"
+        "- Score each answer from 0 to 100 based on accuracy, depth, relevance, and clarity for the target role and experience level.\n"
+        "- If a candidate answer is '[No answer provided]', give a score of 0, note clearly that no response was provided, and still provide helpful improvement guidance and a strong 'suggestedBetterAnswer'.\n"
+        "- Compute an overall interview score ('overallScore') from 0 to 100 consistent with the individual question performances.\n"
+        "- For every question provide: 'qualityAndRelevance', 'technicalAccuracy', 'detailedFeedback', non-empty 'whatWasGood' bullets, non-empty 'whatCouldBeImproved' bullets, and a realistic 'suggestedBetterAnswer'.\n"
+        "- Provide an executive 'overallFeedback' summary plus concise lists of 'strengths', 'areasForImprovement', and actionable 'recommendations'.\n"
+        f"- Write every single text field (feedback, assessments, lists, and suggested answers) in natural, professional {language_name}.\n\n"
+        f"Interview Transcript:\n{qa_payload}"
+    )
+
+
+def _evaluate_interview_with_gemini(session_doc, submitted_answers):
+    questions = session_doc.get("questions", [])
+    question_ids = [q["id"] for q in questions]
+    prompt = _build_evaluation_prompt(session_doc, submitted_answers)
+    schema = _evaluation_response_schema(question_ids)
+    max_output_tokens = min(16384, max(2048, len(questions) * 450 + 600))
+    return _call_gemini_structured(
+        prompt,
+        schema,
+        max_output_tokens=max_output_tokens,
+        temperature=0.3,
+        log_label="evaluation",
+    )
+
+
+def _validate_score(value, field_name):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 100:
+        raise ValueError(f"Gemini returned an invalid score for {field_name}.")
+    return value
+
+
+def _validate_non_empty_text(value, field_name, max_length=4000):
+    if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+        raise ValueError(f"Gemini returned invalid text for {field_name}.")
+    return value.strip()
+
+
+def _validate_string_list(value, field_name, max_items=8, max_length=600):
+    if not isinstance(value, list) or len(value) == 0 or len(value) > max_items:
+        raise ValueError(f"Gemini returned an invalid list for {field_name}.")
+    cleaned = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or len(item) > max_length:
+            raise ValueError(f"Gemini returned an invalid entry in {field_name}.")
+        cleaned.append(item.strip())
+    return cleaned
+
+
+def _validated_evaluation(response_text, session_doc, submitted_answers, evaluated_at):
+    try:
+        payload = json.loads(response_text)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Gemini returned invalid JSON evaluation output.") from exc
+
+    if not isinstance(payload, dict):
+        raise ValueError("Gemini returned a malformed evaluation object.")
+
+    overall_score = _validate_score(payload.get("overallScore"), "overallScore")
+    overall_feedback = _validate_non_empty_text(payload.get("overallFeedback"), "overallFeedback")
+    strengths = _validate_string_list(payload.get("strengths"), "strengths")
+    areas_for_improvement = _validate_string_list(payload.get("areasForImprovement"), "areasForImprovement")
+    recommendations = _validate_string_list(payload.get("recommendations"), "recommendations")
+
+    questions = session_doc.get("questions", [])
+    raw_evaluations = payload.get("questionEvaluations")
+    if not isinstance(raw_evaluations, list) or len(raw_evaluations) != len(questions):
+        raise ValueError("Gemini returned an unexpected number of question evaluations.")
+
+    by_question_id = {}
+    expected_ids = {q["id"] for q in questions}
+    for entry in raw_evaluations:
+        if not isinstance(entry, dict):
+            raise ValueError("Gemini returned an invalid question evaluation entry.")
+        qid = entry.get("questionId")
+        if not isinstance(qid, str) or qid not in expected_ids or qid in by_question_id:
+            raise ValueError("Gemini returned mismatched or duplicate questionId entries.")
+        by_question_id[qid] = {
+            "score": _validate_score(entry.get("score"), f"{qid}.score"),
+            "qualityAndRelevance": _validate_non_empty_text(
+                entry.get("qualityAndRelevance"),
+                f"{qid}.qualityAndRelevance",
+                max_length=1500,
+            ),
+            "technicalAccuracy": _validate_non_empty_text(
+                entry.get("technicalAccuracy"),
+                f"{qid}.technicalAccuracy",
+                max_length=1500,
+            ),
+            "detailedFeedback": _validate_non_empty_text(
+                entry.get("detailedFeedback"),
+                f"{qid}.detailedFeedback",
+                max_length=2500,
+            ),
+            "whatWasGood": _validate_string_list(entry.get("whatWasGood"), f"{qid}.whatWasGood"),
+            "whatCouldBeImproved": _validate_string_list(
+                entry.get("whatCouldBeImproved"),
+                f"{qid}.whatCouldBeImproved",
+            ),
+            "suggestedBetterAnswer": _validate_non_empty_text(
+                entry.get("suggestedBetterAnswer"),
+                f"{qid}.suggestedBetterAnswer",
+                max_length=3500,
+            ),
+        }
+
+    ordered_evaluations = []
+    for index, q in enumerate(questions):
+        qid = q["id"]
+        eval_item = by_question_id[qid]
+        ordered_evaluations.append({
+            "questionId": qid,
+            "order": q.get("order", index + 1),
+            "question": q.get("question", ""),
+            "category": q.get("category", ""),
+            "difficulty": q.get("difficulty", ""),
+            "focusArea": q.get("focusArea", ""),
+            "submittedAnswer": submitted_answers.get(qid, ""),
+            **eval_item,
+        })
+
+    return {
+        "overallScore": overall_score,
+        "overallFeedback": overall_feedback,
+        "strengths": strengths,
+        "areasForImprovement": areas_for_improvement,
+        "recommendations": recommendations,
+        "questionEvaluations": ordered_evaluations,
+        "evaluatedAt": evaluated_at,
+    }
+
+
+def _evaluation_error_response(exc):
+    error_code = getattr(exc, "code", None)
+    if error_code == 429:
+        return Response(
+            {"message": "AI evaluation quota or rate limit was reached. Your answers are saved; please try again shortly."},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+    if error_code == 504 or isinstance(exc, (TimeoutException, TimeoutError)):
+        return Response(
+            {"message": "Interview evaluation timed out. Your answers are saved; please try again."},
+            status=status.HTTP_504_GATEWAY_TIMEOUT,
+        )
+    if error_code in {500, 502, 503} or isinstance(exc, NetworkError):
+        return Response(
+            {"message": "The AI evaluation service is temporarily unavailable. Your answers are saved; please try again shortly."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    if error_code in {401, 403}:
+        return Response(
+            {"message": "AI service credentials could not be verified on the server."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    if isinstance(exc, ValueError):
+        return Response(
+            {"message": "AI returned invalid evaluation output. Your answers are saved; please try again."},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    return Response(
+        {"message": "Interview answers could not be evaluated right now. Your answers are saved; please try again."},
+        status=status.HTTP_502_BAD_GATEWAY,
+    )
 
 
 class MockInterviewQuestionGenerationView(StudentAPIView):
@@ -413,30 +777,211 @@ class MockInterviewQuestionGenerationView(StudentAPIView):
         return Response(_public_session_payload(session_doc), status=status.HTTP_201_CREATED)
 
 
+def _load_owned_session(request, session_id):
+    try:
+        object_id = ObjectId(str(session_id))
+    except (InvalidId, TypeError):
+        return None, Response(
+            {"message": "Mock interview session not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    try:
+        session_doc = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).find_one(
+            {"_id": object_id, "studentId": str(request.user.id)}
+        )
+    except PyMongoError:
+        logger.exception("Could not load mock interview session.")
+        return None, Response(
+            {"message": "Could not load your mock interview session right now."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if session_doc is None:
+        return None, Response(
+            {"message": "Mock interview session not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return session_doc, None
+
+
 class MockInterviewSessionDetailView(StudentAPIView):
     def get(self, request, session_id):
-        try:
-            object_id = ObjectId(str(session_id))
-        except (InvalidId, TypeError):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+        return Response(_public_session_payload(session_doc), status=status.HTTP_200_OK)
+
+
+class MockInterviewSessionSubmitView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+
+        if session_doc.get("status") == "completed" and isinstance(session_doc.get("evaluation"), dict):
             return Response(
-                {"message": "Mock interview session not found."},
-                status=status.HTTP_404_NOT_FOUND,
+                {
+                    "message": "This mock interview has already been completed and evaluated.",
+                    "alreadyCompleted": True,
+                    "sessionId": str(session_doc["_id"]),
+                    "results": _public_results_payload(session_doc),
+                },
+                status=status.HTTP_409_CONFLICT,
             )
 
+        questions = session_doc.get("questions") or []
+        question_ids = [item.get("id") for item in questions if isinstance(item, dict) and item.get("id")]
+        serializer = MockInterviewSubmissionSerializer(
+            data=request.data,
+            context={"question_ids": question_ids},
+        )
+        if not serializer.is_valid():
+            first_error = "Please provide valid answers for your mock interview."
+            for err_value in serializer.errors.values():
+                if isinstance(err_value, list) and err_value:
+                    first_error = str(err_value[0])
+                    break
+                if isinstance(err_value, str) and err_value.strip():
+                    first_error = err_value.strip()
+                    break
+            return Response(
+                {"message": first_error, "errors": serializer.errors},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        submitted_answers = serializer.validated_data["answers"]
+
+        now = datetime.now(timezone.utc)
+        sessions_collection = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION)
         try:
-            session_doc = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).find_one(
-                {"_id": object_id, "studentId": str(request.user.id)}
+            save_answers_result = sessions_collection.update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": {"$ne": "completed"},
+                },
+                {
+                    "$set": {
+                        "submittedAnswers": submitted_answers,
+                        "answersSubmittedAt": now,
+                        "updatedAt": now,
+                    }
+                },
             )
         except PyMongoError:
-            logger.exception("Could not load mock interview session.")
+            logger.exception("Could not save submitted mock interview answers.")
             return Response(
-                {"message": "Could not load your mock interview session right now."},
+                {"message": "Could not save your interview answers right now. Please try again."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        if session_doc is None:
+        if getattr(save_answers_result, "matched_count", 0) == 0:
+            latest_doc, latest_err = _load_owned_session(request, session_id)
+            if latest_err is not None:
+                return latest_err
+            if latest_doc.get("status") == "completed" and isinstance(latest_doc.get("evaluation"), dict):
+                return Response(
+                    {
+                        "message": "This mock interview has already been completed and evaluated.",
+                        "alreadyCompleted": True,
+                        "sessionId": str(latest_doc["_id"]),
+                        "results": _public_results_payload(latest_doc),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+        if not settings.GEMINI_API_KEY:
+            try:
+                sessions_collection.update_one(
+                    {"_id": session_doc["_id"], "studentId": str(request.user.id)},
+                    {"$set": {"status": "evaluation_failed", "updatedAt": datetime.now(timezone.utc)}},
+                )
+            except PyMongoError:
+                logger.warning("Could not update evaluation_failed status on missing Gemini API key.")
             return Response(
-                {"message": "Mock interview session not found."},
-                status=status.HTTP_404_NOT_FOUND,
+                {"message": "AI mock interview evaluation is not configured. Set GEMINI_API_KEY on the server."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        return Response(_public_session_payload(session_doc), status=status.HTTP_200_OK)
+
+        try:
+            response_text, model_used = _evaluate_interview_with_gemini(session_doc, submitted_answers)
+            evaluated_at = datetime.now(timezone.utc)
+            evaluation = _validated_evaluation(response_text, session_doc, submitted_answers, evaluated_at)
+        except Exception as exc:
+            error_code = getattr(exc, "code", None)
+            logger.warning(
+                "Gemini mock interview evaluation failed (type=%s, code=%s).",
+                type(exc).__name__,
+                error_code if isinstance(error_code, int) else "unavailable",
+            )
+            try:
+                sessions_collection.update_one(
+                    {
+                        "_id": session_doc["_id"],
+                        "studentId": str(request.user.id),
+                        "status": {"$ne": "completed"},
+                    },
+                    {"$set": {"status": "evaluation_failed", "updatedAt": datetime.now(timezone.utc)}},
+                )
+            except PyMongoError:
+                logger.warning("Could not record evaluation_failed status after Gemini error.")
+            return _evaluation_error_response(exc)
+
+        completed_updates = {
+            "submittedAnswers": submitted_answers,
+            "evaluation": evaluation,
+            "evaluationModel": model_used,
+            "status": "completed",
+            "completedAt": evaluated_at,
+            "updatedAt": evaluated_at,
+        }
+        try:
+            complete_result = sessions_collection.update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": {"$ne": "completed"},
+                },
+                {"$set": completed_updates},
+            )
+        except PyMongoError:
+            logger.exception("Could not persist mock interview evaluation.")
+            return Response(
+                {"message": "Your answers are saved, but the evaluation results could not be saved. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if getattr(complete_result, "matched_count", 0) == 0:
+            latest_doc, latest_err = _load_owned_session(request, session_id)
+            if latest_err is not None:
+                return latest_err
+            if latest_doc.get("status") == "completed" and isinstance(latest_doc.get("evaluation"), dict):
+                return Response(
+                    {
+                        "message": "This mock interview has already been completed and evaluated.",
+                        "alreadyCompleted": True,
+                        "sessionId": str(latest_doc["_id"]),
+                        "results": _public_results_payload(latest_doc),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+        updated_doc = {**session_doc, **completed_updates}
+        return Response(_public_results_payload(updated_doc), status=status.HTTP_200_OK)
+
+
+class MockInterviewResultsView(StudentAPIView):
+    def get(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+
+        if session_doc.get("status") != "completed" or not isinstance(session_doc.get("evaluation"), dict):
+            return Response(
+                {"message": "Mock interview results are not available yet because the interview has not been completed."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        return Response(_public_results_payload(session_doc), status=status.HTTP_200_OK)

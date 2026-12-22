@@ -54,6 +54,7 @@ import MockInterviewDashboard from './MockInterviewDashboard.jsx'
 import MockInterviewSetup from './MockInterviewSetup.jsx'
 import MockInterviewReview from './MockInterviewReview.jsx'
 import MockInterviewSession from './MockInterviewSession.jsx'
+import MockInterviewResults from './MockInterviewResults.jsx'
 import './StudentDashboard.css'
 
 const studentCertificateCache = new Map()
@@ -9335,6 +9336,7 @@ function StudentDashboardInner({
               <Route path="/student/mock-interview/setup" element={<MockInterviewSetup />} />
               <Route path="/student/mock-interview/review" element={<MockInterviewReview onLogout={onLogout} />} />
               <Route path="/student/mock-interview/session" element={<MockInterviewSession onLogout={onLogout} />} />
+              <Route path="/student/mock-interview/results" element={<MockInterviewResults onLogout={onLogout} />} />
               <Route path="/student/certificates" element={
                 <StudentCertificatesPage onLogout={onLogout} />
               } />

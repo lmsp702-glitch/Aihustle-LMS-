@@ -136,6 +136,7 @@ test('every static t(key) call in translated student components exists in en and
     new URL('../MockInterviewSetup.jsx', import.meta.url),
     new URL('../MockInterviewReview.jsx', import.meta.url),
     new URL('../MockInterviewSession.jsx', import.meta.url),
+    new URL('../MockInterviewResults.jsx', import.meta.url),
   ]
   const keyPattern = /\bt\(\s*['"]([a-zA-Z0-9_.-]+)['"]/g
   const missing = []
@@ -326,4 +327,22 @@ test('MockInterviewReview wires authenticated Gemini question generation and nav
   assert.match(sessionSource, /readMockInterviewDraftAnswers/)
   assert.match(sessionSource, /saveMockInterviewDraftAnswers/)
   assert.match(sessionSource, /querySessionId/)
+})
+
+test('MockInterviewSession submits answers for evaluation and MockInterviewResults fetches saved results', () => {
+  const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
+  const resultsSource = fs.readFileSync(new URL('../MockInterviewResults.jsx', import.meta.url), 'utf8')
+  const dashboardSource = fs.readFileSync(new URL('../StudentDashboard.jsx', import.meta.url), 'utf8')
+
+  assert.match(sessionSource, /\/submit/)
+  assert.match(sessionSource, /isSubmitting/)
+  assert.match(sessionSource, /submitError/)
+  assert.match(sessionSource, /alreadyCompleted/)
+  assert.match(sessionSource, /\/student\/mock-interview\/results\?sessionId=/)
+  assert.match(resultsSource, /\/mock-interviews\/sessions\/.*\/results/)
+  assert.match(resultsSource, /overallScore/)
+  assert.match(resultsSource, /questionEvaluations/)
+  assert.match(resultsSource, /suggestedBetterAnswer/)
+  assert.match(dashboardSource, /path="\/student\/mock-interview\/results"/)
+  assert.match(dashboardSource, /<MockInterviewResults\s+onLogout=\{onLogout\}\s*\/>/)
 })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
@@ -52,6 +52,7 @@ function InterviewerAvatar({ gender }) {
 }
 
 export default function MockInterviewSession({ onLogout }) {
+  const navigate = useNavigate()
   const { t } = useOptionalStudentLanguage()
   const [searchParams] = useSearchParams()
   const querySessionId = (searchParams.get('sessionId') || '').trim()
@@ -68,9 +69,13 @@ export default function MockInterviewSession({ onLogout }) {
   const [showFollowUp, setShowFollowUp] = useState(false)
   const [draftState, setDraftState] = useState(() => ({
     sessionId: session?.sessionId || '',
-    answers: readMockInterviewDraftAnswers(session?.sessionId),
+    answers: {
+      ...(session?.submittedAnswers || {}),
+      ...readMockInterviewDraftAnswers(session?.sessionId),
+    },
   }))
-  const [isCompleted, setIsCompleted] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   const [isListening, setIsListening] = useState(false)
   const recognitionRef = useRef(null)
 
@@ -125,13 +130,15 @@ export default function MockInterviewSession({ onLogout }) {
       }
       saveMockInterviewSession(result)
       setSession(result)
+      const localDrafts = readMockInterviewDraftAnswers(result.sessionId)
+      const mergedDrafts = { ...(result.submittedAnswers || {}), ...localDrafts }
       setDraftState({
         sessionId: result.sessionId,
-        answers: readMockInterviewDraftAnswers(result.sessionId),
+        answers: mergedDrafts,
       })
       setCurrentIndex(0)
       setShowFollowUp(false)
-      setIsCompleted(false)
+      setSubmitError('')
     } catch (loadErr) {
       if (loadErr?.name === 'AbortError' || signal?.aborted) return
       setError(
@@ -156,11 +163,14 @@ export default function MockInterviewSession({ onLogout }) {
       setSession(cached)
       setDraftState({
         sessionId: cached.sessionId,
-        answers: readMockInterviewDraftAnswers(cached.sessionId),
+        answers: {
+          ...(cached.submittedAnswers || {}),
+          ...readMockInterviewDraftAnswers(cached.sessionId),
+        },
       })
       setCurrentIndex(0)
       setShowFollowUp(false)
-      setIsCompleted(false)
+      setSubmitError('')
       setError('')
       setIsLoading(false)
       return undefined
@@ -171,7 +181,7 @@ export default function MockInterviewSession({ onLogout }) {
     setDraftState({ sessionId: '', answers: {} })
     setCurrentIndex(0)
     setShowFollowUp(false)
-    setIsCompleted(false)
+    setSubmitError('')
 
     const controller = new AbortController()
     loadSessionById(querySessionId, { signal: controller.signal })
@@ -188,14 +198,16 @@ export default function MockInterviewSession({ onLogout }) {
   }, [])
 
   function selectQuestion(nextIndex) {
+    if (isSubmitting) return
     stopVoiceInput()
     setShowFollowUp(false)
-    setIsCompleted(false)
+    setSubmitError('')
     setCurrentIndex(nextIndex)
   }
 
   function updateDraftAnswer(sessionId, questionId, nextValue) {
-    if (!sessionId || !questionId) return
+    if (!sessionId || !questionId || isSubmitting) return
+    setSubmitError('')
     setDraftState((current) => {
       if (current.sessionId !== sessionId) return current
       return {
@@ -257,6 +269,95 @@ export default function MockInterviewSession({ onLogout }) {
   const setup = session?.setup || {}
   const draftAnswers = draftState.sessionId === session?.sessionId ? draftState.answers : {}
   const answeredCount = questions.filter((item) => Boolean(draftAnswers[item.id]?.trim())).length
+  const isAlreadyCompleted = session?.status === 'completed' && Boolean(session?.hasEvaluation)
+
+  async function completeInterview() {
+    if (!session?.sessionId || isSubmitting) return
+    if (isAlreadyCompleted) {
+      navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`)
+      return
+    }
+    if (answeredCount === 0) {
+      setSubmitError(t('mockInterview.session.emptyAnswersError'))
+      return
+    }
+
+    let auth = null
+    try {
+      const savedAuth = sessionStorage.getItem('lms.auth')
+      auth = savedAuth ? JSON.parse(savedAuth) : null
+    } catch {
+      auth = null
+    }
+    if (typeof auth?.token !== 'string' || !auth.token) {
+      onLogout?.()
+      setSubmitError(t('mockInterview.sessionEnded'))
+      return
+    }
+
+    stopVoiceInput()
+    setIsSubmitting(true)
+    setSubmitError('')
+
+    const answersPayload = {}
+    for (const item of questions) {
+      answersPayload[item.id] = typeof draftAnswers[item.id] === 'string' ? draftAnswers[item.id] : ''
+    }
+
+    try {
+      const response = await fetchWithAuth(
+        `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(session.sessionId)}/submit`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${auth.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ answers: answersPayload }),
+        },
+        API_BASE_URL,
+        auth.token,
+      )
+      const result = await response.json().catch(() => ({}))
+      if (isInvalidSessionResponse(response, result)) {
+        onLogout?.()
+        throw new Error(t('mockInterview.sessionEnded'))
+      }
+      if (response.status === 409 && result?.alreadyCompleted) {
+        const completedSession = {
+          ...session,
+          status: 'completed',
+          hasEvaluation: true,
+        }
+        saveMockInterviewSession(completedSession)
+        setSession(completedSession)
+        navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`, { replace: true })
+        return
+      }
+      if (!response.ok) {
+        throw new Error(result.message || t('mockInterview.session.submitErrorFallback'))
+      }
+
+      const completedSession = {
+        ...session,
+        status: 'completed',
+        hasEvaluation: true,
+        completedAt: result.completedAt || null,
+        submittedAnswers: answersPayload,
+      }
+      saveMockInterviewSession(completedSession)
+      setSession(completedSession)
+      navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`)
+    } catch (submitErr) {
+      setSubmitError(
+        submitErr instanceof Error && submitErr.message
+          ? submitErr.message
+          : t('mockInterview.session.submitErrorFallback'),
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
 
   return (
     <div className="mock-session">
@@ -394,6 +495,7 @@ export default function MockInterviewSession({ onLogout }) {
               <textarea
                 id={`mock-answer-${currentQuestion.id}`}
                 rows={6}
+                disabled={isSubmitting || isAlreadyCompleted}
                 value={draftAnswers[currentQuestion.id] || ''}
                 onChange={(event) => updateDraftAnswer(session.sessionId, currentQuestion.id, event.currentTarget.value)}
                 placeholder={setup.answerMode === 'voice'
@@ -402,23 +504,34 @@ export default function MockInterviewSession({ onLogout }) {
               />
             </div>
 
-            {isCompleted && (
+            {isAlreadyCompleted && (
               <div className="mock-session__completed" role="status">
                 <strong>{t('mockInterview.session.completedTitle')}</strong>
-                <p>
-                  {t('mockInterview.session.completedSummary', {
-                    total: questions.length,
-                    answered: answeredCount,
-                  })}
-                </p>
+                <p>{t('mockInterview.session.alreadyCompletedNotice')}</p>
                 <div className="mock-session__completed-actions">
-                  <Link className="mock-session__btn mock-session__btn--secondary" to="/student/mock-interview">
-                    {t('mockInterview.session.backToDashboard')}
+                  <Link
+                    className="mock-session__btn mock-session__btn--primary"
+                    to={`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`}
+                  >
+                    {t('mockInterview.session.viewResultsButton')}
                   </Link>
-                  <Link className="mock-session__btn mock-session__btn--primary" to="/student/mock-interview/setup">
+                  <Link className="mock-session__btn mock-session__btn--secondary" to="/student/mock-interview/setup">
                     {t('mockInterview.session.startNewSetup')}
                   </Link>
                 </div>
+              </div>
+            )}
+
+            {isSubmitting && (
+              <div className="mock-session__submit-status" role="status" aria-live="polite">
+                <span className="student-spinner" aria-hidden="true" />
+                <span>{t('mockInterview.session.evaluatingBanner')}</span>
+              </div>
+            )}
+
+            {submitError && (
+              <div className="mock-session__submit-error" role="alert">
+                <p>{submitError}</p>
               </div>
             )}
 
@@ -427,17 +540,26 @@ export default function MockInterviewSession({ onLogout }) {
                 type="button"
                 className="mock-session__btn mock-session__btn--secondary"
                 onClick={() => selectQuestion(Math.max(0, currentIndex - 1))}
-                disabled={currentIndex === 0}
+                disabled={currentIndex === 0 || isSubmitting}
               >
                 <SessionIcon name="arrowLeft" size={16} />
                 {t('mockInterview.session.previousQuestion')}
               </button>
 
-              {currentIndex + 1 < questions.length ? (
+              {isAlreadyCompleted ? (
+                <Link
+                  className="mock-session__btn mock-session__btn--primary"
+                  to={`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`}
+                >
+                  <SessionIcon name="check" size={16} />
+                  {t('mockInterview.session.viewResultsButton')}
+                </Link>
+              ) : currentIndex + 1 < questions.length ? (
                 <button
                   type="button"
                   className="mock-session__btn mock-session__btn--primary"
                   onClick={() => selectQuestion(currentIndex + 1)}
+                  disabled={isSubmitting}
                 >
                   {t('mockInterview.session.nextQuestion')}
                   <SessionIcon name="arrowRight" size={16} />
@@ -446,13 +568,13 @@ export default function MockInterviewSession({ onLogout }) {
                 <button
                   type="button"
                   className="mock-session__btn mock-session__btn--primary"
-                  onClick={() => {
-                    stopVoiceInput()
-                    setIsCompleted(true)
-                  }}
+                  onClick={completeInterview}
+                  disabled={isSubmitting}
                 >
                   <SessionIcon name="check" size={16} />
-                  {t('mockInterview.session.completeSession')}
+                  {isSubmitting
+                    ? t('mockInterview.session.evaluatingButton')
+                    : t('mockInterview.session.completeInterview')}
                 </button>
               )}
             </footer>

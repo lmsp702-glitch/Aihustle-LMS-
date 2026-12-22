@@ -304,6 +304,34 @@
   gap: 10px;
 }
 
+.mock-session__submit-status,
+.mock-session__submit-error {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mock-session__submit-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #d5c8eb;
+  background: #f8f4fd;
+  color: #5b308e;
+}
+
+.mock-session__submit-error {
+  border: 1px solid #e2b9b3;
+  background: #fcf1ef;
+  color: #8d352d;
+}
+
+.mock-session__submit-error p {
+  margin: 0;
+}
+
 .mock-session__nav {
   display: flex;
   justify-content: space-between;

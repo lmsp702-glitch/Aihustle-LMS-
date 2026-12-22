@@ -3,6 +3,21 @@ export const MOCK_INTERVIEW_REVIEW_STORAGE_KEY = 'lms.mock-interview-review'
 export const MOCK_INTERVIEW_SESSION_STORAGE_KEY = 'lms.mock-interview-session'
 export const MOCK_INTERVIEW_DRAFTS_STORAGE_PREFIX = 'lms.mock-interview-drafts:'
 
+export const MOCK_INTERVIEW_ROLE_TRANSLATION_KEYS = {
+  'Frontend Developer': 'mockInterview.setup.roles.frontendDeveloper',
+  'Backend Developer': 'mockInterview.setup.roles.backendDeveloper',
+  'Full Stack Developer': 'mockInterview.setup.roles.fullStackDeveloper',
+  'Mobile App Developer': 'mockInterview.setup.roles.mobileAppDeveloper',
+  'Python Developer': 'mockInterview.setup.roles.pythonDeveloper',
+  'Java Developer': 'mockInterview.setup.roles.javaDeveloper',
+  'Data Analyst': 'mockInterview.setup.roles.dataAnalyst',
+  'UI/UX Designer': 'mockInterview.setup.roles.uiUxDesigner',
+  'DevOps Engineer': 'mockInterview.setup.roles.devOpsEngineer',
+  'Software Tester / QA': 'mockInterview.setup.roles.softwareTesterQa',
+  'Product Manager': 'mockInterview.setup.roles.productManager',
+  'Other (Specify)': 'mockInterview.setup.roles.otherSpecify',
+}
+
 export const MOCK_INTERVIEW_DURATION_QUESTION_COUNTS = {
   10: 6,
   15: 10,

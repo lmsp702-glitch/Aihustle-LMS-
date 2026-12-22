@@ -2,7 +2,9 @@ from django.urls import path
 
 from student_api.mock_interview_views import (
     MockInterviewQuestionGenerationView,
+    MockInterviewResultsView,
     MockInterviewSessionDetailView,
+    MockInterviewSessionSubmitView,
 )
 from student_api.views import (
     CourseLearningContentView,
@@ -137,5 +139,15 @@ urlpatterns = [
         "mock-interviews/sessions/<str:session_id>",
         MockInterviewSessionDetailView.as_view(),
         name="mock-interview-session-detail",
+    ),
+    path(
+        "mock-interviews/sessions/<str:session_id>/submit",
+        MockInterviewSessionSubmitView.as_view(),
+        name="mock-interview-session-submit",
+    ),
+    path(
+        "mock-interviews/sessions/<str:session_id>/results",
+        MockInterviewResultsView.as_view(),
+        name="mock-interview-session-results",
     ),
 ]

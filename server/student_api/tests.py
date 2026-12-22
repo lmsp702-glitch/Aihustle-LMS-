@@ -3971,6 +3971,23 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
                     return None
                 return dict(doc)
 
+            def update_one(self, query, update):
+                doc = sessions_store.get(query.get("_id"))
+                if doc is None:
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                if "studentId" in query and doc.get("studentId") != query["studentId"]:
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                status_filter = query.get("status")
+                if isinstance(status_filter, dict) and "$ne" in status_filter:
+                    if doc.get("status") == status_filter["$ne"]:
+                        return SimpleNamespace(matched_count=0, modified_count=0)
+                elif status_filter is not None and doc.get("status") != status_filter:
+                    return SimpleNamespace(matched_count=0, modified_count=0)
+                updates = update.get("$set", {}) if isinstance(update, dict) else {}
+                updated_doc = {**doc, **updates}
+                sessions_store[doc["_id"]] = updated_doc
+                return SimpleNamespace(matched_count=1, modified_count=1)
+
         if name == "users":
             return FakeUsers()
         if name == "mock_interview_sessions":
@@ -4228,3 +4245,257 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         self.assertEqual(explicit_res.status_code, 201)
         self.assertEqual(explicit_res.json()["questionCount"], 4)
         self.assertEqual(len(explicit_res.json()["questions"]), 4)
+
+    @staticmethod
+    def _mock_evaluation_payload(question_ids, *, overall_score=84, language="en"):
+        import json as _json
+
+        is_fr = language == "fr"
+        return _json.dumps({
+            "overallScore": overall_score,
+            "overallFeedback": (
+                "Excellente maîtrise technique avec des exemples précis."
+                if is_fr
+                else "Strong overall performance with clear architectural reasoning."
+            ),
+            "strengths": [
+                "Explication structurée" if is_fr else "Clear structured communication",
+                "Bonne compréhension des API" if is_fr else "Solid API design tradeoffs",
+            ],
+            "areasForImprovement": [
+                "Détailler la gestion d'erreurs" if is_fr else "Add deeper failure-mode metrics",
+            ],
+            "recommendations": [
+                "Quantifier les résultats obtenus" if is_fr else "Use measurable production metrics in examples",
+            ],
+            "questionEvaluations": [
+                {
+                    "questionId": qid,
+                    "score": max(0, min(100, overall_score - (idx * 3))),
+                    "qualityAndRelevance": (
+                        "Réponse pertinente et bien structurée."
+                        if is_fr
+                        else "Relevant, focused, and clearly structured answer."
+                    ),
+                    "technicalAccuracy": (
+                        "Concepts techniques exacts."
+                        if is_fr
+                        else "Technically accurate explanation with solid fundamentals."
+                    ),
+                    "detailedFeedback": (
+                        f"Bonne réponse pour {qid}, pensez à préciser les cas limites."
+                        if is_fr
+                        else f"Strong response for {qid}; expand on edge-case mitigation."
+                    ),
+                    "whatWasGood": [
+                        "Exemple concret" if is_fr else "Concrete real-world example",
+                    ],
+                    "whatCouldBeImproved": [
+                        "Mentionner la observabilité" if is_fr else "Cover monitoring and rollback criteria",
+                    ],
+                    "suggestedBetterAnswer": (
+                        "Commencez par le contexte, puis détaillez la solution et l'impact mesuré."
+                        if is_fr
+                        else "Frame the constraint first, explain the architecture decision, and close with measured outcomes."
+                    ),
+                }
+                for idx, qid in enumerate(question_ids)
+            ],
+        })
+
+    def _create_sample_session(self, count=2, language="en"):
+        from django.test import override_settings
+
+        gen_client = MagicMock()
+        gen_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_gemini_payload(count, interview_type="mixed", difficulty="intermediate", language=language)
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=gen_client),
+        ):
+            res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Backend Developer",
+                    "experience": "mid",
+                    "interviewType": "mixed",
+                    "difficulty": "intermediate",
+                    "language": language,
+                    "questionCount": count,
+                },
+                format="json",
+            )
+        self.assertEqual(res.status_code, 201)
+        return res.json()
+
+    def test_submit_evaluates_saves_results_and_prevents_duplicates(self):
+        from django.test import override_settings
+
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        question_ids = [q["id"] for q in session["questions"]]
+
+        # Unauthenticated requests are rejected.
+        anon = APIClient()
+        self.assertEqual(
+            anon.post(
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": {"q-1": "Answer"}},
+                format="json",
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
+            anon.get(f"/api/mock-interviews/sessions/{session_id}/results").status_code,
+            401,
+        )
+
+        # Results are not ready before submission.
+        pending_res = self._request("get", f"/api/mock-interviews/sessions/{session_id}/results")
+        self.assertEqual(pending_res.status_code, 409)
+
+        # Another student cannot submit or read results for someone else's session.
+        other_token = jwt.encode(
+            {"sub": str(self.other_user_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        other_client = APIClient()
+        other_client.credentials(HTTP_AUTHORIZATION=f"Bearer {other_token}")
+        other_user = {**self.user_document, "_id": self.other_user_id}
+        with (
+            patch("authentication.jwt.collection", return_value=SimpleNamespace(find_one=lambda q: other_user)),
+            patch("student_api.mock_interview_views.collection", side_effect=self._collections),
+        ):
+            self.assertEqual(
+                other_client.post(
+                    f"/api/mock-interviews/sessions/{session_id}/submit",
+                    {"answers": {"q-1": "Trying another user's session"}},
+                    format="json",
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                other_client.get(f"/api/mock-interviews/sessions/{session_id}/results").status_code,
+                404,
+            )
+
+        # Valid submission triggers Gemini evaluation, saves in MongoDB, and returns results.
+        eval_client = MagicMock()
+        eval_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_evaluation_payload(question_ids, overall_score=86, language="en")
+        )
+        submitted_answers = {
+            "q-1": "I design stateless REST services with idempotency keys and connection pooling.",
+            "q-2": "During an outage I coordinated rollback, added circuit breakers, and wrote a postmortem.",
+        }
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=eval_client),
+        ):
+            submit_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": submitted_answers},
+                format="json",
+            )
+
+        self.assertEqual(submit_res.status_code, 200)
+        body = submit_res.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["overallScore"], 86)
+        self.assertEqual(len(body["questionEvaluations"]), 2)
+        self.assertEqual(body["questionEvaluations"][0]["submittedAnswer"], submitted_answers["q-1"])
+        self.assertEqual(body["questionEvaluations"][1]["submittedAnswer"], submitted_answers["q-2"])
+        self.assertTrue(body["completedAt"])
+
+        # Saved results can be retrieved repeatedly via GET .../results.
+        fetched_res = self._request("get", f"/api/mock-interviews/sessions/{session_id}/results")
+        self.assertEqual(fetched_res.status_code, 200)
+        self.assertEqual(fetched_res.json()["overallScore"], 86)
+        self.assertEqual(len(fetched_res.json()["questionEvaluations"]), 2)
+
+        # Duplicate submission is rejected without calling Gemini again.
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch("student_api.mock_interview_views.genai.Client") as duplicate_client_cls,
+        ):
+            dup_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": submitted_answers},
+                format="json",
+            )
+        self.assertEqual(dup_res.status_code, 409)
+        self.assertTrue(dup_res.json()["alreadyCompleted"])
+        duplicate_client_cls.assert_not_called()
+
+    def test_submit_validates_invalid_answers_and_preserves_answers_on_gemini_failure(self):
+        from django.test import override_settings
+
+        session = self._create_sample_session(count=2, language="fr")
+        session_id = session["sessionId"]
+        question_ids = [q["id"] for q in session["questions"]]
+
+        # Missing/empty/unknown answers fail cleanly with 400.
+        for bad_payload in [
+            {},
+            {"answers": "not-a-dict"},
+            {"answers": {"q-1": "   ", "q-2": ""}},
+            {"answers": {"unknown-q": "Valid text"}},
+            {"answers": {"q-1": 12345}},
+        ]:
+            bad_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                bad_payload,
+                format="json",
+            )
+            self.assertEqual(bad_res.status_code, 400)
+            self.assertIn("message", bad_res.json())
+
+        # Gemini invalid JSON failure preserves submitted answers in MongoDB for retry.
+        failing_client = MagicMock()
+        failing_client.models.generate_content.return_value = SimpleNamespace(text="{invalid")
+        answers = {"q-1": "J'utilise des index composés sur MongoDB et des tests d'intégration.", "q-2": ""}
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=failing_client),
+        ):
+            fail_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": answers},
+                format="json",
+            )
+        self.assertEqual(fail_res.status_code, 502)
+
+        # Verify session endpoint returns the preserved answers and non-completed status.
+        reloaded = self._request("get", f"/api/mock-interviews/sessions/{session_id}")
+        self.assertEqual(reloaded.status_code, 200)
+        self.assertEqual(reloaded.json()["status"], "evaluation_failed")
+        self.assertEqual(reloaded.json()["submittedAnswers"]["q-1"], answers["q-1"])
+        self.assertFalse(reloaded.json()["hasEvaluation"])
+
+        # Retry succeeds after Gemini recovers.
+        recovery_client = MagicMock()
+        recovery_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_evaluation_payload(question_ids, overall_score=74, language="fr")
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=recovery_client),
+        ):
+            retry_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": answers},
+                format="json",
+            )
+        self.assertEqual(retry_res.status_code, 200)
+        self.assertEqual(retry_res.json()["language"], "fr")
+        self.assertEqual(retry_res.json()["overallScore"], 74)
+        self.assertIn("Prompt", recovery_client.models.generate_content.call_args.kwargs["contents"])
+        self.assertIn("French", recovery_client.models.generate_content.call_args.kwargs["contents"])
