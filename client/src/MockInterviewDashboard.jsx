@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './MockInterviewDashboard.css'
 
 function MockIcon({ name, size = 20 }) {
@@ -48,58 +49,58 @@ function InterviewerIllustration() {
 }
 
 const featureHighlights = [
-  { label: 'Realistic Questions', icon: 'spark' },
-  { label: 'AI Feedback', icon: 'chart' },
-  { label: 'Skill Gap Analysis', icon: 'target' },
-  { label: 'Track Improvement', icon: 'trend' },
+  { key: 'mockInterview.dashboard.features.realisticQuestions', icon: 'spark' },
+  { key: 'mockInterview.dashboard.features.aiFeedback', icon: 'chart' },
+  { key: 'mockInterview.dashboard.features.skillGapAnalysis', icon: 'target' },
+  { key: 'mockInterview.dashboard.features.trackImprovement', icon: 'trend' },
 ]
 
 const statistics = [
-  { label: 'Interviews Taken', value: '0', icon: 'calendar' },
-  { label: 'Average Score', value: '—', icon: 'chart' },
-  { label: 'Best Score', value: '—', icon: 'trophy' },
-  { label: 'Improvement', value: '—', icon: 'target' },
+  { key: 'mockInterview.dashboard.stats.interviewsTaken', value: '0', icon: 'calendar' },
+  { key: 'mockInterview.dashboard.stats.averageScore', value: '—', icon: 'chart' },
+  { key: 'mockInterview.dashboard.stats.bestScore', value: '—', icon: 'trophy' },
+  { key: 'mockInterview.dashboard.stats.improvement', value: '—', icon: 'target' },
 ]
 
 const steps = [
-  'Set up your interview (role, experience, type, difficulty).',
-  'Take the interview (voice or text).',
-  'Receive AI feedback and a detailed performance report.',
+  'mockInterview.dashboard.howSteps.setup',
+  'mockInterview.dashboard.howSteps.take',
+  'mockInterview.dashboard.howSteps.feedback',
 ]
 
 export default function MockInterviewDashboard() {
+  const { t } = useOptionalStudentLanguage()
+
   return (
     <div className="mock-interview">
       <section className="mock-interview__hero" aria-labelledby="mock-interview-title">
         <div className="mock-interview__hero-copy">
-          <span className="mock-interview__eyebrow">AI MOCK INTERVIEW</span>
-          <h1 id="mock-interview-title">Practice. Improve. Get Hired.</h1>
-          <p>
-            Real interview experience with AI. Answer in your role, answer in voice or text and get personalized feedback.
-          </p>
+          <span className="mock-interview__eyebrow">{t('mockInterview.dashboard.eyebrow')}</span>
+          <h1 id="mock-interview-title">{t('mockInterview.dashboard.title')}</h1>
+          <p>{t('mockInterview.dashboard.subtitle')}</p>
           <div className="mock-interview__features">
             {featureHighlights.map((feature) => (
-              <div className="mock-interview__feature" key={feature.label}>
+              <div className="mock-interview__feature" key={feature.key}>
                 <span><MockIcon name={feature.icon} size={24} /></span>
-                <strong>{feature.label}</strong>
+                <strong>{t(feature.key)}</strong>
               </div>
             ))}
           </div>
           <Link className="mock-interview__start mock-interview__start--hero" to="/student/mock-interview/setup">
             <MockIcon name="mic" size={18} />
-            <span>Start Mock Interview</span>
+            <span>{t('mockInterview.dashboard.startButton')}</span>
             <MockIcon name="arrow" size={18} />
           </Link>
         </div>
         <InterviewerIllustration />
       </section>
 
-      <section className="mock-interview__stats" aria-label="Mock interview statistics">
+      <section className="mock-interview__stats" aria-label={t('mockInterview.dashboard.statsAria')}>
         {statistics.map((stat) => (
-          <article className="mock-interview__stat" key={stat.label}>
+          <article className="mock-interview__stat" key={stat.key}>
             <span className="mock-interview__stat-icon"><MockIcon name={stat.icon} size={22} /></span>
             <div>
-              <span>{stat.label}</span>
+              <span>{t(stat.key)}</span>
               <strong>{stat.value}</strong>
             </div>
           </article>
@@ -110,28 +111,28 @@ export default function MockInterviewDashboard() {
         <section className="mock-interview__panel mock-interview__recent" aria-labelledby="recent-interviews-title">
           <div className="mock-interview__panel-title">
             <MockIcon name="clipboard" size={21} />
-            <h2 id="recent-interviews-title">Recent Interviews</h2>
+            <h2 id="recent-interviews-title">{t('mockInterview.dashboard.recentTitle')}</h2>
           </div>
           <div className="mock-interview__empty">
             <div className="mock-interview__empty-art" aria-hidden="true">
               <MockIcon name="clipboard" size={48} />
               <span>✓</span>
             </div>
-            <h3>No interviews yet</h3>
-            <p>Take your first mock interview to see your history here.</p>
+            <h3>{t('mockInterview.dashboard.emptyTitle')}</h3>
+            <p>{t('mockInterview.dashboard.emptyDescription')}</p>
           </div>
         </section>
 
         <section className="mock-interview__panel mock-interview__how" aria-labelledby="how-it-works-title">
           <div className="mock-interview__panel-title">
             <MockIcon name="play" size={21} />
-            <h2 id="how-it-works-title">How It Works?</h2>
+            <h2 id="how-it-works-title">{t('mockInterview.dashboard.howItWorksTitle')}</h2>
           </div>
           <ol>
-            {steps.map((step, index) => (
-              <li key={step}>
+            {steps.map((stepKey, index) => (
+              <li key={stepKey}>
                 <span>{index + 1}</span>
-                <p>{step}</p>
+                <p>{t(stepKey)}</p>
               </li>
             ))}
           </ol>

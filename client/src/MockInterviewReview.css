@@ -400,6 +400,50 @@
   gap: 12px;
 }
 
+.mock-review__status {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #d5c8eb;
+  border-radius: 10px;
+  background: #f7f2fc;
+  color: #4f2c7f;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.mock-review__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid #e2b9b3;
+  border-radius: 10px;
+  background: #fcf1ef;
+  color: #8d352d;
+  font-size: 12px;
+}
+
+.mock-review__error p {
+  flex: 1 1 180px;
+  margin: 0;
+  line-height: 1.45;
+}
+
+.mock-review__retry {
+  padding: 7px 14px;
+  border: 1px solid #c9867d;
+  border-radius: 999px;
+  background: #fff;
+  color: #7c2a23;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .mock-review__back-action,
 .mock-review__start {
   display: flex;

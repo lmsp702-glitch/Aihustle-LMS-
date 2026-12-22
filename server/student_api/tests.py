@@ -3922,3 +3922,309 @@ class StudentApiTests(SimpleTestCase):
         unauthenticated = APIClient()
         response = unauthenticated.get("/api/student/profile/resume")
         self.assertEqual(response.status_code, 401)
+
+
+class MockInterviewQuestionGenerationTests(SimpleTestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.user_id = ObjectId()
+        self.other_user_id = ObjectId()
+        self.user_document = {
+            "_id": self.user_id,
+            "email": "student@example.com",
+            "name": "Interview Student",
+            "role": "student",
+            "accountType": "hustler",
+            "status": "approved",
+            "approvalStatus": "approved",
+            "is_active": True,
+        }
+        token = jwt.encode(
+            {"sub": str(self.user_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.sessions_store = {}
+
+    def _collections(self, name):
+        sessions_store = self.sessions_store
+        user_doc = self.user_document
+
+        class FakeUsers:
+            def find_one(self, query):
+                if str(query.get("_id")) == str(user_doc["_id"]):
+                    return dict(user_doc)
+                return None
+
+        class FakeSessions:
+            def insert_one(self, document):
+                stored = dict(document)
+                sessions_store[stored["_id"]] = stored
+                return SimpleNamespace(inserted_id=stored["_id"])
+
+            def find_one(self, query):
+                doc = sessions_store.get(query.get("_id"))
+                if doc is None:
+                    return None
+                if "studentId" in query and doc.get("studentId") != query["studentId"]:
+                    return None
+                return dict(doc)
+
+        if name == "users":
+            return FakeUsers()
+        if name == "mock_interview_sessions":
+            return FakeSessions()
+        return MagicMock()
+
+    def _request(self, method, path, *args, **kwargs):
+        with (
+            patch("authentication.jwt.collection", side_effect=self._collections),
+            patch("student_api.mock_interview_views.collection", side_effect=self._collections),
+        ):
+            return getattr(self.client, method)(path, *args, **kwargs)
+
+    @staticmethod
+    def _mock_gemini_payload(count, *, interview_type="mixed", difficulty="intermediate", language="en"):
+        import json as _json
+
+        items = []
+        for idx in range(count):
+            category = (
+                "technical"
+                if interview_type == "technical"
+                else "behavioral"
+                if interview_type == "behavioral"
+                else ("technical" if idx % 2 == 0 else "behavioral")
+            )
+            question_text = (
+                f"Question d'entretien {idx + 1} sur les API"
+                if language == "fr"
+                else f"Sample interview question {idx + 1} on system design"
+            )
+            focus = "Architecture API" if language == "fr" else "API Architecture"
+            follow_up = "Pouvez-vous préciser votre approche ?" if language == "fr" else "Can you walk through an edge case?"
+            items.append({
+                "question": question_text,
+                "category": category,
+                "difficulty": difficulty,
+                "focusArea": focus,
+                "followUpPrompt": follow_up,
+            })
+        return _json.dumps({"questions": items})
+
+    def test_unauthenticated_and_unconfigured_requests_fail_cleanly(self):
+        anon = APIClient()
+        unauth = anon.post(
+            "/api/mock-interviews/generate-questions",
+            {
+                "jobRole": "Backend Developer",
+                "experience": "entry",
+                "interviewType": "technical",
+                "difficulty": "beginner",
+                "language": "en",
+                "duration": "10",
+            },
+            format="json",
+        )
+        self.assertEqual(unauth.status_code, 401)
+
+        from django.test import override_settings
+
+        with override_settings(GEMINI_API_KEY=""):
+            missing_key = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Backend Developer",
+                    "experience": "entry",
+                    "interviewType": "technical",
+                    "difficulty": "beginner",
+                    "language": "en",
+                    "duration": "10",
+                },
+                format="json",
+            )
+        self.assertEqual(missing_key.status_code, 503)
+        self.assertIn("GEMINI_API_KEY", missing_key.json()["message"])
+
+    def test_duration_derives_exact_question_counts_and_persists_owned_session(self):
+        from django.test import override_settings
+
+        expected_counts = {"10": 6, "15": 10, "20": 13, "30": 20}
+        for duration, count in expected_counts.items():
+            gemini_client = MagicMock()
+            gemini_client.models.generate_content.return_value = SimpleNamespace(
+                text=self._mock_gemini_payload(count, interview_type="mixed", difficulty="intermediate"),
+            )
+            with (
+                override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+                patch("student_api.mock_interview_views.genai.Client", return_value=gemini_client),
+            ):
+                response = self._request(
+                    "post",
+                    "/api/mock-interviews/generate-questions",
+                    {
+                        "jobRole": "Full Stack Developer",
+                        "experience": "mid",
+                        "interviewType": "mixed",
+                        "difficulty": "intermediate",
+                        "language": "en",
+                        "duration": duration,
+                        "answerMode": "text",
+                    },
+                    format="json",
+                )
+            self.assertEqual(response.status_code, 201)
+            body = response.json()
+            self.assertEqual(body["questionCount"], count)
+            self.assertEqual(len(body["questions"]), count)
+            self.assertIn("Full Stack Developer", gemini_client.models.generate_content.call_args.kwargs["contents"])
+
+            session_res = self._request("get", f"/api/mock-interviews/sessions/{body['sessionId']}")
+            self.assertEqual(session_res.status_code, 200)
+            self.assertEqual(len(session_res.json()["questions"]), count)
+
+            other_token = jwt.encode(
+                {"sub": str(self.other_user_id), "role": "student", "type": "access"},
+                settings.SECRET_KEY,
+                algorithm="HS256",
+            )
+            other_client = APIClient()
+            other_client.credentials(HTTP_AUTHORIZATION=f"Bearer {other_token}")
+            other_user = {**self.user_document, "_id": self.other_user_id}
+            with (
+                patch("authentication.jwt.collection", return_value=SimpleNamespace(find_one=lambda q: other_user)),
+                patch("student_api.mock_interview_views.collection", side_effect=self._collections),
+            ):
+                forbidden_res = other_client.get(f"/api/mock-interviews/sessions/{body['sessionId']}")
+            self.assertEqual(forbidden_res.status_code, 404)
+
+    def test_french_generation_fallback_model_and_error_handling(self):
+        from django.test import override_settings
+
+        gemini_client = MagicMock()
+        server_error = RuntimeError("overloaded")
+        server_error.code = 503
+        gemini_client.models.generate_content.side_effect = [
+            server_error,
+            server_error,
+            SimpleNamespace(
+                text=self._mock_gemini_payload(
+                    10,
+                    interview_type="behavioral",
+                    difficulty="advanced",
+                    language="fr",
+                ),
+            ),
+        ]
+
+        with (
+            override_settings(
+                GEMINI_API_KEY="test-key",
+                GEMINI_MODEL="gemini-3.5-flash-lite",
+                GEMINI_FALLBACK_MODEL="gemini-3.8-flash",
+            ),
+            patch("student_api.mock_interview_views.genai.Client", return_value=gemini_client),
+            patch("student_api.mock_interview_views.time.sleep"),
+        ):
+            response = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Product Manager",
+                    "experience": "mid",
+                    "interviewType": "behavioral",
+                    "difficulty": "advanced",
+                    "language": "fr",
+                    "duration": "15",
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["language"], "fr")
+        self.assertEqual(len(body["questions"]), 10)
+        self.assertEqual(body["questions"][0]["category"], "behavioral")
+        prompt_sent = gemini_client.models.generate_content.call_args.kwargs["contents"]
+        self.assertIn("French", prompt_sent)
+        self.assertEqual(gemini_client.models.generate_content.call_args.kwargs["model"], "gemini-3.8-flash")
+
+        # Invalid JSON from Gemini does not save a broken session.
+        bad_client = MagicMock()
+        bad_client.models.generate_content.return_value = SimpleNamespace(text="{not valid json")
+        before_count = len(self.sessions_store)
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=bad_client),
+        ):
+            bad_res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Data Analyst",
+                    "experience": "fresher",
+                    "interviewType": "technical",
+                    "difficulty": "beginner",
+                    "language": "en",
+                    "duration": "10",
+                },
+                format="json",
+            )
+        self.assertEqual(bad_res.status_code, 502)
+        self.assertEqual(len(self.sessions_store), before_count)
+
+    def test_duration_overrides_manual_question_count_and_allows_omitted_duration(self):
+        from django.test import override_settings
+
+        enforced_client = MagicMock()
+        enforced_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_gemini_payload(6, interview_type="technical", difficulty="intermediate", language="en")
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=enforced_client),
+        ):
+            res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Backend Developer",
+                    "experience": "mid",
+                    "interviewType": "technical",
+                    "difficulty": "intermediate",
+                    "language": "en",
+                    "duration": "10",
+                    "questionCount": 20,
+                },
+                format="json",
+            )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.json()["questionCount"], 6)
+        self.assertEqual(len(res.json()["questions"]), 6)
+
+        explicit_client = MagicMock()
+        explicit_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_gemini_payload(4, interview_type="behavioral", difficulty="intermediate", language="en")
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=explicit_client),
+        ):
+            explicit_res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Backend Developer",
+                    "experience": "mid",
+                    "interviewType": "behavioral",
+                    "difficulty": "intermediate",
+                    "language": "en",
+                    "questionCount": 4,
+                },
+                format="json",
+            )
+        self.assertEqual(explicit_res.status_code, 201)
+        self.assertEqual(explicit_res.json()["questionCount"], 4)
+        self.assertEqual(len(explicit_res.json()["questions"]), 4)

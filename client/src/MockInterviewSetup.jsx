@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import {
   readMockInterviewSetup,
   saveMockInterviewSetup,
@@ -59,30 +60,33 @@ function SetupIllustration() {
 }
 
 const jobRoleOptions = [
-  { label: 'Frontend Developer', icon: 'code' },
-  { label: 'Backend Developer', icon: 'briefcase' },
-  { label: 'Full Stack Developer', icon: 'layers' },
-  { label: 'Mobile App Developer', icon: 'briefcase' },
-  { label: 'Python Developer', icon: 'code' },
-  { label: 'Java Developer', icon: 'code' },
-  { label: 'Data Analyst', icon: 'chart' },
-  { label: 'UI/UX Designer', icon: 'spark' },
-  { label: 'DevOps Engineer', icon: 'grid' },
-  { label: 'Software Tester / QA', icon: 'target' },
-  { label: 'Product Manager', icon: 'user' },
-  { label: 'Other (Specify)', icon: 'spark' },
+  { label: 'Frontend Developer', key: 'mockInterview.setup.roles.frontendDeveloper', icon: 'code' },
+  { label: 'Backend Developer', key: 'mockInterview.setup.roles.backendDeveloper', icon: 'briefcase' },
+  { label: 'Full Stack Developer', key: 'mockInterview.setup.roles.fullStackDeveloper', icon: 'layers' },
+  { label: 'Mobile App Developer', key: 'mockInterview.setup.roles.mobileAppDeveloper', icon: 'briefcase' },
+  { label: 'Python Developer', key: 'mockInterview.setup.roles.pythonDeveloper', icon: 'code' },
+  { label: 'Java Developer', key: 'mockInterview.setup.roles.javaDeveloper', icon: 'code' },
+  { label: 'Data Analyst', key: 'mockInterview.setup.roles.dataAnalyst', icon: 'chart' },
+  { label: 'UI/UX Designer', key: 'mockInterview.setup.roles.uiUxDesigner', icon: 'spark' },
+  { label: 'DevOps Engineer', key: 'mockInterview.setup.roles.devOpsEngineer', icon: 'grid' },
+  { label: 'Software Tester / QA', key: 'mockInterview.setup.roles.softwareTesterQa', icon: 'target' },
+  { label: 'Product Manager', key: 'mockInterview.setup.roles.productManager', icon: 'user' },
+  { label: 'Other (Specify)', key: 'mockInterview.setup.roles.otherSpecify', icon: 'spark' },
 ]
 
-function JobRoleDropdown({ value, onChange }) {
+function JobRoleDropdown({ value, onChange, t }) {
   const [isOpen, setIsOpen] = useState(false)
   const [isClosing, setIsClosing] = useState(false)
   const [search, setSearch] = useState('')
   const dropdownRef = useRef(null)
   const searchRef = useRef(null)
   const closeTimeoutRef = useRef(null)
+  const query = search.trim().toLowerCase()
   const filteredOptions = jobRoleOptions.filter((option) => (
-    option.label.toLowerCase().includes(search.trim().toLowerCase())
+    option.label.toLowerCase().includes(query)
+    || t(option.key).toLowerCase().includes(query)
   ))
+  const selectedRoleOption = jobRoleOptions.find((option) => option.label === value)
 
   function closeMenu() {
     if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current)
@@ -140,7 +144,7 @@ function JobRoleDropdown({ value, onChange }) {
         }}
       >
         <span><SetupIcon name="briefcase" size={19} /></span>
-        <strong>{value || 'Select a job role'}</strong>
+        <strong>{selectedRoleOption ? t(selectedRoleOption.key) : (value || t('mockInterview.setup.selectJobRole'))}</strong>
         <SetupIcon name="chevron" size={18} />
       </button>
       {isOpen && (
@@ -151,11 +155,11 @@ function JobRoleDropdown({ value, onChange }) {
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search job role..."
-              aria-label="Search job role"
+              placeholder={t('mockInterview.setup.searchJobRolePlaceholder')}
+              aria-label={t('mockInterview.setup.searchJobRoleAria')}
             />
           </div>
-          <div className="mock-setup__role-options" role="listbox" aria-label="Job roles">
+          <div className="mock-setup__role-options" role="listbox" aria-label={t('mockInterview.setup.jobRolesAria')}>
             {filteredOptions.map((option) => (
               <button
                 type="button"
@@ -166,14 +170,14 @@ function JobRoleDropdown({ value, onChange }) {
                 onClick={() => selectRole(option.label)}
               >
                 <span className="mock-setup__role-option-icon"><SetupIcon name={option.icon} size={18} /></span>
-                <span>{option.label}</span>
+                <span>{t(option.key)}</span>
                 {value === option.label && (
                   <span className="mock-setup__role-option-check"><SetupIcon name="check" size={15} /></span>
                 )}
               </button>
             ))}
             {filteredOptions.length === 0 && (
-              <p className="mock-setup__role-empty">No job roles found.</p>
+              <p className="mock-setup__role-empty">{t('mockInterview.setup.noJobRolesFound')}</p>
             )}
           </div>
         </div>
@@ -187,7 +191,7 @@ const interviewLanguageOptions = [
   { value: 'fr', label: 'Français' },
 ]
 
-function InterviewLanguageDropdown({ value, onChange }) {
+function InterviewLanguageDropdown({ value, onChange, t }) {
   const [isOpen, setIsOpen] = useState(false)
   const [isClosing, setIsClosing] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -327,7 +331,7 @@ function InterviewLanguageDropdown({ value, onChange }) {
         type="button"
         className="mock-setup__language-trigger"
         role="combobox"
-        aria-label="Interview language"
+        aria-label={t('mockInterview.setup.languageAria')}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-controls="mock-interview-language-listbox"
@@ -339,7 +343,7 @@ function InterviewLanguageDropdown({ value, onChange }) {
         onKeyDown={handleTriggerKeyDown}
       >
         <span><SetupIcon name="globe" size={19} /></span>
-        <strong>{selectedOption?.label || 'Select language'}</strong>
+        <strong>{selectedOption?.label || t('mockInterview.setup.selectLanguage')}</strong>
         <SetupIcon name="chevron" size={18} />
       </button>
       {isOpen && (
@@ -352,7 +356,7 @@ function InterviewLanguageDropdown({ value, onChange }) {
             isClosing ? 'is-closing' : '',
           ].filter(Boolean).join(' ')}
           role="listbox"
-          aria-label="Interview languages"
+          aria-label={t('mockInterview.setup.languagesListAria')}
         >
           {interviewLanguageOptions.map((option, index) => (
             <button
@@ -383,6 +387,7 @@ function InterviewLanguageDropdown({ value, onChange }) {
 
 export default function MockInterviewSetup() {
   const navigate = useNavigate()
+  const { t } = useOptionalStudentLanguage()
   const [setup, setSetup] = useState(() => readMockInterviewSetup())
 
   const {
@@ -419,72 +424,74 @@ export default function MockInterviewSetup() {
     navigate('/student/mock-interview/review')
   }
 
+  const selectedRoleOption = jobRoleOptions.find((option) => option.label === jobRole)
   const summary = {
     role: jobRole === 'Other (Specify)'
-      ? customJobRole.trim() || 'Not selected'
-      : jobRole || 'Not selected',
+      ? customJobRole.trim() || t('mockInterview.notSelected')
+      : selectedRoleOption ? t(selectedRoleOption.key) : jobRole || t('mockInterview.notSelected'),
     experience: {
-      fresher: 'Fresher',
-      entry: '0 – 1 Year (Entry Level)',
-      mid: '1 – 3 Years (Intermediate)',
-    }[experience] || 'Not selected',
+      fresher: t('mockInterview.experiences.fresher'),
+      entry: t('mockInterview.experiences.entry'),
+      mid: t('mockInterview.experiences.mid'),
+    }[experience] || t('mockInterview.notSelected'),
     interviewType: {
-      technical: 'Technical',
-      behavioral: 'Behavioral',
-      mixed: 'Mixed',
-    }[interviewType] || 'Not selected',
+      technical: t('mockInterview.categories.technical'),
+      behavioral: t('mockInterview.categories.behavioral'),
+      mixed: t('mockInterview.categories.mixed'),
+    }[interviewType] || t('mockInterview.notSelected'),
     difficulty: {
-      beginner: 'Beginner',
-      intermediate: 'Intermediate',
-      advanced: 'Advanced',
-    }[difficulty] || 'Not selected',
+      beginner: t('mockInterview.difficulties.beginner'),
+      intermediate: t('mockInterview.difficulties.intermediate'),
+      advanced: t('mockInterview.difficulties.advanced'),
+    }[difficulty] || t('mockInterview.notSelected'),
     language: {
-      en: 'English',
-      fr: 'French',
-    }[interviewLanguage] || 'Not selected',
+      en: t('common.englishLanguage'),
+      fr: t('common.frenchLanguage'),
+    }[interviewLanguage] || t('mockInterview.notSelected'),
     answerMode: {
-      voice: 'Voice',
-      text: 'Text',
-    }[answerMode] || 'Not selected',
+      voice: t('mockInterview.answerModes.voice'),
+      text: t('mockInterview.answerModes.text'),
+    }[answerMode] || t('mockInterview.notSelected'),
   }
 
   return (
     <div className="mock-setup">
       <Link className="mock-setup__back" to="/student/mock-interview">
         <SetupIcon name="arrowLeft" size={18} />
-        <span>Back to Mock Interview</span>
+        <span>{t('mockInterview.setup.backToDashboard')}</span>
       </Link>
 
       <div className="mock-setup__heading-row">
         <div>
-          <h1>Set Up Your Interview</h1>
+          <h1>{t('mockInterview.setup.title')}</h1>
         </div>
-        <div className="mock-setup__steps" aria-label="Interview setup progress">
+        <div className="mock-setup__steps" aria-label={t('mockInterview.stepsAria')}>
           <div className="mock-setup__step is-active">
             <span>1</span>
-            <strong>Setup</strong>
+            <strong>{t('mockInterview.steps.setup')}</strong>
           </div>
           <div className="mock-setup__step">
             <span>2</span>
-            <strong>Review</strong>
+            <strong>{t('mockInterview.steps.review')}</strong>
           </div>
           <div className="mock-setup__step">
             <span>3</span>
-            <strong>Interview</strong>
+            <strong>{t('mockInterview.steps.interview')}</strong>
           </div>
         </div>
       </div>
 
       <div className="mock-setup__layout">
-        <section className="mock-setup__form-card" aria-label="Interview preferences">
+        <section className="mock-setup__form-card" aria-label={t('mockInterview.setup.preferencesAria')}>
           <div className="mock-setup__field">
             <div className="mock-setup__field-title">
               <span><SetupIcon name="briefcase" size={23} /></span>
-              <div><h2>Job Role / Position</h2><p>What role do you want to practice for?</p></div>
+              <div><h2>{t('mockInterview.setup.jobRoleTitle')}</h2><p>{t('mockInterview.setup.jobRoleSubtitle')}</p></div>
             </div>
             <JobRoleDropdown
               value={jobRole}
               onChange={(value) => updateSetup('jobRole', value)}
+              t={t}
             />
             {jobRole === 'Other (Specify)' && (
               <input
@@ -492,8 +499,8 @@ export default function MockInterviewSetup() {
                 type="text"
                 value={customJobRole}
                 onChange={(event) => updateSetup('customJobRole', event.target.value)}
-                placeholder="Enter your job role/position"
-                aria-label="Custom job role"
+                placeholder={t('mockInterview.setup.customRolePlaceholder')}
+                aria-label={t('mockInterview.setup.customRoleAria')}
                 required
               />
             )}
@@ -502,17 +509,17 @@ export default function MockInterviewSetup() {
           <div className="mock-setup__field">
             <div className="mock-setup__field-title">
               <span><SetupIcon name="chart" size={23} /></span>
-              <div><h2>Experience Level</h2><p>Your level of experience in this role</p></div>
+              <div><h2>{t('mockInterview.setup.experienceTitle')}</h2><p>{t('mockInterview.setup.experienceSubtitle')}</p></div>
             </div>
             <div className="mock-setup__choices mock-setup__choices--experience">
               <ChoiceButton selected={experience === 'fresher'} onClick={() => updateSetup('experience', 'fresher')}>
-                <strong>Fresher</strong><small>0 – 1 year</small>
+                <strong>{t('mockInterview.experiences.fresher')}</strong><small>{t('mockInterview.experiences.fresherSub')}</small>
               </ChoiceButton>
               <ChoiceButton selected={experience === 'entry'} onClick={() => updateSetup('experience', 'entry')}>
-                <strong>0 – 1 Year</strong><small>(Entry Level)</small>
+                <strong>{t('mockInterview.experiences.entryTitle')}</strong><small>{t('mockInterview.experiences.entrySub')}</small>
               </ChoiceButton>
               <ChoiceButton selected={experience === 'mid'} onClick={() => updateSetup('experience', 'mid')}>
-                <strong>1 – 3 Years</strong><small>Intermediate</small>
+                <strong>{t('mockInterview.experiences.midTitle')}</strong><small>{t('mockInterview.experiences.midSub')}</small>
               </ChoiceButton>
             </div>
           </div>
@@ -520,20 +527,20 @@ export default function MockInterviewSetup() {
           <div className="mock-setup__field">
             <div className="mock-setup__field-title">
               <span><SetupIcon name="layers" size={23} /></span>
-              <div><h2>Interview Type <SetupIcon name="info" size={15} /></h2><p>The kind of interview you want to practice</p></div>
+              <div><h2>{t('mockInterview.setup.interviewTypeTitle')} <SetupIcon name="info" size={15} /></h2><p>{t('mockInterview.setup.interviewTypeSubtitle')}</p></div>
             </div>
             <div className="mock-setup__choices mock-setup__choices--type">
               <ChoiceButton selected={interviewType === 'technical'} onClick={() => updateSetup('interviewType', 'technical')}>
                 <SetupIcon name="code" size={22} />
-                <span><strong>Technical</strong><small>Skills & problem solving</small></span>
+                <span><strong>{t('mockInterview.categories.technical')}</strong><small>{t('mockInterview.setup.technicalSub')}</small></span>
               </ChoiceButton>
               <ChoiceButton selected={interviewType === 'behavioral'} onClick={() => updateSetup('interviewType', 'behavioral')}>
                 <SetupIcon name="user" size={22} />
-                <span><strong>Behavioral</strong><small>Past experience & soft skills</small></span>
+                <span><strong>{t('mockInterview.categories.behavioral')}</strong><small>{t('mockInterview.setup.behavioralSub')}</small></span>
               </ChoiceButton>
               <ChoiceButton selected={interviewType === 'mixed'} onClick={() => updateSetup('interviewType', 'mixed')}>
                 <SetupIcon name="grid" size={22} />
-                <span><strong>Mixed</strong><small>Technical + Behavioral</small></span>
+                <span><strong>{t('mockInterview.categories.mixed')}</strong><small>{t('mockInterview.setup.mixedSub')}</small></span>
               </ChoiceButton>
             </div>
           </div>
@@ -541,15 +548,15 @@ export default function MockInterviewSetup() {
           <div className="mock-setup__field">
             <div className="mock-setup__field-title">
               <span><SetupIcon name="target" size={23} /></span>
-              <div><h2>Difficulty Level <SetupIcon name="info" size={15} /></h2></div>
+              <div><h2>{t('mockInterview.setup.difficultyTitle')} <SetupIcon name="info" size={15} /></h2></div>
             </div>
             <div className="mock-setup__choices mock-setup__choices--difficulty">
               {!difficulty && (
-                <span className="mock-setup__difficulty-placeholder">Select difficulty</span>
+                <span className="mock-setup__difficulty-placeholder">{t('mockInterview.setup.difficultyPlaceholder')}</span>
               )}
-              {['Beginner', 'Intermediate', 'Advanced'].map((level) => (
-                <ChoiceButton key={level} selected={difficulty === level.toLowerCase()} onClick={() => updateSetup('difficulty', level.toLowerCase())}>
-                  <strong>{level}</strong>
+              {['beginner', 'intermediate', 'advanced'].map((levelKey) => (
+                <ChoiceButton key={levelKey} selected={difficulty === levelKey} onClick={() => updateSetup('difficulty', levelKey)}>
+                  <strong>{t(`mockInterview.difficulties.${levelKey}`)}</strong>
                 </ChoiceButton>
               ))}
             </div>
@@ -559,24 +566,25 @@ export default function MockInterviewSetup() {
             <div>
               <div className="mock-setup__field-title">
                 <span><SetupIcon name="globe" size={23} /></span>
-                <div><h2>Interview Language <SetupIcon name="info" size={15} /></h2></div>
+                <div><h2>{t('mockInterview.setup.languageTitle')} <SetupIcon name="info" size={15} /></h2></div>
               </div>
               <InterviewLanguageDropdown
                 value={interviewLanguage}
                 onChange={handleInterviewLanguageChange}
+                t={t}
               />
             </div>
             <div>
               <div className="mock-setup__field-title">
                 <span><SetupIcon name="mic" size={23} /></span>
-                <div><h2>Answer Mode <SetupIcon name="info" size={15} /></h2></div>
+                <div><h2>{t('mockInterview.setup.answerModeTitle')} <SetupIcon name="info" size={15} /></h2></div>
               </div>
               <div className="mock-setup__choices mock-setup__choices--mode">
                 <ChoiceButton selected={answerMode === 'voice'} onClick={() => updateSetup('answerMode', 'voice')}>
-                  <SetupIcon name="mic" size={20} /><strong>Voice</strong>
+                  <SetupIcon name="mic" size={20} /><strong>{t('mockInterview.answerModes.voice')}</strong>
                 </ChoiceButton>
                 <ChoiceButton selected={answerMode === 'text'} onClick={() => updateSetup('answerMode', 'text')}>
-                  <SetupIcon name="message" size={20} /><strong>Text</strong>
+                  <SetupIcon name="message" size={20} /><strong>{t('mockInterview.answerModes.text')}</strong>
                 </ChoiceButton>
               </div>
             </div>
@@ -586,34 +594,34 @@ export default function MockInterviewSetup() {
         <aside className="mock-setup__sidebar">
           <section className="mock-setup__summary">
             <div className="mock-setup__summary-heading">
-              <h2>Your Interview Setup</h2>
+              <h2>{t('mockInterview.setup.summaryTitle')}</h2>
               <SetupIllustration />
             </div>
             <dl>
               <div>
-                <dt><SetupIcon name="user" size={18} />Role</dt>
+                <dt><SetupIcon name="user" size={18} />{t('mockInterview.setup.summaryRole')}</dt>
                 <dd>{summary.role}</dd>
               </div>
-              <div><dt><SetupIcon name="briefcase" size={18} />Experience</dt><dd>{summary.experience}</dd></div>
-              <div><dt><SetupIcon name="code" size={18} />Type</dt><dd>{summary.interviewType}</dd></div>
-              <div><dt><SetupIcon name="chart" size={18} />Difficulty</dt><dd>{summary.difficulty}</dd></div>
+              <div><dt><SetupIcon name="briefcase" size={18} />{t('mockInterview.setup.summaryExperience')}</dt><dd>{summary.experience}</dd></div>
+              <div><dt><SetupIcon name="code" size={18} />{t('mockInterview.setup.summaryType')}</dt><dd>{summary.interviewType}</dd></div>
+              <div><dt><SetupIcon name="chart" size={18} />{t('mockInterview.setup.summaryDifficulty')}</dt><dd>{summary.difficulty}</dd></div>
               <div>
-                <dt><SetupIcon name="globe" size={18} />Language</dt>
+                <dt><SetupIcon name="globe" size={18} />{t('mockInterview.setup.summaryLanguage')}</dt>
                 <dd>{summary.language}</dd>
               </div>
-              <div><dt><SetupIcon name="message" size={18} />Answer Mode</dt><dd>{summary.answerMode}</dd></div>
+              <div><dt><SetupIcon name="message" size={18} />{t('mockInterview.setup.summaryAnswerMode')}</dt><dd>{summary.answerMode}</dd></div>
             </dl>
             <button type="button" className="mock-setup__continue" onClick={continueToReview} disabled={!isSetupComplete}>
-              <span>Continue to Review</span>
+              <span>{t('mockInterview.setup.continueToReview')}</span>
               <SetupIcon name="arrowRight" size={20} />
             </button>
           </section>
 
           <section className="mock-setup__expect">
-            <h2><SetupIcon name="bulb" size={25} />What to Expect</h2>
-            <p><SetupIcon name="spark" size={20} />AI will ask role-based questions.</p>
-            <p><SetupIcon name="mic" size={20} />You can answer using voice or text.</p>
-            <p><SetupIcon name="trend" size={20} />Get instant feedback and a performance report.</p>
+            <h2><SetupIcon name="bulb" size={25} />{t('mockInterview.setup.expectTitle')}</h2>
+            <p><SetupIcon name="spark" size={20} />{t('mockInterview.setup.expectRoleBased')}</p>
+            <p><SetupIcon name="mic" size={20} />{t('mockInterview.setup.expectAnswerMode')}</p>
+            <p><SetupIcon name="trend" size={20} />{t('mockInterview.setup.expectFeedback')}</p>
           </section>
         </aside>
       </div>

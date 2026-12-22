@@ -132,6 +132,10 @@ test('every static t(key) call in translated student components exists in en and
     new URL('../StudentProfile.jsx', import.meta.url),
     new URL('../SettingsPage.jsx', import.meta.url),
     new URL('../SupportCenter.jsx', import.meta.url),
+    new URL('../MockInterviewDashboard.jsx', import.meta.url),
+    new URL('../MockInterviewSetup.jsx', import.meta.url),
+    new URL('../MockInterviewReview.jsx', import.meta.url),
+    new URL('../MockInterviewSession.jsx', import.meta.url),
   ]
   const keyPattern = /\bt\(\s*['"]([a-zA-Z0-9_.-]+)['"]/g
   const missing = []
@@ -304,4 +308,22 @@ test('SettingsPage handles 2FA loading completion, unavailable fallback, and ret
   assert.match(settingsSource, /settings\.statusUnavailable/)
   assert.match(settingsSource, /loadAccountSettings/)
   assert.match(settingsSource, /common\.retry/)
+})
+
+test('MockInterviewReview wires authenticated Gemini question generation and navigates to session', () => {
+  const reviewSource = fs.readFileSync(new URL('../MockInterviewReview.jsx', import.meta.url), 'utf8')
+  const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
+
+  assert.match(reviewSource, /mock-interviews\/generate-questions/)
+  assert.match(reviewSource, /fetchWithAuth/)
+  assert.match(reviewSource, /saveMockInterviewSession/)
+  assert.match(reviewSource, /\/student\/mock-interview\/session\?sessionId=/)
+  assert.match(reviewSource, /isGenerating/)
+  assert.match(reviewSource, /generationError/)
+  assert.match(reviewSource, /mockInterview\.notSelected/)
+  assert.match(sessionSource, /mock-interviews\/sessions\//)
+  assert.match(sessionSource, /answerMode === 'voice'/)
+  assert.match(sessionSource, /readMockInterviewDraftAnswers/)
+  assert.match(sessionSource, /saveMockInterviewDraftAnswers/)
+  assert.match(sessionSource, /querySessionId/)
 })
