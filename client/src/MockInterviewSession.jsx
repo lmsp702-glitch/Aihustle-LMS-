@@ -53,7 +53,7 @@ function InterviewerAvatar({ gender }) {
 
 export default function MockInterviewSession({ onLogout }) {
   const navigate = useNavigate()
-  const { t } = useOptionalStudentLanguage()
+  const { language, t } = useOptionalStudentLanguage()
   const [searchParams] = useSearchParams()
   const querySessionId = (searchParams.get('sessionId') || '').trim()
 
@@ -228,7 +228,7 @@ export default function MockInterviewSession({ onLogout }) {
     if (!SpeechRecognitionApi || !sessionId) return
 
     const recognition = new SpeechRecognitionApi()
-    recognition.lang = session?.language === 'fr' ? 'fr-FR' : 'en-US'
+    recognition.lang = language === 'fr' ? 'fr-FR' : 'en-US'
     recognition.continuous = true
     recognition.interimResults = false
     recognition.onresult = (event) => {
@@ -313,7 +313,7 @@ export default function MockInterviewSession({ onLogout }) {
             Authorization: `Bearer ${auth.token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ answers: answersPayload }),
+          body: JSON.stringify({ answers: answersPayload, language }),
         },
         API_BASE_URL,
         auth.token,
@@ -606,7 +606,7 @@ export default function MockInterviewSession({ onLogout }) {
                 </div>
                 <div>
                   <dt>{t('mockInterview.session.languageLabel')}</dt>
-                  <dd>{session.language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
+                  <dd>{language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
                 </div>
                 <div>
                   <dt>{t('mockInterview.session.questionsLabel')}</dt>

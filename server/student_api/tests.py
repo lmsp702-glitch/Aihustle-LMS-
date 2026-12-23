@@ -4499,3 +4499,39 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         self.assertEqual(retry_res.json()["overallScore"], 74)
         self.assertIn("Prompt", recovery_client.models.generate_content.call_args.kwargs["contents"])
         self.assertIn("French", recovery_client.models.generate_content.call_args.kwargs["contents"])
+
+    def test_submit_follows_updated_global_language_for_evaluation(self):
+        from django.test import override_settings
+
+        # Create session while website language is English.
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        question_ids = [q["id"] for q in session["questions"]]
+
+        # Student toggles website language to French before submitting answers.
+        eval_client = MagicMock()
+        eval_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_evaluation_payload(question_ids, overall_score=80, language="fr")
+        )
+        answers = {
+            "q-1": "J'utilise des files de messages et la mise en cache Redis.",
+            "q-2": "J'ai documenté l'incident et automatisé les tests de régression.",
+        }
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=eval_client),
+        ):
+            submit_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": answers, "language": "fr"},
+                format="json",
+            )
+
+        self.assertEqual(submit_res.status_code, 200)
+        self.assertEqual(submit_res.json()["language"], "fr")
+        self.assertIn("French", eval_client.models.generate_content.call_args.kwargs["contents"])
+
+        results_res = self._request("get", f"/api/mock-interviews/sessions/{session_id}/results")
+        self.assertEqual(results_res.status_code, 200)
+        self.assertEqual(results_res.json()["language"], "fr")

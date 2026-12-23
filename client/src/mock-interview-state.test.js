@@ -29,7 +29,7 @@ function createMemoryStorage() {
   }
 }
 
-test('persists and restores the complete interview setup', () => {
+test('persists and restores the complete interview setup without separate interviewLanguage state', () => {
   const storage = createMemoryStorage()
   const setup = {
     jobRole: 'Other (Specify)',
@@ -37,7 +37,6 @@ test('persists and restores the complete interview setup', () => {
     experience: 'mid',
     interviewType: 'mixed',
     difficulty: 'advanced',
-    interviewLanguage: 'fr',
     answerMode: 'text',
   }
 
@@ -45,6 +44,12 @@ test('persists and restores the complete interview setup', () => {
   assert.equal(
     storage.getItem(MOCK_INTERVIEW_SETUP_STORAGE_KEY),
     JSON.stringify(setup),
+  )
+  assert.deepEqual(readMockInterviewSetup(storage), setup)
+
+  storage.setItem(
+    MOCK_INTERVIEW_SETUP_STORAGE_KEY,
+    JSON.stringify({ ...setup, interviewLanguage: 'fr' }),
   )
   assert.deepEqual(readMockInterviewSetup(storage), setup)
 })

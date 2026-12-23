@@ -95,7 +95,7 @@ const roleDisplayKeys = {
 
 export default function MockInterviewReview({ onLogout }) {
   const navigate = useNavigate()
-  const { t } = useOptionalStudentLanguage()
+  const { language, t } = useOptionalStudentLanguage()
   const [setup] = useState(() => readMockInterviewSetup())
   const [reviewSetup, setReviewSetup] = useState(() => readMockInterviewReviewSetup())
   const [isGenerating, setIsGenerating] = useState(false)
@@ -149,7 +149,7 @@ export default function MockInterviewReview({ onLogout }) {
             experience: setup.experience,
             interviewType: setup.interviewType,
             difficulty: setup.difficulty,
-            language: setup.interviewLanguage || 'en',
+            language,
             duration,
             questionCount,
             answerMode: setup.answerMode || 'text',
@@ -207,10 +207,9 @@ export default function MockInterviewReview({ onLogout }) {
     intermediate: t('mockInterview.difficulties.intermediate'),
     advanced: t('mockInterview.difficulties.advanced'),
   }[setup.difficulty] || t('mockInterview.notSelected')
-  const languageDisplay = {
-    en: t('common.englishLanguage'),
-    fr: t('common.frenchLanguage'),
-  }[setup.interviewLanguage] || t('mockInterview.notSelected')
+  const languageDisplay = language === 'fr'
+    ? t('common.frenchLanguage')
+    : t('common.englishLanguage')
   const answerModeDisplay = {
     voice: t('mockInterview.answerModes.voice'),
     text: t('mockInterview.answerModes.text'),
@@ -234,7 +233,6 @@ export default function MockInterviewReview({ onLogout }) {
     && setup.experience
     && setup.interviewType
     && setup.difficulty
-    && setup.interviewLanguage
     && setup.answerMode
     && (setup.jobRole !== 'Other (Specify)' || setup.customJobRole.trim()),
   )
@@ -351,7 +349,7 @@ export default function MockInterviewReview({ onLogout }) {
             <p className="mock-review__status" role="status">
               {t('mockInterview.generatingBanner', {
                 count: questionCount || '',
-                language: setup.interviewLanguage === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage'),
+                language: languageDisplay,
               })}
             </p>
           )}

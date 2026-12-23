@@ -425,6 +425,7 @@ def _public_results_payload(session_doc):
 
 class MockInterviewSubmissionSerializer(serializers.Serializer):
     answers = serializers.JSONField()
+    language = serializers.ChoiceField(choices=LANGUAGES, required=False)
 
     def validate_answers(self, value):
         valid_ids = set(self.context.get("question_ids") or [])
@@ -527,8 +528,8 @@ def _evaluation_response_schema(question_ids):
     }
 
 
-def _build_evaluation_prompt(session_doc, submitted_answers):
-    language = session_doc.get("language", "en")
+def _build_evaluation_prompt(session_doc, submitted_answers, evaluation_language=None):
+    language = evaluation_language or session_doc.get("language", "en")
     language_name = "French" if language == "fr" else "English"
     experience = session_doc.get("experience", "fresher")
     experience_text = _EXPERIENCE_DESCRIPTIONS.get(experience, experience)
@@ -564,10 +565,14 @@ def _build_evaluation_prompt(session_doc, submitted_answers):
     )
 
 
-def _evaluate_interview_with_gemini(session_doc, submitted_answers):
+def _evaluate_interview_with_gemini(session_doc, submitted_answers, evaluation_language=None):
     questions = session_doc.get("questions", [])
     question_ids = [q["id"] for q in questions]
-    prompt = _build_evaluation_prompt(session_doc, submitted_answers)
+    prompt = _build_evaluation_prompt(
+        session_doc,
+        submitted_answers,
+        evaluation_language=evaluation_language,
+    )
     schema = _evaluation_response_schema(question_ids)
     max_output_tokens = min(16384, max(2048, len(questions) * 450 + 600))
     return _call_gemini_structured(
@@ -852,6 +857,7 @@ class MockInterviewSessionSubmitView(StudentAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         submitted_answers = serializer.validated_data["answers"]
+        evaluation_language = serializer.validated_data.get("language") or session_doc.get("language", "en")
 
         now = datetime.now(timezone.utc)
         sessions_collection = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION)
@@ -906,7 +912,11 @@ class MockInterviewSessionSubmitView(StudentAPIView):
             )
 
         try:
-            response_text, model_used = _evaluate_interview_with_gemini(session_doc, submitted_answers)
+            response_text, model_used = _evaluate_interview_with_gemini(
+                session_doc,
+                submitted_answers,
+                evaluation_language=evaluation_language,
+            )
             evaluated_at = datetime.now(timezone.utc)
             evaluation = _validated_evaluation(response_text, session_doc, submitted_answers, evaluated_at)
         except Exception as exc:
@@ -931,6 +941,7 @@ class MockInterviewSessionSubmitView(StudentAPIView):
 
         completed_updates = {
             "submittedAnswers": submitted_answers,
+            "language": evaluation_language,
             "evaluation": evaluation,
             "evaluationModel": model_used,
             "status": "completed",

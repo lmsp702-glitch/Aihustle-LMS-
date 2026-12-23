@@ -35,7 +35,6 @@ export const DEFAULT_MOCK_INTERVIEW_SETUP = {
   experience: '',
   interviewType: '',
   difficulty: '',
-  interviewLanguage: '',
   answerMode: '',
 }
 
@@ -56,16 +55,14 @@ export function readMockInterviewSetup(storage = globalThis.sessionStorage) {
       return { ...DEFAULT_MOCK_INTERVIEW_SETUP }
     }
 
-    const setup = {
-      ...DEFAULT_MOCK_INTERVIEW_SETUP,
-      ...savedSetup,
+    return {
+      jobRole: typeof savedSetup.jobRole === 'string' ? savedSetup.jobRole : '',
+      customJobRole: typeof savedSetup.customJobRole === 'string' ? savedSetup.customJobRole : '',
+      experience: typeof savedSetup.experience === 'string' ? savedSetup.experience : '',
+      interviewType: typeof savedSetup.interviewType === 'string' ? savedSetup.interviewType : '',
+      difficulty: typeof savedSetup.difficulty === 'string' ? savedSetup.difficulty : '',
+      answerMode: typeof savedSetup.answerMode === 'string' ? savedSetup.answerMode : '',
     }
-
-    if (setup.interviewLanguage !== 'en' && setup.interviewLanguage !== 'fr') {
-      setup.interviewLanguage = ''
-    }
-
-    return setup
   } catch {
     return { ...DEFAULT_MOCK_INTERVIEW_SETUP }
   }

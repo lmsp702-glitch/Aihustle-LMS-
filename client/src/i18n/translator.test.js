@@ -346,3 +346,16 @@ test('MockInterviewSession submits answers for evaluation and MockInterviewResul
   assert.match(dashboardSource, /path="\/student\/mock-interview\/results"/)
   assert.match(dashboardSource, /<MockInterviewResults\s+onLogout=\{onLogout\}\s*\/>/)
 })
+
+test('Mock Interview uses global website language across setup, review, session submission, and results', () => {
+  const setupSource = fs.readFileSync(new URL('../MockInterviewSetup.jsx', import.meta.url), 'utf8')
+  const reviewSource = fs.readFileSync(new URL('../MockInterviewReview.jsx', import.meta.url), 'utf8')
+  const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(setupSource, /InterviewLanguageDropdown|interviewLanguage/)
+  assert.match(setupSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
+  assert.doesNotMatch(reviewSource, /interviewLanguage/)
+  assert.match(reviewSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
+  assert.match(sessionSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
+  assert.match(sessionSource, /JSON\.stringify\(\{ answers: answersPayload, language \}\)/)
+})
