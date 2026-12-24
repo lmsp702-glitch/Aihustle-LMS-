@@ -12,7 +12,12 @@ from rest_framework.response import Response
 
 from authentication.approval import hustler_access_error
 from core.mongo import parse_object_id, serialize_document
-from core.mongodb import check_mongo_connection, collection
+from core.mongodb import (
+    check_mongo_connection,
+    collection,
+    log_mongo_error,
+    mongo_health_detail,
+)
 from core.serializers import HealthSerializer
 
 
@@ -38,7 +43,8 @@ class HealthCheckView(GenericAPIView):
         try:
             check_mongo_connection()
         except (RuntimeError, PyMongoError) as exc:
-            detail = "MongoDB is not configured." if isinstance(exc, RuntimeError) else "MongoDB Atlas is unreachable."
+            log_mongo_error(exc, context="health_check")
+            detail = mongo_health_detail(exc)
             return Response(
                 {
                     "status": "degraded",

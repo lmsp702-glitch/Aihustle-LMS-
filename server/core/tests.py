@@ -933,6 +933,76 @@ class HealthCheckTests(SimpleTestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["database"], "unavailable")
 
+    @patch("core.views.check_mongo_connection")
+    def test_health_distinguishes_auth_failure_from_network_failure_without_exposing_secrets(self, check_mongo):
+        from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
+
+        secret_uri = "mongodb+srv://dbuser:SuperSecretPass123@cluster0.example.mongodb.net/"
+        auth_exc = OperationFailure(
+            f"bad auth : authentication failed for {secret_uri}",
+            code=8000,
+        )
+        check_mongo.side_effect = auth_exc
+        with (
+            override_settings(MONGODB_URI=secret_uri),
+            self.assertLogs("core.mongodb", level="ERROR") as auth_logs,
+        ):
+            auth_response = self.client.get("/api/health/")
+
+        self.assertEqual(auth_response.status_code, 503)
+        self.assertEqual(auth_response.json()["detail"], "MongoDB Atlas authentication failed.")
+        joined_auth_logs = "\n".join(auth_logs.output)
+        self.assertIn("category=authentication", joined_auth_logs)
+        self.assertIn("code=8000", joined_auth_logs)
+        self.assertNotIn("SuperSecretPass123", joined_auth_logs)
+        self.assertNotIn("SuperSecretPass123", auth_response.content.decode("utf-8"))
+
+        network_exc = ServerSelectionTimeoutError(
+            f"cluster0.example.mongodb.net:27017 timed out using {secret_uri}"
+        )
+        check_mongo.side_effect = network_exc
+        with (
+            override_settings(MONGODB_URI=secret_uri),
+            self.assertLogs("core.mongodb", level="ERROR") as net_logs,
+        ):
+            net_response = self.client.get("/api/health/")
+
+        self.assertEqual(net_response.status_code, 503)
+        self.assertEqual(net_response.json()["detail"], "MongoDB Atlas is unreachable.")
+        joined_net_logs = "\n".join(net_logs.output)
+        self.assertIn("category=network", joined_net_logs)
+        self.assertNotIn("SuperSecretPass123", joined_net_logs)
+
+    @patch("authentication.views.authenticate_user")
+    def test_login_middleware_logs_auth_failure_without_exposing_credentials(self, mock_authenticate):
+        from pymongo.errors import OperationFailure
+
+        secret_uri = "mongodb+srv://dbuser:TopSecret999@cluster0.example.mongodb.net/"
+        mock_authenticate.side_effect = OperationFailure(
+            f"bad auth : authentication failed ({secret_uri})",
+            code=8000,
+        )
+        with (
+            override_settings(MONGODB_URI=secret_uri),
+            self.assertLogs("core.mongodb", level="ERROR") as logs,
+        ):
+            response = self.client.post(
+                "/api/auth/login/",
+                {"identifier": "student@example.com", "password": "Password123!"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json(),
+            {"message": "The database service is temporarily unavailable."},
+        )
+        joined_logs = "\n".join(logs.output)
+        self.assertIn("category=authentication", joined_logs)
+        self.assertIn("/api/auth/login/", joined_logs)
+        self.assertNotIn("TopSecret999", joined_logs)
+        self.assertNotIn("TopSecret999", response.content.decode("utf-8"))
+
     def test_api_documentation_routes_are_available(self):
         schema = self.client.get("/api/schema/")
         docs = self.client.get("/api/docs/")

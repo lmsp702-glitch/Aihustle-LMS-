@@ -105,8 +105,8 @@ DATABASES = {
     }
 }
 
-MONGODB_URI = os.getenv("MONGODB_URI", "")
-MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "aihustle_lms")
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "aihustle_lms").strip() or "aihustle_lms"
 _frontend_origins = [
     origin.strip()
     for origin in os.getenv(

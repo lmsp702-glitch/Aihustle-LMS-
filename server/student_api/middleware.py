@@ -1,6 +1,8 @@
 from django.http import JsonResponse
 from pymongo.errors import PyMongoError
 
+from core.mongodb import log_mongo_error
+
 
 class ApiJsonErrorMiddleware:
     def __init__(self, get_response):
@@ -18,6 +20,7 @@ class ApiJsonErrorMiddleware:
 
     def process_exception(self, request, exception):
         if request.path.startswith("/api/") and isinstance(exception, PyMongoError):
+            log_mongo_error(exception, context=request.path)
             return JsonResponse(
                 {"message": "The database service is temporarily unavailable."},
                 status=503,
