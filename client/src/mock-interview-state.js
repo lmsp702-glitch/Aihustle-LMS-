@@ -19,10 +19,10 @@ export const MOCK_INTERVIEW_ROLE_TRANSLATION_KEYS = {
 }
 
 export const MOCK_INTERVIEW_DURATION_QUESTION_COUNTS = {
+  2: 2,
   10: 6,
   15: 10,
   20: 13,
-  30: 20,
 }
 
 export function getMockInterviewQuestionCount(duration) {
@@ -40,8 +40,6 @@ export const DEFAULT_MOCK_INTERVIEW_SETUP = {
 
 export const DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP = {
   duration: '',
-  interviewerExperience: '',
-  interviewerGender: '',
 }
 
 export function readMockInterviewSetup(storage = globalThis.sessionStorage) {
@@ -90,9 +88,9 @@ export function readMockInterviewReviewSetup(storage = globalThis.sessionStorage
       return { ...DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP }
     }
 
+    const duration = String(savedSetup.duration || '').trim()
     return {
-      ...DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP,
-      ...savedSetup,
+      duration: getMockInterviewQuestionCount(duration) ? duration : '',
     }
   } catch {
     return { ...DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP }

@@ -248,28 +248,17 @@ export default function MockInterviewSetup() {
 
   return (
     <div className="mock-setup">
-      <Link className="mock-setup__back" to="/student/mock-interview">
-        <SetupIcon name="arrowLeft" size={18} />
-        <span>{t('mockInterview.setup.backToDashboard')}</span>
-      </Link>
-
       <div className="mock-setup__heading-row">
-        <div>
+        <div className="mock-setup__title-group">
+          <Link
+            className="mock-setup__back"
+            to="/student/mock-interview"
+            aria-label={t('mockInterview.setup.backToDashboard')}
+          >
+            <span aria-hidden="true">←</span>
+          </Link>
+          <span className="mock-setup__title-divider" aria-hidden="true" />
           <h1>{t('mockInterview.setup.title')}</h1>
-        </div>
-        <div className="mock-setup__steps" aria-label={t('mockInterview.stepsAria')}>
-          <div className="mock-setup__step is-active">
-            <span>1</span>
-            <strong>{t('mockInterview.steps.setup')}</strong>
-          </div>
-          <div className="mock-setup__step">
-            <span>2</span>
-            <strong>{t('mockInterview.steps.review')}</strong>
-          </div>
-          <div className="mock-setup__step">
-            <span>3</span>
-            <strong>{t('mockInterview.steps.interview')}</strong>
-          </div>
         </div>
       </div>
 
@@ -371,6 +360,22 @@ export default function MockInterviewSetup() {
         </section>
 
         <aside className="mock-setup__sidebar">
+          <div className="mock-setup__steps" aria-label={t('mockInterview.stepsAria')}>
+            <div className="mock-setup__step is-active">
+              <span>1</span>
+              <strong>{t('mockInterview.steps.setup')}</strong>
+            </div>
+            <span className="mock-setup__step-chevron" aria-hidden="true">›</span>
+            <div className="mock-setup__step">
+              <span>2</span>
+              <strong>{t('mockInterview.steps.review')}</strong>
+            </div>
+            <span className="mock-setup__step-chevron" aria-hidden="true">›</span>
+            <div className="mock-setup__step">
+              <span>3</span>
+              <strong>{t('mockInterview.steps.interview')}</strong>
+            </div>
+          </div>
           <section className="mock-setup__summary">
             <div className="mock-setup__summary-heading">
               <h2>{t('mockInterview.setup.summaryTitle')}</h2>

@@ -62,19 +62,12 @@ test('returns safe defaults for missing or invalid setup storage', () => {
   assert.equal(readMockInterviewSetup(storage).experience, '')
 })
 
-test('returns empty Page 2 defaults and persists Page 2 selections', () => {
+test('returns empty review defaults and persists duration selection', () => {
   const storage = createMemoryStorage()
   const emptyReviewSetup = readMockInterviewReviewSetup(storage)
 
-  assert.equal(emptyReviewSetup.duration, '')
-  assert.equal(emptyReviewSetup.interviewerExperience, '')
-  assert.equal(emptyReviewSetup.interviewerGender, '')
-
-  const reviewSetup = {
-    duration: '20',
-    interviewerExperience: 'character',
-    interviewerGender: 'male',
-  }
+  assert.deepEqual(emptyReviewSetup, { duration: '' })
+  const reviewSetup = { duration: '20' }
   assert.equal(saveMockInterviewReviewSetup(reviewSetup, storage), true)
   assert.equal(
     storage.getItem(MOCK_INTERVIEW_REVIEW_STORAGE_KEY),
@@ -83,17 +76,18 @@ test('returns empty Page 2 defaults and persists Page 2 selections', () => {
   assert.deepEqual(readMockInterviewReviewSetup(storage), reviewSetup)
 })
 
-test('derives exact question counts from duration and stores generated interview sessions safely', () => {
+test('derives exact question counts from supported durations and stores sessions safely', () => {
   assert.deepEqual(MOCK_INTERVIEW_DURATION_QUESTION_COUNTS, {
+    2: 2,
     10: 6,
     15: 10,
     20: 13,
-    30: 20,
   })
+  assert.equal(getMockInterviewQuestionCount('2'), 2)
   assert.equal(getMockInterviewQuestionCount('10'), 6)
   assert.equal(getMockInterviewQuestionCount('15'), 10)
   assert.equal(getMockInterviewQuestionCount('20'), 13)
-  assert.equal(getMockInterviewQuestionCount('30'), 20)
+  assert.equal(getMockInterviewQuestionCount('30'), null)
   assert.equal(getMockInterviewQuestionCount('99'), null)
 
   const store = new Map()

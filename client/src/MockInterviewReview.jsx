@@ -17,8 +17,8 @@ function ReviewIcon({ name, size = 20 }) {
     arrowLeft: <><path d="m15 18-6-6 6-6" /><path d="M9 12h10" /></>,
     arrowRight: <><path d="M5 12h14M14 7l5 5-5 5" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
-    monitor: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>,
     user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+    monitor: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>,
     mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" /></>,
     check: <><path d="m5 12 4 4L19 6" /></>,
     info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>,
@@ -36,12 +36,14 @@ function ReviewIcon({ name, size = 20 }) {
   )
 }
 
-function ChoiceButton({ selected, onClick, children, className = '' }) {
+function ChoiceButton({ selected, onClick, children, className = '', disabled = false }) {
   return (
     <button
       type="button"
       className={`mock-review__choice${selected ? ' is-selected' : ''} ${className}`.trim()}
       onClick={onClick}
+      disabled={disabled}
+      aria-pressed={selected}
     >
       {children}
       {selected && <span className="mock-review__choice-check"><ReviewIcon name="check" size={14} /></span>}
@@ -72,10 +74,10 @@ function Avatar({ gender }) {
 }
 
 const durationOptions = [
+  { value: '2', count: 2 },
   { value: '10', count: 6 },
   { value: '15', count: 10 },
   { value: '20', count: 13 },
-  { value: '30', count: 20 },
 ]
 
 const roleDisplayKeys = {
@@ -98,13 +100,11 @@ export default function MockInterviewReview({ onLogout }) {
   const { language, t } = useOptionalStudentLanguage()
   const [setup] = useState(() => readMockInterviewSetup())
   const [reviewSetup, setReviewSetup] = useState(() => readMockInterviewReviewSetup())
+  const [interviewerExperience, setInterviewerExperience] = useState('character')
+  const [interviewerGender, setInterviewerGender] = useState('female')
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationError, setGenerationError] = useState('')
-  const {
-    duration,
-    interviewerExperience,
-    interviewerGender,
-  } = reviewSetup
+  const { duration } = reviewSetup
 
   useEffect(() => {
     saveMockInterviewReviewSetup(reviewSetup)
@@ -153,8 +153,6 @@ export default function MockInterviewReview({ onLogout }) {
             duration,
             questionCount,
             answerMode: setup.answerMode || 'text',
-            interviewerExperience,
-            interviewerGender: interviewerGender || 'female',
           }),
         },
         API_BASE_URL,
@@ -214,20 +212,6 @@ export default function MockInterviewReview({ onLogout }) {
     voice: t('mockInterview.answerModes.voice'),
     text: t('mockInterview.answerModes.text'),
   }[setup.answerMode] || t('mockInterview.notSelected')
-  const genderLabel = interviewerGender === 'female'
-    ? t('mockInterview.review.femaleLabel')
-    : interviewerGender === 'male'
-      ? t('mockInterview.review.maleLabel')
-      : ''
-  const interviewer = interviewerExperience === 'character'
-    ? genderLabel
-      ? t('mockInterview.review.interviewerWithGender', { experience: t('mockInterview.review.aiCharacter'), gender: genderLabel })
-      : t('mockInterview.review.aiCharacter')
-    : interviewerExperience === 'voice'
-      ? genderLabel
-        ? t('mockInterview.review.interviewerWithGender', { experience: t('mockInterview.review.voiceOnly'), gender: genderLabel })
-        : t('mockInterview.review.voiceOnly')
-      : t('mockInterview.notSelected')
   const isPageOneComplete = Boolean(
     setup.jobRole
     && setup.experience
@@ -236,28 +220,24 @@ export default function MockInterviewReview({ onLogout }) {
     && setup.answerMode
     && (setup.jobRole !== 'Other (Specify)' || setup.customJobRole.trim()),
   )
-  const isReviewComplete = Boolean(
-    duration
-    && interviewerExperience
-    && (interviewerExperience === 'voice' || interviewerGender),
-  )
+  const isReviewComplete = Boolean(duration && questionCount)
 
   return (
     <div className="mock-review">
-      <Link className="mock-review__back" to="/student/mock-interview">
-        <ReviewIcon name="arrowLeft" size={18} />
-        <span>{t('mockInterview.review.backToDashboard')}</span>
-      </Link>
-
       <div className="mock-review__heading-row">
-        <div>
-          <h1>{t('mockInterview.review.title')}</h1>
-          <p>{t('mockInterview.review.subtitle')}</p>
-        </div>
-        <div className="mock-review__steps" aria-label={t('mockInterview.stepsAria')}>
-          <div className="mock-review__step is-complete"><span><ReviewIcon name="check" size={15} /></span><strong>{t('mockInterview.steps.setup')}</strong></div>
-          <div className="mock-review__step is-active"><span>2</span><strong>{t('mockInterview.steps.review')}</strong></div>
-          <div className="mock-review__step"><span>3</span><strong>{t('mockInterview.steps.interview')}</strong></div>
+        <div className="mock-review__title-group">
+          <Link
+            className="mock-review__back"
+            to="/student/mock-interview"
+            aria-label={t('mockInterview.review.backToDashboard')}
+          >
+            <ReviewIcon name="arrowLeft" size={20} />
+          </Link>
+          <span className="mock-review__title-divider" aria-hidden="true" />
+          <div className="mock-review__title-copy">
+            <h1>{t('mockInterview.review.title')}</h1>
+            <p>{t('mockInterview.review.subtitle')}</p>
+          </div>
         </div>
       </div>
 
@@ -287,10 +267,10 @@ export default function MockInterviewReview({ onLogout }) {
               <span><ReviewIcon name="monitor" size={23} /></span>
               <div><h2>{t('mockInterview.review.experienceTitle')}</h2><p>{t('mockInterview.review.experienceSubtitle')}</p></div>
             </div>
-            <div className="mock-review__experience">
+            <div className="mock-review__experience" role="group" aria-label={t('mockInterview.review.experienceTitle')}>
               <ChoiceButton
                 selected={interviewerExperience === 'character'}
-                onClick={() => updateReviewSetup('interviewerExperience', 'character')}
+                onClick={() => setInterviewerExperience('character')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="user" size={22} /></span>
@@ -299,7 +279,7 @@ export default function MockInterviewReview({ onLogout }) {
               </ChoiceButton>
               <ChoiceButton
                 selected={interviewerExperience === 'voice'}
-                onClick={() => updateReviewSetup('interviewerExperience', 'voice')}
+                onClick={() => setInterviewerExperience('voice')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="mic" size={22} /></span>
@@ -314,12 +294,12 @@ export default function MockInterviewReview({ onLogout }) {
               <span><ReviewIcon name="user" size={23} /></span>
               <div><h2>{t('mockInterview.review.chooseCharacterTitle')}</h2><p>{t('mockInterview.review.chooseCharacterSubtitle')}</p></div>
             </div>
-            <div className="mock-review__characters">
-              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => updateReviewSetup('interviewerGender', 'male')}>
+            <div className="mock-review__characters" role="group" aria-label={t('mockInterview.review.chooseCharacterTitle')}>
+              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => setInterviewerGender('male')}>
                 <Avatar gender="male" />
                 <span><i className="mock-review__radio" />{t('mockInterview.review.maleInterviewer')}</span>
               </ChoiceButton>
-              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => updateReviewSetup('interviewerGender', 'female')}>
+              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => setInterviewerGender('female')}>
                 <Avatar gender="female" />
                 <span><i className="mock-review__radio" />{t('mockInterview.review.femaleInterviewer')}</span>
               </ChoiceButton>
@@ -328,6 +308,22 @@ export default function MockInterviewReview({ onLogout }) {
         </section>
 
         <aside className="mock-review__sidebar">
+          <div className="mock-review__steps" aria-label={t('mockInterview.stepsAria')}>
+            <div className="mock-review__step is-complete">
+              <span><ReviewIcon name="check" size={14} /></span>
+              <strong>{t('mockInterview.steps.setup')}</strong>
+            </div>
+            <span className="mock-review__step-chevron" aria-hidden="true">›</span>
+            <div className="mock-review__step is-active">
+              <span>2</span>
+              <strong>{t('mockInterview.steps.review')}</strong>
+            </div>
+            <span className="mock-review__step-chevron" aria-hidden="true">›</span>
+            <div className="mock-review__step">
+              <span>3</span>
+              <strong>{t('mockInterview.steps.interview')}</strong>
+            </div>
+          </div>
           <section className="mock-review__summary">
             <div className="mock-review__summary-heading">
               <h2>{t('mockInterview.review.summaryTitle')}</h2>
@@ -341,7 +337,6 @@ export default function MockInterviewReview({ onLogout }) {
               <div><dt><ReviewIcon name="globe" size={18} />{t('mockInterview.setup.summaryLanguage')}</dt><dd>{languageDisplay}</dd></div>
               <div><dt><ReviewIcon name="message" size={18} />{t('mockInterview.setup.summaryAnswerMode')}</dt><dd>{answerModeDisplay}</dd></div>
               <div><dt><ReviewIcon name="clock" size={18} />{t('mockInterview.review.summaryDuration')}</dt><dd>{duration ? t('mockInterview.review.minutesWithCount', { minutes: duration, questionsLabel: t('mockInterview.questionsCountLabel', { count: questionCount }) }) : t('mockInterview.notSelected')}</dd></div>
-              <div><dt><ReviewIcon name="monitor" size={18} />{t('mockInterview.review.summaryInterviewer')}</dt><dd>{interviewer}</dd></div>
             </dl>
             <p className="mock-review__note"><ReviewIcon name="info" size={18} />{t('mockInterview.review.note')}</p>
           </section>

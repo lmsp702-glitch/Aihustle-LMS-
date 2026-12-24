@@ -3,6 +3,7 @@ import json
 import logging
 import random
 import time
+import unicodedata
 
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -22,18 +23,16 @@ from student_api.views import StudentAPIView
 logger = logging.getLogger(__name__)
 
 DURATION_QUESTION_COUNTS = {
+    "2": 2,
     "10": 6,
     "15": 10,
     "20": 13,
-    "30": 20,
 }
 EXPERIENCE_LEVELS = ("fresher", "entry", "mid")
 INTERVIEW_TYPES = ("technical", "behavioral", "mixed")
 DIFFICULTIES = ("beginner", "intermediate", "advanced")
 LANGUAGES = ("en", "fr")
 ANSWER_MODES = ("voice", "text")
-INTERVIEWER_EXPERIENCES = ("character", "voice")
-INTERVIEWER_GENDERS = ("male", "female")
 
 MOCK_INTERVIEW_SESSIONS_COLLECTION = "mock_interview_sessions"
 GEMINI_MAX_RETRIES = 1
@@ -60,16 +59,6 @@ class MockInterviewQuestionGenerationSerializer(serializers.Serializer):
     )
     questionCount = serializers.IntegerField(min_value=1, max_value=25, required=False)
     answerMode = serializers.ChoiceField(choices=ANSWER_MODES, required=False, default="text")
-    interviewerExperience = serializers.ChoiceField(
-        choices=INTERVIEWER_EXPERIENCES,
-        required=False,
-        default="character",
-    )
-    interviewerGender = serializers.ChoiceField(
-        choices=INTERVIEWER_GENDERS,
-        required=False,
-        default="female",
-    )
 
     def validate_jobRole(self, value):
         cleaned = " ".join(value.split())
@@ -385,8 +374,6 @@ def _public_session_payload(session_doc):
             "language": session_doc["language"],
             "duration": session_doc.get("duration", ""),
             "answerMode": session_doc.get("answerMode", "text"),
-            "interviewerExperience": session_doc.get("interviewerExperience", "character"),
-            "interviewerGender": session_doc.get("interviewerGender", "female"),
         },
         "questions": session_doc.get("questions", []),
         "submittedAnswers": _sanitize_submitted_answers_dict(session_doc.get("submittedAnswers")),
@@ -411,8 +398,6 @@ def _public_results_payload(session_doc):
             "language": session_doc.get("language", "en"),
             "duration": session_doc.get("duration", ""),
             "answerMode": session_doc.get("answerMode", "text"),
-            "interviewerExperience": session_doc.get("interviewerExperience", "character"),
-            "interviewerGender": session_doc.get("interviewerGender", "female"),
         },
         "overallScore": evaluation.get("overallScore", 0),
         "overallFeedback": evaluation.get("overallFeedback", ""),
@@ -762,8 +747,6 @@ class MockInterviewQuestionGenerationView(StudentAPIView):
             "duration": data.get("duration", ""),
             "questionCount": data["questionCount"],
             "answerMode": data.get("answerMode", "text"),
-            "interviewerExperience": data.get("interviewerExperience", "character"),
-            "interviewerGender": data.get("interviewerGender", "female"),
             "model": model_used,
             "questions": questions,
             "status": "ready",
@@ -808,6 +791,7 @@ def _load_owned_session(request, session_id):
             status=status.HTTP_404_NOT_FOUND,
         )
     return session_doc, None
+
 
 
 class MockInterviewSessionDetailView(StudentAPIView):

@@ -7,7 +7,7 @@ import jwt
 from bson import ObjectId
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from PIL import Image
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from rest_framework.test import APIClient
@@ -4068,7 +4068,7 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
     def test_duration_derives_exact_question_counts_and_persists_owned_session(self):
         from django.test import override_settings
 
-        expected_counts = {"10": 6, "15": 10, "20": 13, "30": 20}
+        expected_counts = {"2": 2, "10": 6, "15": 10, "20": 13}
         for duration, count in expected_counts.items():
             gemini_client = MagicMock()
             gemini_client.models.generate_content.return_value = SimpleNamespace(

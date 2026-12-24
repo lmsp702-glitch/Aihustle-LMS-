@@ -23,6 +23,7 @@ import {
   translateRecommendationWhy,
 } from './course-content.js'
 import { isReturningStudentVisit, recordStudentDashboardVisit } from '../student-welcome.js'
+import { getMockInterviewQuestionCount } from '../mock-interview-state.js'
 
 function createMemoryStorage() {
   const store = new Map()
@@ -55,6 +56,15 @@ test('persists and restores French and English language selections in storage', 
   assert.equal(saveStudentLanguage('en', storage), true)
   assert.equal(storage.getItem(STUDENT_LANGUAGE_STORAGE_KEY), 'en')
   assert.equal(readSavedStudentLanguage(storage), 'en')
+})
+
+test('Mock Interview durations map to the supported question counts', () => {
+  assert.equal(getMockInterviewQuestionCount('2'), 2)
+  assert.equal(getMockInterviewQuestionCount(2), 2)
+  assert.equal(getMockInterviewQuestionCount('10'), 6)
+  assert.equal(getMockInterviewQuestionCount('15'), 10)
+  assert.equal(getMockInterviewQuestionCount('20'), 13)
+  assert.equal(getMockInterviewQuestionCount('30'), null)
 })
 
 test('English and French dictionaries share identical leaf keys with non-empty values', () => {
@@ -347,6 +357,7 @@ test('MockInterviewSession submits answers for evaluation and MockInterviewResul
   assert.match(dashboardSource, /<MockInterviewResults\s+onLogout=\{onLogout\}\s*\/>/)
 })
 
+<<<<<<< Updated upstream
 test('Mock Interview uses global website language across setup, review, session submission, and results', () => {
   const setupSource = fs.readFileSync(new URL('../MockInterviewSetup.jsx', import.meta.url), 'utf8')
   const reviewSource = fs.readFileSync(new URL('../MockInterviewReview.jsx', import.meta.url), 'utf8')
@@ -358,4 +369,37 @@ test('Mock Interview uses global website language across setup, review, session 
   assert.match(reviewSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
   assert.match(sessionSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
   assert.match(sessionSource, /JSON\.stringify\(\{ answers: answersPayload, language \}\)/)
+=======
+test('MockInterviewSession preserves browser media, voice input, and LMS answer submission', () => {
+  const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
+
+  assert.match(sessionSource, /navigator\.mediaDevices\.getUserMedia/)
+  assert.match(sessionSource, /navigator\.mediaDevices\.getDisplayMedia/)
+  assert.match(sessionSource, /video: deviceId \? \{ deviceId: \{ exact: deviceId \} \} : true/)
+  assert.match(sessionSource, /screenShareStreamRef\.current = stream/)
+  assert.match(sessionSource, /track\.onended = \(\) =>/)
+  assert.match(sessionSource, /stopMediaStream\(cameraStreamRef\.current\)/)
+  assert.match(sessionSource, /stopMediaStream\(screenShareStreamRef\.current\)/)
+  assert.match(sessionSource, /pauseMicrophoneForRecognition\(\)/)
+  assert.match(sessionSource, /SpeechRecognitionApi/)
+  assert.match(sessionSource, /recognition\.lang = session\?\.language === 'fr' \? 'fr-FR' : 'en-US'/)
+  assert.match(sessionSource, /recognition\.onresult =/)
+  assert.match(sessionSource, /appendRecognizedAnswer\(sessionId, questionId, cleanedFinal\)/)
+  assert.match(sessionSource, /appendRecognizedAnswer\(sessionId, questionId, remainingInterim\)/)
+  assert.match(sessionSource, /onClick=\{\(\) => selectQuestion\(currentIndex \+ 1\)\}/)
+  assert.match(sessionSource, /mock-session__speech-nav/)
+  assert.doesNotMatch(sessionSource, /mock-session__answer-panel|mockInterview\.session\.answerWorkspace/)
+  assert.match(sessionSource, /disabled=\{isCameraBusy\}/)
+  assert.match(sessionSource, /disabled=\{isScreenShareBusy\}/)
+  assert.match(sessionSource, /requestFullscreen/)
+  assert.match(sessionSource, /draftStateRef\.current\.answers/)
+  assert.match(sessionSource, /currentQuestion\.question/)
+  assert.match(sessionSource, /mock-interviews\/sessions\/\$\{encodeURIComponent\(session\.sessionId\)\}\/submit/)
+  assert.match(sessionSource, /aria-valuenow=\{currentIndex \+ 1\}/)
+  assert.match(sessionSource, /mock-session__camera-pip/)
+  assert.match(sessionSource, /mock-session__screen-share-video/)
+  assert.match(sessionSource, /localMicrophoneNotice/)
+  assert.equal(typeof en.mockInterview.session.interviewerReady, 'string')
+  assert.equal(typeof fr.mockInterview.session.interviewerReady, 'string')
+>>>>>>> Stashed changes
 })
