@@ -357,7 +357,6 @@ test('MockInterviewSession submits answers for evaluation and MockInterviewResul
   assert.match(dashboardSource, /<MockInterviewResults\s+onLogout=\{onLogout\}\s*\/>/)
 })
 
-<<<<<<< Updated upstream
 test('Mock Interview uses global website language across setup, review, session submission, and results', () => {
   const setupSource = fs.readFileSync(new URL('../MockInterviewSetup.jsx', import.meta.url), 'utf8')
   const reviewSource = fs.readFileSync(new URL('../MockInterviewReview.jsx', import.meta.url), 'utf8')
@@ -369,7 +368,8 @@ test('Mock Interview uses global website language across setup, review, session 
   assert.match(reviewSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
   assert.match(sessionSource, /const \{ language, t \} = useOptionalStudentLanguage\(\)/)
   assert.match(sessionSource, /JSON\.stringify\(\{ answers: answersPayload, language \}\)/)
-=======
+})
+
 test('MockInterviewSession preserves browser media, voice input, and LMS answer submission', () => {
   const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
 
@@ -401,5 +401,4 @@ test('MockInterviewSession preserves browser media, voice input, and LMS answer 
   assert.match(sessionSource, /localMicrophoneNotice/)
   assert.equal(typeof en.mockInterview.session.interviewerReady, 'string')
   assert.equal(typeof fr.mockInterview.session.interviewerReady, 'string')
->>>>>>> Stashed changes
 })

@@ -558,10 +558,6 @@ export default function MockInterviewSession({ onLogout }) {
     }
     if (!sessionId) return
 
-<<<<<<< Updated upstream
-    const recognition = new SpeechRecognitionApi()
-    recognition.lang = language === 'fr' ? 'fr-FR' : 'en-US'
-=======
     let recognition
     try {
       recognition = new SpeechRecognitionApi()
@@ -571,7 +567,6 @@ export default function MockInterviewSession({ onLogout }) {
     }
     recognitionMicRestoreRef.current = pauseMicrophoneForRecognition()
     recognition.lang = session?.language === 'fr' ? 'fr-FR' : 'en-US'
->>>>>>> Stashed changes
     recognition.continuous = true
     recognition.interimResults = true
     recognitionStopRequestedRef.current = false
@@ -1232,17 +1227,12 @@ export default function MockInterviewSession({ onLogout }) {
                     : t('mockInterview.session.textModeBadge')}</dd>
                 </div>
                 <div>
-<<<<<<< Updated upstream
-                  <dt>{t('mockInterview.session.languageLabel')}</dt>
-                  <dd>{language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
-=======
                   <dt><SessionIcon name="user" size={15} />{t('mockInterview.session.interviewerLabel')}</dt>
                   <dd>{t('mockInterview.session.aiInterviewer')}</dd>
                 </div>
                 <div>
                   <dt><SessionIcon name="globe" size={15} />{t('mockInterview.session.languageLabel')}</dt>
                   <dd>{session.language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
->>>>>>> Stashed changes
                 </div>
               </dl>
             </section>
