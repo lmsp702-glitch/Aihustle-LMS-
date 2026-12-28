@@ -7,6 +7,10 @@ import {
   getRecordingFileExtension,
   getSupportedRecordingMimeType,
 } from './mock-interview-recording.js'
+import {
+  getMockInterviewDashboardCache,
+  setMockInterviewDashboardCache,
+} from './mock-interview-dashboard-cache.js'
 
 test('selects only a recording format supported by the browser', () => {
   const mediaRecorder = {
@@ -136,4 +140,41 @@ test('recordings page supports search, sorting, dynamic role filters and deletio
   assert.match(pageSource, /window\.confirm/)
   assert.match(english, /pageTitle: 'Interview Recordings'/)
   assert.match(french, /pageTitle: 'Enregistrements d’entretien'/)
+})
+
+test('dashboard remount restores cached interview history and refreshed recording totals', () => {
+  const dashboardSource = fs.readFileSync(
+    new URL('./MockInterviewDashboard.jsx', import.meta.url),
+    'utf8',
+  )
+  const recordingsPageSource = fs.readFileSync(
+    new URL('./MockInterviewRecordings.jsx', import.meta.url),
+    'utf8',
+  )
+  const authToken = 'mock-interview-cache-test-token'
+  const interview = { sessionId: 'session-1', status: 'completed' }
+  const recording = { recordingId: 'recording-1' }
+
+  setMockInterviewDashboardCache(authToken, {
+    interviews: [interview],
+    recordings: [recording],
+  })
+  assert.deepEqual(getMockInterviewDashboardCache(authToken), {
+    interviews: [interview],
+    recordings: [recording],
+  })
+
+  setMockInterviewDashboardCache(authToken, { recordings: [] })
+  assert.deepEqual(getMockInterviewDashboardCache(authToken), {
+    interviews: [interview],
+    recordings: [],
+  })
+  assert.equal(getMockInterviewDashboardCache('another-user-token'), null)
+  assert.match(dashboardSource, /hasCachedInterviews/)
+  assert.match(dashboardSource, /useState\(\(\) => !hasCachedInterviews\)/)
+  assert.match(dashboardSource, /setMockInterviewDashboardCache\(authToken, \{ interviews: result\.interviews \}\)/)
+  assert.match(dashboardSource, /if \(active\) setInterviews\(result\.interviews\)/)
+  assert.doesNotMatch(dashboardSource, /controller\.abort\(\)/)
+  assert.match(dashboardSource, /interviews\.length > 0 && \(/)
+  assert.match(recordingsPageSource, /setMockInterviewDashboardCache\(authToken, \{\s*recordings:/)
 })

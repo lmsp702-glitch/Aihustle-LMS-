@@ -2,10 +2,21 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
+import {
+  getMockInterviewDashboardCache,
+  readMockInterviewAuthToken,
+  setMockInterviewDashboardCache,
+} from './mock-interview-dashboard-cache.js'
 
 export default function MockInterviewRecordingsButton({ t }) {
-  const [recordingCount, setRecordingCount] = useState(null)
-  const [recordings, setRecordings] = useState([])
+  const authToken = readMockInterviewAuthToken()
+  const cachedRecordings = getMockInterviewDashboardCache(authToken)?.recordings
+  const [recordingCount, setRecordingCount] = useState(
+    () => (Array.isArray(cachedRecordings) ? cachedRecordings.length : null),
+  )
+  const [recordings, setRecordings] = useState(
+    () => (Array.isArray(cachedRecordings) ? cachedRecordings : []),
+  )
   const [refreshKey, setRefreshKey] = useState(0)
   const [errorMessage, setErrorMessage] = useState('')
 
@@ -26,6 +37,7 @@ export default function MockInterviewRecordingsButton({ t }) {
         }
         if (active) {
           const savedRecordings = Array.isArray(body?.recordings) ? body.recordings : []
+          setMockInterviewDashboardCache(authToken, { recordings: savedRecordings })
           setRecordings(savedRecordings)
           setRecordingCount(savedRecordings.length)
           setErrorMessage('')
@@ -45,7 +57,7 @@ export default function MockInterviewRecordingsButton({ t }) {
       controller.abort()
       window.removeEventListener('focus', refreshCount)
     }
-  }, [refreshKey, t])
+  }, [authToken, refreshKey, t])
 
   return (
     <Link

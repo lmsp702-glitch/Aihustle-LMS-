@@ -3,6 +3,11 @@ import { Link, useLocation } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import {
+  getMockInterviewDashboardCache,
+  readMockInterviewAuthToken,
+  setMockInterviewDashboardCache,
+} from './mock-interview-dashboard-cache.js'
 import { MOCK_INTERVIEW_ROLE_TRANSLATION_KEYS } from './mock-interview-state.js'
 import { formatRecordingDuration } from './mock-interview-recording.js'
 import './MockInterviewRecordings.css'
@@ -85,8 +90,14 @@ async function parseResponse(response) {
 export default function MockInterviewRecordings() {
   const { language, t } = useOptionalStudentLanguage()
   const location = useLocation()
-  const hasInitialRecordings = Array.isArray(location.state?.initialRecordings)
-  const initialRecordings = hasInitialRecordings ? location.state.initialRecordings : []
+  const authToken = readMockInterviewAuthToken()
+  const cachedRecordings = getMockInterviewDashboardCache(authToken)?.recordings
+  const routeRecordings = location.state?.initialRecordings
+  const hasRouteRecordings = Array.isArray(routeRecordings)
+  const hasInitialRecordings = hasRouteRecordings || Array.isArray(cachedRecordings)
+  const initialRecordings = Array.isArray(routeRecordings)
+    ? routeRecordings
+    : Array.isArray(cachedRecordings) ? cachedRecordings : []
   const [refreshKey, setRefreshKey] = useState(0)
   const [recordings, setRecordings] = useState(initialRecordings)
   const [loading, setLoading] = useState(!hasInitialRecordings)
@@ -101,7 +112,9 @@ export default function MockInterviewRecordings() {
   useEffect(() => {
     const controller = new AbortController()
     let active = true
-    if (!hasInitialRecordings) setLoading(true)
+    const hasCachedRecordings = hasRouteRecordings
+      || Array.isArray(getMockInterviewDashboardCache(authToken)?.recordings)
+    if (!hasCachedRecordings) setLoading(true)
     setErrorMessage('')
 
     const loadRecordings = async () => {
@@ -112,7 +125,11 @@ export default function MockInterviewRecordings() {
           API_BASE_URL,
         )
         const body = await parseResponse(response)
-        if (active) setRecordings(Array.isArray(body?.recordings) ? body.recordings : [])
+        if (active) {
+          const savedRecordings = Array.isArray(body?.recordings) ? body.recordings : []
+          setMockInterviewDashboardCache(authToken, { recordings: savedRecordings })
+          setRecordings(savedRecordings)
+        }
       } catch (loadError) {
         if (active && loadError?.name !== 'AbortError') {
           setErrorMessage(loadError?.message || t('mockInterview.recordings.loadError'))
@@ -130,7 +147,7 @@ export default function MockInterviewRecordings() {
       controller.abort()
       window.removeEventListener('focus', refreshRecordings)
     }
-  }, [hasInitialRecordings, refreshKey, t])
+  }, [authToken, hasRouteRecordings, refreshKey, t])
 
   const roleFilters = useMemo(() => {
     const filters = [
@@ -247,6 +264,12 @@ export default function MockInterviewRecordings() {
       )
       await parseResponse(response)
       setRecordings((current) => current.filter((recording) => recording.recordingId !== recordingId))
+      const cached = getMockInterviewDashboardCache(authToken)?.recordings
+      if (Array.isArray(cached)) {
+        setMockInterviewDashboardCache(authToken, {
+          recordings: cached.filter((recording) => recording.recordingId !== recordingId),
+        })
+      }
       if (activePlayer?.id === recordingId) setActivePlayer(null)
     } catch (deleteError) {
       setErrorMessage(deleteError?.message || t('mockInterview.recordings.deleteError'))

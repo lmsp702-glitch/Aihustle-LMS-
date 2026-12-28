@@ -3,6 +3,11 @@ import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import {
+  getMockInterviewDashboardCache,
+  readMockInterviewAuthToken,
+  setMockInterviewDashboardCache,
+} from './mock-interview-dashboard-cache.js'
 import MockInterviewRecordingsButton from './MockInterviewRecordingsButton.jsx'
 import './MockInterviewDashboard.css'
 
@@ -67,23 +72,29 @@ const steps = [
 
 export default function MockInterviewDashboard() {
   const { t } = useOptionalStudentLanguage()
-  const [interviews, setInterviews] = useState([])
-  const [isLoading, setIsLoading] = useState(true)
+  const authToken = readMockInterviewAuthToken()
+  const cachedInterviews = getMockInterviewDashboardCache(authToken)?.interviews
+  const hasCachedInterviews = Array.isArray(cachedInterviews)
+  const [interviews, setInterviews] = useState(() => (
+    hasCachedInterviews ? cachedInterviews : []
+  ))
+  const [isLoading, setIsLoading] = useState(() => !hasCachedInterviews)
   const [historyError, setHistoryError] = useState('')
 
   useEffect(() => {
-    const controller = new AbortController()
+    let active = true
+    const hasCachedHistory = Array.isArray(
+      getMockInterviewDashboardCache(authToken)?.interviews,
+    )
+    if (!hasCachedHistory) setIsLoading(true)
+    setHistoryError('')
+
     async function loadHistory() {
-      let auth = null
-      try {
-        const savedAuth = sessionStorage.getItem('lms.auth')
-        auth = savedAuth ? JSON.parse(savedAuth) : null
-      } catch {
-        auth = null
-      }
-      if (typeof auth?.token !== 'string' || !auth.token) {
-        setHistoryError(t('mockInterview.dashboard.historyError'))
-        setIsLoading(false)
+      if (!authToken) {
+        if (active) {
+          setHistoryError(t('mockInterview.dashboard.historyError'))
+          setIsLoading(false)
+        }
         return
       }
 
@@ -91,11 +102,10 @@ export default function MockInterviewDashboard() {
         const response = await fetchWithAuth(
           `${API_BASE_URL}/mock-interviews/sessions`,
           {
-            headers: { Authorization: `Bearer ${auth.token}` },
-            signal: controller.signal,
+            headers: { Authorization: `Bearer ${authToken}` },
           },
           API_BASE_URL,
-          auth.token,
+          authToken,
         )
         const result = await response.json().catch(() => ({}))
         if (isInvalidSessionResponse(response, result)) {
@@ -104,9 +114,10 @@ export default function MockInterviewDashboard() {
         if (!response.ok || !Array.isArray(result.interviews)) {
           throw new Error(result.message || t('mockInterview.dashboard.historyError'))
         }
-        setInterviews(result.interviews)
+        setMockInterviewDashboardCache(authToken, { interviews: result.interviews })
+        if (active) setInterviews(result.interviews)
       } catch (error) {
-        if (error?.name !== 'AbortError' && !controller.signal.aborted) {
+        if (active && error?.name !== 'AbortError') {
           setHistoryError(
             error instanceof Error && error.message
               ? error.message
@@ -114,13 +125,15 @@ export default function MockInterviewDashboard() {
           )
         }
       } finally {
-        if (!controller.signal.aborted) setIsLoading(false)
+        if (active) setIsLoading(false)
       }
     }
 
     loadHistory()
-    return () => controller.abort()
-  }, [t])
+    return () => {
+      active = false
+    }
+  }, [authToken, t])
 
   const completedScores = interviews
     .filter((interview) => interview.status === 'completed' && Number.isFinite(interview.overallScore))
@@ -216,11 +229,13 @@ export default function MockInterviewDashboard() {
             </div>
             <MockInterviewRecordingsButton t={t} />
           </div>
-          {isLoading ? (
+          {isLoading && (
             <p className="mock-interview__history-state" role="status">{t('mockInterview.dashboard.historyLoading')}</p>
-          ) : historyError ? (
+          )}
+          {historyError && (
             <p className="mock-interview__history-state is-error" role="alert">{historyError}</p>
-          ) : interviews.length === 0 ? (
+          )}
+          {!isLoading && !historyError && interviews.length === 0 && (
             <div className="mock-interview__empty">
               <div className="mock-interview__empty-art" aria-hidden="true">
                 <MockIcon name="clipboard" size={48} />
@@ -229,7 +244,8 @@ export default function MockInterviewDashboard() {
               <h3>{t('mockInterview.dashboard.emptyTitle')}</h3>
               <p>{t('mockInterview.dashboard.emptyDescription')}</p>
             </div>
-          ) : (
+          )}
+          {interviews.length > 0 && (
             <ul className="mock-interview__history">
               {interviews.map((interview) => (
                 <li key={interview.sessionId}>
