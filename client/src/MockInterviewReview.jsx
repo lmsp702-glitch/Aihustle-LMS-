@@ -100,11 +100,13 @@ export default function MockInterviewReview({ onLogout }) {
   const { language, t } = useOptionalStudentLanguage()
   const [setup] = useState(() => readMockInterviewSetup())
   const [reviewSetup, setReviewSetup] = useState(() => readMockInterviewReviewSetup())
-  const [interviewerExperience, setInterviewerExperience] = useState('character')
-  const [interviewerGender, setInterviewerGender] = useState('female')
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationError, setGenerationError] = useState('')
-  const { duration } = reviewSetup
+  const {
+    duration,
+    interviewerExperience = 'character',
+    interviewerGender = 'female',
+  } = reviewSetup
 
   useEffect(() => {
     saveMockInterviewReviewSetup(reviewSetup)
@@ -153,6 +155,8 @@ export default function MockInterviewReview({ onLogout }) {
             duration,
             questionCount,
             answerMode: setup.answerMode || 'text',
+            interviewerExperience,
+            interviewerGender,
           }),
         },
         API_BASE_URL,
@@ -270,7 +274,7 @@ export default function MockInterviewReview({ onLogout }) {
             <div className="mock-review__experience" role="group" aria-label={t('mockInterview.review.experienceTitle')}>
               <ChoiceButton
                 selected={interviewerExperience === 'character'}
-                onClick={() => setInterviewerExperience('character')}
+                onClick={() => updateReviewSetup('interviewerExperience', 'character')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="user" size={22} /></span>
@@ -279,7 +283,7 @@ export default function MockInterviewReview({ onLogout }) {
               </ChoiceButton>
               <ChoiceButton
                 selected={interviewerExperience === 'voice'}
-                onClick={() => setInterviewerExperience('voice')}
+                onClick={() => updateReviewSetup('interviewerExperience', 'voice')}
                 className="mock-review__experience-choice"
               >
                 <span className="mock-review__experience-icon"><ReviewIcon name="mic" size={22} /></span>
@@ -295,11 +299,11 @@ export default function MockInterviewReview({ onLogout }) {
               <div><h2>{t('mockInterview.review.chooseCharacterTitle')}</h2><p>{t('mockInterview.review.chooseCharacterSubtitle')}</p></div>
             </div>
             <div className="mock-review__characters" role="group" aria-label={t('mockInterview.review.chooseCharacterTitle')}>
-              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => setInterviewerGender('male')}>
+              <ChoiceButton selected={interviewerGender === 'male'} onClick={() => updateReviewSetup('interviewerGender', 'male')}>
                 <Avatar gender="male" />
                 <span><i className="mock-review__radio" />{t('mockInterview.review.maleInterviewer')}</span>
               </ChoiceButton>
-              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => setInterviewerGender('female')}>
+              <ChoiceButton selected={interviewerGender === 'female'} onClick={() => updateReviewSetup('interviewerGender', 'female')}>
                 <Avatar gender="female" />
                 <span><i className="mock-review__radio" />{t('mockInterview.review.femaleInterviewer')}</span>
               </ChoiceButton>

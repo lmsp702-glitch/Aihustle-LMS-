@@ -4535,3 +4535,148 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         results_res = self._request("get", f"/api/mock-interviews/sessions/{session_id}/results")
         self.assertEqual(results_res.status_code, 200)
         self.assertEqual(results_res.json()["language"], "fr")
+
+    def test_explain_question_requires_ownership_caches_result_and_supports_languages(self):
+        import json as _json
+        from django.test import override_settings
+
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+
+        # Unauthenticated rejected.
+        self.assertEqual(
+            APIClient().post(
+                f"/api/mock-interviews/sessions/{session_id}/questions/q-1/explain",
+                {},
+                format="json",
+            ).status_code,
+            401,
+        )
+
+        # Missing question returns 404.
+        self.assertEqual(
+            self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/questions/q-999/explain",
+                {},
+                format="json",
+            ).status_code,
+            404,
+        )
+
+        # Another student cannot explain someone else's session question.
+        other_token = jwt.encode(
+            {"sub": str(self.other_user_id), "role": "student", "type": "access"},
+            settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+        other_client = APIClient()
+        other_client.credentials(HTTP_AUTHORIZATION=f"Bearer {other_token}")
+        other_user = {**self.user_document, "_id": self.other_user_id}
+        with (
+            patch("authentication.jwt.collection", return_value=SimpleNamespace(find_one=lambda q: other_user)),
+            patch("student_api.mock_interview_views.collection", side_effect=self._collections),
+        ):
+            self.assertEqual(
+                other_client.post(
+                    f"/api/mock-interviews/sessions/{session_id}/questions/q-1/explain",
+                    {},
+                    format="json",
+                ).status_code,
+                404,
+            )
+
+        # Generates and caches explanation in French when requested.
+        explain_client = MagicMock()
+        explain_client.models.generate_content.return_value = SimpleNamespace(
+            text=_json.dumps({
+                "explanation": "Expliquez comment vous structurez votre API et gérez la montée en charge.",
+            })
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=explain_client),
+        ):
+            res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/questions/q-1/explain",
+                {"language": "fr"},
+                format="json",
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.json()["cached"])
+        self.assertEqual(res.json()["language"], "fr")
+        self.assertIn("French", explain_client.models.generate_content.call_args.kwargs["contents"])
+
+        # Subsequent call returns cached explanation without invoking Gemini again.
+        with (
+            override_settings(GEMINI_API_KEY="test-key"),
+            patch("student_api.mock_interview_views.genai.Client") as cached_client_cls,
+        ):
+            cached_res = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/questions/q-1/explain",
+                {"language": "fr"},
+                format="json",
+            )
+        self.assertEqual(cached_res.status_code, 200)
+        self.assertTrue(cached_res.json()["cached"])
+        cached_client_cls.assert_not_called()
+
+    def test_interviewer_gender_and_experience_are_persisted_and_defaulted_safely(self):
+        from django.test import override_settings
+
+        gen_client = MagicMock()
+        gen_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_gemini_payload(2, interview_type="technical", difficulty="beginner", language="en")
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=gen_client),
+        ):
+            res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Frontend Developer",
+                    "experience": "entry",
+                    "interviewType": "technical",
+                    "difficulty": "beginner",
+                    "language": "en",
+                    "duration": "2",
+                    "answerMode": "voice",
+                    "interviewerExperience": "voice",
+                    "interviewerGender": "female",
+                },
+                format="json",
+            )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.json()["setup"]["interviewerGender"], "female")
+        self.assertEqual(res.json()["setup"]["interviewerExperience"], "voice")
+
+        detail_res = self._request("get", f"/api/mock-interviews/sessions/{res.json()['sessionId']}")
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertEqual(detail_res.json()["setup"]["interviewerGender"], "female")
+        self.assertEqual(detail_res.json()["setup"]["interviewerExperience"], "voice")
+
+        # When omitted, safely defaults to character / female.
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=gen_client),
+        ):
+            default_res = self._request(
+                "post",
+                "/api/mock-interviews/generate-questions",
+                {
+                    "jobRole": "Frontend Developer",
+                    "experience": "entry",
+                    "interviewType": "technical",
+                    "difficulty": "beginner",
+                    "language": "fr",
+                    "duration": "2",
+                },
+                format="json",
+            )
+        self.assertEqual(default_res.status_code, 201)
+        self.assertEqual(default_res.json()["setup"]["interviewerGender"], "female")
+        self.assertEqual(default_res.json()["setup"]["interviewerExperience"], "character")

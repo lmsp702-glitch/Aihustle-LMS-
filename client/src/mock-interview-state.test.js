@@ -62,12 +62,20 @@ test('returns safe defaults for missing or invalid setup storage', () => {
   assert.equal(readMockInterviewSetup(storage).experience, '')
 })
 
-test('returns empty review defaults and persists duration selection', () => {
+test('returns default review preferences when missing and persists duration and interviewer voice preferences', () => {
   const storage = createMemoryStorage()
   const emptyReviewSetup = readMockInterviewReviewSetup(storage)
 
-  assert.deepEqual(emptyReviewSetup, { duration: '' })
-  const reviewSetup = { duration: '20' }
+  assert.deepEqual(emptyReviewSetup, {
+    duration: '',
+    interviewerExperience: 'character',
+    interviewerGender: 'female',
+  })
+  const reviewSetup = {
+    duration: '20',
+    interviewerExperience: 'voice',
+    interviewerGender: 'female',
+  }
   assert.equal(saveMockInterviewReviewSetup(reviewSetup, storage), true)
   assert.equal(
     storage.getItem(MOCK_INTERVIEW_REVIEW_STORAGE_KEY),

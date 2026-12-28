@@ -33,6 +33,8 @@ INTERVIEW_TYPES = ("technical", "behavioral", "mixed")
 DIFFICULTIES = ("beginner", "intermediate", "advanced")
 LANGUAGES = ("en", "fr")
 ANSWER_MODES = ("voice", "text")
+INTERVIEWER_EXPERIENCES = ("character", "voice")
+INTERVIEWER_GENDERS = ("male", "female")
 
 MOCK_INTERVIEW_SESSIONS_COLLECTION = "mock_interview_sessions"
 GEMINI_MAX_RETRIES = 1
@@ -59,6 +61,16 @@ class MockInterviewQuestionGenerationSerializer(serializers.Serializer):
     )
     questionCount = serializers.IntegerField(min_value=1, max_value=25, required=False)
     answerMode = serializers.ChoiceField(choices=ANSWER_MODES, required=False, default="text")
+    interviewerExperience = serializers.ChoiceField(
+        choices=INTERVIEWER_EXPERIENCES,
+        required=False,
+        default="character",
+    )
+    interviewerGender = serializers.ChoiceField(
+        choices=INTERVIEWER_GENDERS,
+        required=False,
+        default="female",
+    )
 
     def validate_jobRole(self, value):
         cleaned = " ".join(value.split())
@@ -374,6 +386,8 @@ def _public_session_payload(session_doc):
             "language": session_doc["language"],
             "duration": session_doc.get("duration", ""),
             "answerMode": session_doc.get("answerMode", "text"),
+            "interviewerExperience": session_doc.get("interviewerExperience", "character"),
+            "interviewerGender": session_doc.get("interviewerGender", "female"),
         },
         "questions": session_doc.get("questions", []),
         "submittedAnswers": _sanitize_submitted_answers_dict(session_doc.get("submittedAnswers")),
@@ -398,6 +412,8 @@ def _public_results_payload(session_doc):
             "language": session_doc.get("language", "en"),
             "duration": session_doc.get("duration", ""),
             "answerMode": session_doc.get("answerMode", "text"),
+            "interviewerExperience": session_doc.get("interviewerExperience", "character"),
+            "interviewerGender": session_doc.get("interviewerGender", "female"),
         },
         "overallScore": evaluation.get("overallScore", 0),
         "overallFeedback": evaluation.get("overallFeedback", ""),
@@ -747,6 +763,8 @@ class MockInterviewQuestionGenerationView(StudentAPIView):
             "duration": data.get("duration", ""),
             "questionCount": data["questionCount"],
             "answerMode": data.get("answerMode", "text"),
+            "interviewerExperience": data.get("interviewerExperience", "character"),
+            "interviewerGender": data.get("interviewerGender", "female"),
             "model": model_used,
             "questions": questions,
             "status": "ready",
@@ -980,3 +998,133 @@ class MockInterviewResultsView(StudentAPIView):
             )
 
         return Response(_public_results_payload(session_doc), status=status.HTTP_200_OK)
+
+
+class MockInterviewQuestionExplainSerializer(serializers.Serializer):
+    language = serializers.ChoiceField(choices=LANGUAGES, required=False)
+
+
+def _explain_question_with_gemini(session_doc, question_item, language):
+    language_name = "French" if language == "fr" else "English"
+    experience = session_doc.get("experience", "fresher")
+    experience_text = _EXPERIENCE_DESCRIPTIONS.get(experience, experience)
+    prompt = (
+        "You are a helpful AI interviewer clarifying an interview question for a candidate during a voice interview.\n"
+        f"Target job role: {session_doc.get('jobRole', '')}\n"
+        f"Candidate experience level: {experience_text}\n"
+        f"Difficulty: {question_item.get('difficulty', session_doc.get('difficulty', 'intermediate'))}\n"
+        f"Focus area: {question_item.get('focusArea', '')}\n"
+        f"Question: {question_item.get('question', '')}\n\n"
+        "Instructions:\n"
+        "- Briefly explain what the interviewer is looking for in plain, conversational language suitable to be read aloud.\n"
+        "- Rephrase the core idea and highlight 1 or 2 dimensions the candidate can structure their answer around (such as trade-offs, steps, or a concrete example).\n"
+        "- Do NOT give away a complete sample answer.\n"
+        "- Keep the explanation concise (2 to 4 sentences, no markdown bullets or formatting characters).\n"
+        f"- Write strictly in natural, professional {language_name}."
+    )
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "explanation": {"type": "STRING"},
+        },
+        "required": ["explanation"],
+    }
+    return _call_gemini_structured(
+        prompt,
+        schema,
+        max_output_tokens=512,
+        temperature=0.3,
+        log_label="explanation",
+    )
+
+
+class MockInterviewQuestionExplainView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, session_id, question_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+
+        question_item = next(
+            (
+                item
+                for item in (session_doc.get("questions") or [])
+                if isinstance(item, dict) and item.get("id") == question_id
+            ),
+            None,
+        )
+        if question_item is None:
+            return Response(
+                {"message": "Mock interview question not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = MockInterviewQuestionExplainSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        explanation_language = serializer.validated_data.get("language") or session_doc.get("language", "en")
+        cache_key = f"{question_id}:{explanation_language}"
+        existing_explanations = session_doc.get("questionExplanations")
+        if isinstance(existing_explanations, dict):
+            cached = existing_explanations.get(cache_key)
+            if isinstance(cached, str) and cached.strip():
+                return Response(
+                    {
+                        "sessionId": str(session_doc["_id"]),
+                        "questionId": question_id,
+                        "language": explanation_language,
+                        "explanation": cached.strip(),
+                        "cached": True,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+        if not settings.GEMINI_API_KEY:
+            return Response(
+                {"message": "AI question explanation is not configured. Set GEMINI_API_KEY on the server."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        try:
+            response_text, _model_used = _explain_question_with_gemini(
+                session_doc,
+                question_item,
+                explanation_language,
+            )
+            payload = json.loads(response_text)
+            explanation = _validate_non_empty_text(
+                payload.get("explanation") if isinstance(payload, dict) else None,
+                "explanation",
+                max_length=1500,
+            )
+        except Exception as exc:
+            error_code = getattr(exc, "code", None)
+            logger.warning(
+                "Gemini mock interview explanation failed (type=%s, code=%s).",
+                type(exc).__name__,
+                error_code if isinstance(error_code, int) else "unavailable",
+            )
+            if isinstance(exc, json.JSONDecodeError):
+                return _evaluation_error_response(ValueError("Invalid explanation JSON."))
+            return _evaluation_error_response(exc)
+
+        updated_explanations = dict(existing_explanations) if isinstance(existing_explanations, dict) else {}
+        updated_explanations[cache_key] = explanation
+        try:
+            collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                {"_id": session_doc["_id"], "studentId": str(request.user.id)},
+                {"$set": {"questionExplanations": updated_explanations, "updatedAt": datetime.now(timezone.utc)}},
+            )
+        except PyMongoError:
+            logger.warning("Could not cache mock interview question explanation.")
+
+        return Response(
+            {
+                "sessionId": str(session_doc["_id"]),
+                "questionId": question_id,
+                "language": explanation_language,
+                "explanation": explanation,
+                "cached": False,
+            },
+            status=status.HTTP_200_OK,
+        )

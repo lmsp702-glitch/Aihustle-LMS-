@@ -9,6 +9,11 @@ import {
   saveMockInterviewDraftAnswers,
   saveMockInterviewSession,
 } from './mock-interview-state.js'
+import {
+  buildSpokenQuestionPrompt,
+  detectVoiceCommand,
+  selectSpeechSynthesisVoice,
+} from './mock-interview-voice.js'
 import './MockInterviewSession.css'
 
 function SessionIcon({ name, size = 18 }) {
@@ -33,6 +38,10 @@ function SessionIcon({ name, size = 18 }) {
     profile: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
     message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.5-.8L4 20l1.5-4A7.5 7.5 0 1 1 20 11.5Z" /></>,
     bulb: <><path d="M9 18h6M10 22h4M8.5 14.5a6 6 0 1 1 7 0c-1.1.8-1.5 1.7-1.5 3.5h-4c0-1.8-.4-2.7-1.5-3.5Z" /></>,
+    volumeOn: <><path d="M11 5 6 9H2v6h4l5 4V5Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></>,
+    volumeOff: <><path d="M11 5 6 9H2v6h4l5 4V5Z" /><path d="m22 9-6 6M16 9l6 6" /></>,
+    repeat: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></>,
+    skip: <><path d="m5 4 10 8-10 8V4Z" /><path d="M19 5v14" /></>,
     spark: <><path d="m12 2 1.7 5.3L19 9l-5.3 1.7L12 16l-1.7-5.3L5 9l5.3-1.7L12 2Z" /></>,
   }
 
@@ -109,14 +118,36 @@ export default function MockInterviewSession({ onLogout }) {
   const [submitError, setSubmitError] = useState('')
   const completionInProgressRef = useRef(false)
   const [isListening, setIsListening] = useState(false)
-  const [speechText, setSpeechText] = useState('')
+  const [isAiVoiceEnabled, setIsAiVoiceEnabled] = useState(true)
+  const isAiVoiceEnabledRef = useRef(true)
+  const [isAiSpeaking, setIsAiSpeaking] = useState(false)
+  const isAiSpeakingRef = useRef(false)
+  const [isExplaining, setIsExplaining] = useState(false)
+  const isExplainingRef = useRef(false)
+  const [ttsAutoplayBlocked, setTtsAutoplayBlocked] = useState(false)
+  const [ttsUnsupported, setTtsUnsupported] = useState(false)
+  const [voiceWarning, setVoiceWarning] = useState('')
+  const [voicesVersion, setVoicesVersion] = useState(0)
+  const [explanationsByKey, setExplanationsByKey] = useState({})
+  const [commandNotice, setCommandNotice] = useState('')
   const [speechInterimText, setSpeechInterimText] = useState('')
   const speechInterimTextRef = useRef('')
   const recognitionRef = useRef(null)
   const recognitionStopRequestedRef = useRef(false)
   const recognitionFailureRef = useRef(false)
+  const recognitionCommandHandledRef = useRef(false)
   const recognitionEndResolverRef = useRef(null)
   const recognitionStoppedPromiseRef = useRef(Promise.resolve())
+  const isVoiceSessionActiveRef = useRef(Boolean(session?.setup?.answerMode === 'voice'))
+  const isCommandBusyRef = useRef(false)
+  const sttAutoRestartCountRef = useRef(0)
+  const speechSessionIdRef = useRef(0)
+  const ttsWatchdogTimerRef = useRef(null)
+  const postSpeechDelayTimerRef = useRef(null)
+  const autoplayCheckTimerRef = useRef(null)
+  const lastUtteranceRef = useRef(null)
+  const resolvedVoiceRef = useRef({ key: '', selection: null })
+  const autoReadKeyRef = useRef('')
   const cameraPreviewRef = useRef(null)
   const screenShareVideoRef = useRef(null)
   const videoStageRef = useRef(null)
@@ -128,10 +159,27 @@ export default function MockInterviewSession({ onLogout }) {
   const SpeechRecognitionApi = typeof window !== 'undefined'
     ? (window.SpeechRecognition || window.webkitSpeechRecognition || null)
     : null
+  const SpeechSynthesisApi = typeof window !== 'undefined' && window.speechSynthesis && typeof window.SpeechSynthesisUtterance === 'function'
+    ? window.speechSynthesis
+    : null
 
   function replaceDraftState(nextState) {
     draftStateRef.current = nextState
     setDraftState(nextState)
+  }
+
+  function updateDraftAnswer(sessionId, questionId, nextValue) {
+    if (!sessionId || !questionId || isSubmitting) return
+    const current = draftStateRef.current
+    if (current.sessionId !== sessionId) return
+    replaceDraftState({
+      sessionId,
+      answers: {
+        ...current.answers,
+        [questionId]: nextValue,
+      },
+    })
+    setSubmitError('')
   }
 
   function appendRecognizedAnswer(sessionId, questionId, transcript) {
@@ -149,6 +197,36 @@ export default function MockInterviewSession({ onLogout }) {
     })
     setSubmitError('')
   }
+
+  function clearSpeechTimers() {
+    if (ttsWatchdogTimerRef.current) {
+      clearTimeout(ttsWatchdogTimerRef.current)
+      ttsWatchdogTimerRef.current = null
+    }
+    if (postSpeechDelayTimerRef.current) {
+      clearTimeout(postSpeechDelayTimerRef.current)
+      postSpeechDelayTimerRef.current = null
+    }
+    if (autoplayCheckTimerRef.current) {
+      clearTimeout(autoplayCheckTimerRef.current)
+      autoplayCheckTimerRef.current = null
+    }
+  }
+
+  const cancelAiSpeech = useCallback(() => {
+    speechSessionIdRef.current += 1
+    clearSpeechTimers()
+    lastUtteranceRef.current = null
+    isAiSpeakingRef.current = false
+    setIsAiSpeaking(false)
+    if (SpeechSynthesisApi) {
+      try {
+        SpeechSynthesisApi.cancel()
+      } catch {
+        // Ignore browser cancel errors on unload.
+      }
+    }
+  }, [SpeechSynthesisApi])
 
   function resolveRecognitionStopped() {
     recognitionEndResolverRef.current?.()
@@ -231,6 +309,8 @@ export default function MockInterviewSession({ onLogout }) {
       }
       saveMockInterviewSession(result)
       setSession(result)
+      isVoiceSessionActiveRef.current = result.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
+      autoReadKeyRef.current = ''
       const localDrafts = readMockInterviewDraftAnswers(result.sessionId)
       const mergedDrafts = { ...(result.submittedAnswers || {}), ...localDrafts }
       replaceDraftState({
@@ -239,6 +319,8 @@ export default function MockInterviewSession({ onLogout }) {
       })
       setCurrentIndex(0)
       setSubmitError('')
+      setCommandNotice('')
+      setExplanationsByKey({})
     } catch (loadErr) {
       if (loadErr?.name === 'AbortError' || signal?.aborted) return
       setError(
@@ -259,8 +341,11 @@ export default function MockInterviewSession({ onLogout }) {
 
     const cached = readMockInterviewSession()
     if (cached && cached.sessionId === querySessionId) {
+      cancelAiSpeech()
       stopVoiceInput()
       setSession(cached)
+      isVoiceSessionActiveRef.current = cached.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
+      autoReadKeyRef.current = ''
       replaceDraftState({
         sessionId: cached.sessionId,
         answers: {
@@ -270,21 +355,28 @@ export default function MockInterviewSession({ onLogout }) {
       })
       setCurrentIndex(0)
       setSubmitError('')
+      setCommandNotice('')
+      setExplanationsByKey({})
       setError('')
       setIsLoading(false)
       return undefined
     }
 
+    cancelAiSpeech()
     stopVoiceInput()
     setSession(null)
+    isVoiceSessionActiveRef.current = false
+    autoReadKeyRef.current = ''
     replaceDraftState({ sessionId: '', answers: {} })
     setCurrentIndex(0)
     setSubmitError('')
+    setCommandNotice('')
+    setExplanationsByKey({})
 
     const controller = new AbortController()
     loadSessionById(querySessionId, { signal: controller.signal })
     return () => controller.abort()
-  }, [loadSessionById, querySessionId, session?.sessionId, stopVoiceInput])
+  }, [SpeechRecognitionApi, cancelAiSpeech, loadSessionById, querySessionId, session?.sessionId, stopVoiceInput])
 
   useEffect(() => {
     if (!draftState.sessionId) return
@@ -292,13 +384,36 @@ export default function MockInterviewSession({ onLogout }) {
   }, [draftState])
 
   useEffect(() => {
-    setSpeechText('')
     speechInterimTextRef.current = ''
     setSpeechInterimText('')
-  }, [session?.sessionId])
+  }, [session?.sessionId, currentIndex])
+
+  useEffect(() => {
+    if (!SpeechSynthesisApi) {
+      setTtsUnsupported(true)
+      return undefined
+    }
+    setTtsUnsupported(false)
+    const warmVoices = () => {
+      try {
+        const list = SpeechSynthesisApi.getVoices?.() || []
+        if (list.length > 0) {
+          resolvedVoiceRef.current = { key: '', selection: null }
+          setVoicesVersion((v) => v + 1)
+        }
+      } catch {
+        // Ignore unavailable voices query.
+      }
+    }
+    warmVoices()
+    SpeechSynthesisApi.addEventListener?.('voiceschanged', warmVoices)
+    return () => SpeechSynthesisApi.removeEventListener?.('voiceschanged', warmVoices)
+  }, [SpeechSynthesisApi])
 
   useEffect(() => () => {
     mediaRequestGenerationRef.current += 1
+    autoReadKeyRef.current = ''
+    cancelAiSpeech()
     recognitionMicRestoreRef.current = null
     const recognition = recognitionRef.current
     const recognitionAlreadyStopping = recognitionStopRequestedRef.current
@@ -358,8 +473,10 @@ export default function MockInterviewSession({ onLogout }) {
 
   function selectQuestion(nextIndex) {
     if (isSubmitting) return
-    stopVoiceInput()
+    cancelAiSpeech()
+    stopVoiceInput(false)
     setSubmitError('')
+    setCommandNotice('')
     setCurrentIndex(nextIndex)
   }
 
@@ -540,6 +657,8 @@ export default function MockInterviewSession({ onLogout }) {
 
   function stopAllUserMedia() {
     mediaRequestGenerationRef.current += 1
+    isVoiceSessionActiveRef.current = false
+    cancelAiSpeech()
     const recognitionStopped = stopVoiceInput(false)
     stopLocalMicrophone()
     stopCamera()
@@ -547,16 +666,408 @@ export default function MockInterviewSession({ onLogout }) {
     return recognitionStopped
   }
 
-  function toggleVoiceInput(sessionId, questionId) {
+  const questions = session?.questions || []
+  const currentQuestion = questions[currentIndex] || null
+  const setup = session?.setup || {}
+  const preferredVoiceGender = setup.interviewerGender === 'male' || setup.interviewerGender === 'female'
+    ? setup.interviewerGender
+    : 'female'
+  const draftAnswers = draftState.sessionId === session?.sessionId ? draftState.answers : {}
+  const currentAnswerText = currentQuestion && typeof draftAnswers[currentQuestion.id] === 'string'
+    ? draftAnswers[currentQuestion.id]
+    : ''
+  const isAlreadyCompleted = session?.status === 'completed' && Boolean(session?.hasEvaluation)
+  const speechDisplayText = [currentAnswerText.trim(), speechInterimText.trim()]
+    .filter(Boolean)
+    .join(' ')
+
+  const latestContextRef = useRef({
+    session,
+    questions,
+    currentIndex,
+    currentQuestion,
+    language,
+    preferredVoiceGender,
+    isAlreadyCompleted,
+    isSubmitting,
+  })
+  latestContextRef.current = {
+    session,
+    questions,
+    currentIndex,
+    currentQuestion,
+    language,
+    preferredVoiceGender,
+    isAlreadyCompleted,
+    isSubmitting,
+  }
+
+  const resolveConsistentVoice = useCallback((synth, activeLanguage, targetGender) => {
+    const cacheKey = `${activeLanguage}:${targetGender}:${voicesVersion}`
+    if (resolvedVoiceRef.current.key === cacheKey && resolvedVoiceRef.current.selection) {
+      return resolvedVoiceRef.current.selection
+    }
+    const availableVoices = synth?.getVoices?.() || []
+    const selection = selectSpeechSynthesisVoice(availableVoices, activeLanguage, targetGender)
+    if (availableVoices.length > 0) {
+      resolvedVoiceRef.current = { key: cacheKey, selection }
+      if (selection.fallbackReason === 'gender_unavailable') {
+        const genderLabel = targetGender === 'female'
+          ? t('mockInterview.session.femaleVoiceLabel')
+          : t('mockInterview.session.maleVoiceLabel')
+        const langLabel = activeLanguage === 'fr'
+          ? t('common.frenchLanguage')
+          : t('common.englishLanguage')
+        setVoiceWarning(
+          t('mockInterview.session.voiceGenderUnavailableNotice', {
+            gender: genderLabel,
+            language: langLabel,
+          }),
+        )
+      } else if (selection.fallbackReason === 'language_unavailable') {
+        const langLabel = activeLanguage === 'fr'
+          ? t('common.frenchLanguage')
+          : t('common.englishLanguage')
+        setVoiceWarning(
+          t('mockInterview.session.voiceLanguageUnavailableNotice', { language: langLabel }),
+        )
+      } else {
+        setVoiceWarning('')
+      }
+    }
+    return selection
+  }, [t, voicesVersion])
+
+  const speakText = useCallback(async (text, { onComplete, updateCaption = true, afterPauseMs = 300 } = {}) => {
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    if (!trimmed) {
+      onComplete?.()
+      return
+    }
+    if (updateCaption) {
+      setCaptionSpeaker('interviewer')
+      setCaptionText(trimmed)
+    }
+
+    const synth = SpeechSynthesisApi
+    if (!isAiVoiceEnabledRef.current || !synth) {
+      onComplete?.()
+      return
+    }
+
+    const mySpeechGen = ++speechSessionIdRef.current
+    clearSpeechTimers()
+    isAiSpeakingRef.current = true
+    setIsAiSpeaking(true)
+
+    try {
+      if (synth.paused) synth.resume?.()
+      synth.cancel()
+    } catch {
+      // Ignore cancel errors prior to speaking.
+    }
+
     if (recognitionRef.current) {
-      stopVoiceInput()
+      await stopVoiceInput(false)
+      if (mySpeechGen !== speechSessionIdRef.current || !isAiVoiceEnabledRef.current) {
+        isAiSpeakingRef.current = false
+        setIsAiSpeaking(false)
+        return
+      }
+    }
+
+    const activeLanguage = latestContextRef.current.language
+    const targetGender = latestContextRef.current.preferredVoiceGender
+    const utterance = new window.SpeechSynthesisUtterance(trimmed)
+    utterance.lang = activeLanguage === 'fr' ? 'fr-FR' : 'en-US'
+    utterance.rate = 0.98
+    utterance.pitch = 1
+    const voiceSelection = resolveConsistentVoice(synth, activeLanguage, targetGender)
+    if (voiceSelection?.voice) {
+      utterance.voice = voiceSelection.voice
+    }
+    lastUtteranceRef.current = utterance
+
+    let settled = false
+    let hasStarted = false
+    const finishSpeech = (errorCode = null) => {
+      if (settled || mySpeechGen !== speechSessionIdRef.current) return
+      settled = true
+      clearSpeechTimers()
+      lastUtteranceRef.current = null
+      isAiSpeakingRef.current = false
+      setIsAiSpeaking(false)
+
+      if (errorCode === 'not-allowed') {
+        setTtsAutoplayBlocked(true)
+      } else if (!errorCode) {
+        setTtsAutoplayBlocked(false)
+      }
+
+      postSpeechDelayTimerRef.current = setTimeout(() => {
+        postSpeechDelayTimerRef.current = null
+        if (mySpeechGen === speechSessionIdRef.current && onComplete) {
+          onComplete()
+        }
+      }, afterPauseMs)
+    }
+
+    utterance.onstart = () => {
+      hasStarted = true
+      if (mySpeechGen === speechSessionIdRef.current) {
+        setTtsAutoplayBlocked(false)
+      }
+    }
+    utterance.onend = () => finishSpeech(null)
+    utterance.onerror = (event) => {
+      const code = event?.error || 'tts-error'
+      if (code === 'interrupted' || code === 'canceled') {
+        settled = true
+        clearSpeechTimers()
+        lastUtteranceRef.current = null
+        isAiSpeakingRef.current = false
+        setIsAiSpeaking(false)
+        return
+      }
+      finishSpeech(code)
+    }
+
+    const wordCount = trimmed.split(/\s+/).filter(Boolean).length
+    ttsWatchdogTimerRef.current = setTimeout(() => {
+      try {
+        synth.cancel()
+      } catch {
+        // Ignore watchdog cancel failure.
+      }
+      finishSpeech(null)
+    }, Math.max(5000, Math.min(28000, wordCount * 750)))
+
+    autoplayCheckTimerRef.current = setTimeout(() => {
+      if (settled || hasStarted || mySpeechGen !== speechSessionIdRef.current) return
+      if (!synth.speaking && !synth.pending) {
+        finishSpeech('not-allowed')
+      }
+    }, 1100)
+
+    try {
+      synth.speak(utterance)
+    } catch {
+      finishSpeech('not-allowed')
+    }
+  }, [SpeechSynthesisApi, resolveConsistentVoice, stopVoiceInput])
+
+  const startVoiceInputRef = useRef(null)
+  const completeInterviewRef = useRef(null)
+
+  const resumeListeningIfActive = useCallback((targetSessionId, targetQuestionId) => {
+    const ctx = latestContextRef.current
+    if (
+      !SpeechRecognitionApi
+      || !isVoiceSessionActiveRef.current
+      || isAiSpeakingRef.current
+      || ctx.isSubmitting
+      || ctx.isAlreadyCompleted
+      || !targetSessionId
+      || !targetQuestionId
+    ) {
+      return
+    }
+    startVoiceInputRef.current?.(targetSessionId, targetQuestionId)
+  }, [SpeechRecognitionApi])
+
+  const handleRepeatQuestion = useCallback(async () => {
+    const ctx = latestContextRef.current
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
+      command: t('mockInterview.session.commands.repeat'),
+    }))
+    const prefix = t('mockInterview.session.questionOf', {
+      current: ctx.currentIndex + 1,
+      total: ctx.questions.length,
+    })
+    const promptText = `${t('mockInterview.session.spokenRepeating')} ${buildSpokenQuestionPrompt(ctx.currentQuestion, ctx.currentIndex, ctx.questions.length, prefix)}`
+    await speakText(promptText, {
+      onComplete: () => resumeListeningIfActive(ctx.session.sessionId, ctx.currentQuestion.id),
+    })
+  }, [resumeListeningIfActive, speakText, t])
+
+  const handleSkipQuestion = useCallback(async () => {
+    const ctx = latestContextRef.current
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    cancelAiSpeech()
+    await stopVoiceInput(false)
+    setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
+      command: t('mockInterview.session.commands.skip'),
+    }))
+
+    if (ctx.currentIndex + 1 < ctx.questions.length) {
+      await speakText(t('mockInterview.session.spokenSkippingNext'), {
+        afterPauseMs: 120,
+        onComplete: () => {
+          setCurrentIndex((prev) => Math.min(ctx.questions.length - 1, prev + 1))
+        },
+      })
+      return
+    }
+
+    const latestDrafts = draftStateRef.current.sessionId === ctx.session.sessionId
+      ? draftStateRef.current.answers
+      : {}
+    if (!ctx.questions.some((item) => Boolean(latestDrafts[item.id]?.trim()))) {
+      setSubmitError(t('mockInterview.session.emptyAnswersError'))
+      await speakText(t('mockInterview.session.emptyAnswersError'), {
+        onComplete: () => resumeListeningIfActive(ctx.session.sessionId, ctx.currentQuestion.id),
+      })
+      return
+    }
+
+    await speakText(t('mockInterview.session.spokenCompletingInterview'), {
+      afterPauseMs: 120,
+      onComplete: () => {
+        void completeInterviewRef.current?.()
+      },
+    })
+  }, [cancelAiSpeech, resumeListeningIfActive, speakText, stopVoiceInput, t])
+
+  const handleDoneWithQuestion = useCallback(async () => {
+    const ctx = latestContextRef.current
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    cancelAiSpeech()
+    await stopVoiceInput(false)
+    setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
+      command: t('mockInterview.session.commands.done'),
+    }))
+
+    if (ctx.currentIndex + 1 < ctx.questions.length) {
+      await speakText(t('mockInterview.session.spokenMovingNext'), {
+        afterPauseMs: 120,
+        onComplete: () => {
+          setCurrentIndex((prev) => Math.min(ctx.questions.length - 1, prev + 1))
+        },
+      })
+      return
+    }
+
+    await speakText(t('mockInterview.session.spokenCompletingInterview'), {
+      afterPauseMs: 120,
+      onComplete: () => {
+        void completeInterviewRef.current?.()
+      },
+    })
+  }, [cancelAiSpeech, speakText, stopVoiceInput, t])
+
+  const handleExplainQuestion = useCallback(async () => {
+    const ctx = latestContextRef.current
+    if (
+      !ctx.session?.sessionId
+      || !ctx.currentQuestion
+      || ctx.isSubmitting
+      || ctx.isAlreadyCompleted
+      || isExplainingRef.current
+    ) {
+      return
+    }
+    const targetSessionId = ctx.session.sessionId
+    const targetQuestion = ctx.currentQuestion
+    const targetLanguage = ctx.language
+    const cacheKey = `${targetQuestion.id}:${targetLanguage}`
+
+    cancelAiSpeech()
+    await stopVoiceInput(false)
+    setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
+      command: t('mockInterview.session.commands.explain'),
+    }))
+    setMediaError('')
+
+    const existing = explanationsByKey[cacheKey]
+    if (existing) {
+      await speakText(existing, {
+        onComplete: () => resumeListeningIfActive(targetSessionId, targetQuestion.id),
+      })
+      return
+    }
+
+    let auth = null
+    try {
+      const savedAuth = sessionStorage.getItem('lms.auth')
+      auth = savedAuth ? JSON.parse(savedAuth) : null
+    } catch {
+      auth = null
+    }
+    if (typeof auth?.token !== 'string' || !auth.token) {
+      onLogout?.()
+      setMediaError(t('mockInterview.sessionEnded'))
+      return
+    }
+
+    isExplainingRef.current = true
+    setIsExplaining(true)
+    try {
+      const response = await fetchWithAuth(
+        `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(targetSessionId)}/questions/${encodeURIComponent(targetQuestion.id)}/explain`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${auth.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ language: targetLanguage }),
+        },
+        API_BASE_URL,
+        auth.token,
+      )
+      const result = await response.json().catch(() => ({}))
+      if (isInvalidSessionResponse(response, result)) {
+        onLogout?.()
+        throw new Error(t('mockInterview.sessionEnded'))
+      }
+      if (!response.ok || typeof result?.explanation !== 'string' || !result.explanation.trim()) {
+        throw new Error(result?.message || t('mockInterview.session.explanationErrorFallback'))
+      }
+      const explanationText = result.explanation.trim()
+      setExplanationsByKey((prev) => ({ ...prev, [cacheKey]: explanationText }))
+      await speakText(explanationText, {
+        onComplete: () => resumeListeningIfActive(targetSessionId, targetQuestion.id),
+      })
+    } catch (explainErr) {
+      const msg = explainErr instanceof Error && explainErr.message
+        ? explainErr.message
+        : t('mockInterview.session.explanationErrorFallback')
+      setMediaError(msg)
+      resumeListeningIfActive(targetSessionId, targetQuestion.id)
+    } finally {
+      isExplainingRef.current = false
+      setIsExplaining(false)
+    }
+  }, [cancelAiSpeech, explanationsByKey, onLogout, resumeListeningIfActive, speakText, stopVoiceInput, t])
+
+  const handleVoiceCommand = useCallback(async (command) => {
+    if (!command || isCommandBusyRef.current) return
+    isCommandBusyRef.current = true
+    try {
+      if (command === 'repeat') {
+        await handleRepeatQuestion()
+      } else if (command === 'skip') {
+        await handleSkipQuestion()
+      } else if (command === 'done') {
+        await handleDoneWithQuestion()
+      } else if (command === 'explain') {
+        await handleExplainQuestion()
+      }
+    } finally {
+      isCommandBusyRef.current = false
+    }
+  }, [handleDoneWithQuestion, handleExplainQuestion, handleRepeatQuestion, handleSkipQuestion])
+
+  const startVoiceInput = useCallback((sessionId, questionId) => {
+    if (recognitionRef.current || isAiSpeakingRef.current || completionInProgressRef.current) {
       return
     }
     if (!SpeechRecognitionApi) {
       setMediaError(t('mockInterview.session.voiceUnsupported'))
       return
     }
-    if (!sessionId) return
+    if (!sessionId || !questionId) return
 
     let recognition
     try {
@@ -566,11 +1077,12 @@ export default function MockInterviewSession({ onLogout }) {
       return
     }
     recognitionMicRestoreRef.current = pauseMicrophoneForRecognition()
-    recognition.lang = session?.language === 'fr' ? 'fr-FR' : 'en-US'
+    recognition.lang = latestContextRef.current.language === 'fr' ? 'fr-FR' : 'en-US'
     recognition.continuous = true
     recognition.interimResults = true
     recognitionStopRequestedRef.current = false
     recognitionFailureRef.current = false
+    recognitionCommandHandledRef.current = false
     recognitionRef.current = recognition
     recognitionStoppedPromiseRef.current = new Promise((resolve) => {
       recognitionEndResolverRef.current = resolve
@@ -580,10 +1092,11 @@ export default function MockInterviewSession({ onLogout }) {
     setMediaError('')
     recognition.onstart = () => {
       if (recognitionRef.current !== recognition) return
+      sttAutoRestartCountRef.current = 0
       setIsListening(true)
     }
     recognition.onresult = (event) => {
-      if (recognitionRef.current !== recognition) return
+      if (recognitionRef.current !== recognition || isAiSpeakingRef.current || isCommandBusyRef.current) return
       let finalTranscript = ''
       let interimTranscript = ''
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -595,12 +1108,19 @@ export default function MockInterviewSession({ onLogout }) {
       }
       const cleanedFinal = finalTranscript.trim()
       if (cleanedFinal) {
-        setSpeechText((current) => (
-          current.trim() ? `${current.trim()} ${cleanedFinal}` : cleanedFinal
-        ))
-        setCaptionSpeaker('you')
-        setCaptionText(cleanedFinal)
-        appendRecognizedAnswer(sessionId, questionId, cleanedFinal)
+        const { command, answerText } = detectVoiceCommand(cleanedFinal)
+        if (answerText) {
+          setCaptionSpeaker('you')
+          setCaptionText(answerText)
+          appendRecognizedAnswer(sessionId, questionId, answerText)
+        }
+        if (command) {
+          recognitionCommandHandledRef.current = true
+          speechInterimTextRef.current = ''
+          setSpeechInterimText('')
+          void handleVoiceCommand(command)
+          return
+        }
       }
       speechInterimTextRef.current = interimTranscript.trim()
       setSpeechInterimText(speechInterimTextRef.current)
@@ -610,6 +1130,9 @@ export default function MockInterviewSession({ onLogout }) {
       if (event.error === 'aborted' && recognitionStopRequestedRef.current) return
       recognitionFailureRef.current = true
       setIsListening(false)
+      if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(event.error)) {
+        isVoiceSessionActiveRef.current = false
+      }
       const messageKey = ['not-allowed', 'service-not-allowed'].includes(event.error)
         ? 'voicePermissionError'
         : event.error === 'audio-capture'
@@ -621,21 +1144,57 @@ export default function MockInterviewSession({ onLogout }) {
       if (recognitionRef.current !== recognition) return
       const stoppedByUser = recognitionStopRequestedRef.current
       const failed = recognitionFailureRef.current
+      const commandAlreadyHandled = recognitionCommandHandledRef.current
       recognitionRef.current = null
       recognitionStopRequestedRef.current = false
       recognitionFailureRef.current = false
+      recognitionCommandHandledRef.current = false
       setIsListening(false)
       const remainingInterim = speechInterimTextRef.current.trim()
-      if (remainingInterim) {
-        setSpeechText((current) => (
-          current.trim() ? `${current.trim()} ${remainingInterim}` : remainingInterim
-        ))
-        appendRecognizedAnswer(sessionId, questionId, remainingInterim)
+      let detectedInterimCommand = null
+      if (remainingInterim && !commandAlreadyHandled) {
+        const { command, answerText } = detectVoiceCommand(remainingInterim)
+        if (answerText) {
+          appendRecognizedAnswer(sessionId, questionId, answerText)
+        }
+        if (command && !stoppedByUser) {
+          detectedInterimCommand = command
+        }
       }
       speechInterimTextRef.current = ''
       setSpeechInterimText('')
       resolveRecognitionStopped()
-      if (!stoppedByUser && !failed) {
+      if (detectedInterimCommand) {
+        void handleVoiceCommand(detectedInterimCommand)
+        return
+      }
+      if (
+        !stoppedByUser
+        && !failed
+        && isVoiceSessionActiveRef.current
+        && !isAiSpeakingRef.current
+        && !isCommandBusyRef.current
+        && !latestContextRef.current.isSubmitting
+        && !latestContextRef.current.isAlreadyCompleted
+      ) {
+        if (sttAutoRestartCountRef.current < 3) {
+          sttAutoRestartCountRef.current += 1
+          setTimeout(() => {
+            const ctx = latestContextRef.current
+            if (
+              isVoiceSessionActiveRef.current
+              && !isAiSpeakingRef.current
+              && ctx.session?.sessionId === sessionId
+              && ctx.currentQuestion?.id === questionId
+            ) {
+              startVoiceInputRef.current?.(sessionId, questionId)
+            }
+          }, 250)
+          return
+        }
+        isVoiceSessionActiveRef.current = false
+        setMediaError(t('mockInterview.session.voiceRecognitionDisconnected'))
+      } else if (!stoppedByUser && !failed) {
         setMediaError(t('mockInterview.session.voiceRecognitionDisconnected'))
       }
       void resumeMicrophoneAfterRecognition()
@@ -650,21 +1209,102 @@ export default function MockInterviewSession({ onLogout }) {
       setIsListening(false)
       speechInterimTextRef.current = ''
       setSpeechInterimText('')
+      isVoiceSessionActiveRef.current = false
       const messageKey = ['NotAllowedError', 'SecurityError'].includes(startError?.name)
         ? 'voicePermissionError'
         : 'voiceRecognitionError'
       setMediaError(t(`mockInterview.session.${messageKey}`))
       void resumeMicrophoneAfterRecognition()
     }
+  }, [SpeechRecognitionApi, handleVoiceCommand, t])
+
+  startVoiceInputRef.current = startVoiceInput
+
+  function toggleVoiceInput(sessionId, questionId) {
+    if (recognitionRef.current) {
+      isVoiceSessionActiveRef.current = false
+      void stopVoiceInput()
+      return
+    }
+    isVoiceSessionActiveRef.current = true
+    cancelAiSpeech()
+    startVoiceInput(sessionId, questionId)
   }
 
-  const questions = session?.questions || []
-  const currentQuestion = questions[currentIndex] || null
-  const setup = session?.setup || {}
-  const isAlreadyCompleted = session?.status === 'completed' && Boolean(session?.hasEvaluation)
-  const speechDisplayText = [speechText.trim(), speechInterimText.trim()]
-    .filter(Boolean)
-    .join(' ')
+  function enableAiVoicePlayback() {
+    setTtsAutoplayBlocked(false)
+    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted) return
+    isAiVoiceEnabledRef.current = true
+    setIsAiVoiceEnabled(true)
+    const prefix = t('mockInterview.session.questionOf', {
+      current: currentIndex + 1,
+      total: questions.length,
+    })
+    const promptText = buildSpokenQuestionPrompt(currentQuestion, currentIndex, questions.length, prefix)
+    void speakText(promptText, {
+      onComplete: () => resumeListeningIfActive(session.sessionId, currentQuestion.id),
+    })
+  }
+
+  function toggleAiVoiceEnabled() {
+    const nextEnabled = !isAiVoiceEnabledRef.current
+    isAiVoiceEnabledRef.current = nextEnabled
+    setIsAiVoiceEnabled(nextEnabled)
+    if (!nextEnabled) {
+      cancelAiSpeech()
+      if (isVoiceSessionActiveRef.current && session?.sessionId && currentQuestion?.id) {
+        startVoiceInput(session.sessionId, currentQuestion.id)
+      }
+    } else if (session?.sessionId && currentQuestion && !isAlreadyCompleted) {
+      const prefix = t('mockInterview.session.questionOf', {
+        current: currentIndex + 1,
+        total: questions.length,
+      })
+      void speakText(
+        buildSpokenQuestionPrompt(currentQuestion, currentIndex, questions.length, prefix),
+        { onComplete: () => resumeListeningIfActive(session.sessionId, currentQuestion.id) },
+      )
+    }
+  }
+
+  useEffect(() => {
+    if (isLoading || error || !session?.sessionId || !currentQuestion || isAlreadyCompleted) return undefined
+    const key = `${session.sessionId}:${currentQuestion.id}`
+    if (autoReadKeyRef.current === key) return undefined
+
+    const availableVoices = SpeechSynthesisApi?.getVoices?.() || []
+    const delayMs = SpeechSynthesisApi && availableVoices.length === 0 ? 600 : 60
+
+    const timerId = setTimeout(() => {
+      if (autoReadKeyRef.current === key) return
+      autoReadKeyRef.current = key
+      const prefix = t('mockInterview.session.questionOf', {
+        current: currentIndex + 1,
+        total: questions.length,
+      })
+      const promptText = buildSpokenQuestionPrompt(currentQuestion, currentIndex, questions.length, prefix)
+      void speakText(promptText, {
+        onComplete: () => resumeListeningIfActive(session.sessionId, currentQuestion.id),
+      })
+    }, delayMs)
+
+    return () => {
+      clearTimeout(timerId)
+    }
+  }, [
+    SpeechSynthesisApi,
+    currentIndex,
+    currentQuestion,
+    error,
+    isAlreadyCompleted,
+    isLoading,
+    questions.length,
+    resumeListeningIfActive,
+    session?.sessionId,
+    speakText,
+    t,
+    voicesVersion,
+  ])
 
   async function completeInterview(stopMediaBeforeValidation = false) {
     if (!session?.sessionId || isSubmitting || completionInProgressRef.current) return
@@ -676,6 +1316,7 @@ export default function MockInterviewSession({ onLogout }) {
     setIsSubmitting(true)
     setSubmitError('')
     try {
+      cancelAiSpeech()
       await stopVoiceInput(false)
       if (stopMediaBeforeValidation) {
         stopAllUserMedia()
@@ -762,6 +1403,12 @@ export default function MockInterviewSession({ onLogout }) {
       completionInProgressRef.current = false
     }
   }
+
+  completeInterviewRef.current = completeInterview
+
+  const currentExplanation = currentQuestion
+    ? explanationsByKey[`${currentQuestion.id}:${language}`] || ''
+    : ''
 
   function toggleMicrophone() {
     toggleVoiceInput(session?.sessionId, currentQuestion?.id)
@@ -920,8 +1567,28 @@ export default function MockInterviewSession({ onLogout }) {
           <section className="mock-session__video-column" aria-label={t('mockInterview.session.interviewWorkspace')}>
             <div className="mock-session__video-stage" ref={videoStageRef}>
               <div className="mock-session__interviewer-placeholder">
-                <span className="mock-session__voice-orb"><SessionIcon name="message" size={28} /></span>
-                <span>{t('mockInterview.session.interviewerReady')}</span>
+                <span className={`mock-session__voice-orb${isAiSpeaking ? ' is-speaking' : ''}`}>
+                  <SessionIcon name={isAiSpeaking ? 'volumeOn' : 'message'} size={28} />
+                </span>
+                <span>
+                  {isAiSpeaking
+                    ? t('mockInterview.session.aiSpeakingStatus')
+                    : isExplaining
+                      ? t('mockInterview.session.aiExplainingStatus')
+                      : isListening
+                        ? t('mockInterview.session.aiListeningStatus')
+                        : t('mockInterview.session.interviewerReady')}
+                </span>
+                {ttsAutoplayBlocked && !isAlreadyCompleted && (
+                  <button
+                    type="button"
+                    className="mock-session__autoplay-btn"
+                    onClick={enableAiVoicePlayback}
+                  >
+                    <SessionIcon name="volumeOn" size={16} />
+                    <span>{t('mockInterview.session.startVoiceAutoplayBtn')}</span>
+                  </button>
+                )}
               </div>
               {isScreenSharing && screenShareStream && (
                 <video
@@ -940,6 +1607,16 @@ export default function MockInterviewSession({ onLogout }) {
                   {t('mockInterview.session.sessionBadge')}
                 </span>
                 <div className="mock-session__video-tools">
+                  <button
+                    type="button"
+                    className={`mock-session__icon-button${isAiVoiceEnabled ? ' is-selected' : ''}`}
+                    onClick={toggleAiVoiceEnabled}
+                    aria-label={isAiVoiceEnabled ? t('mockInterview.session.aiVoiceEnabled') : t('mockInterview.session.aiVoiceMuted')}
+                    aria-pressed={isAiVoiceEnabled}
+                    title={isAiVoiceEnabled ? t('mockInterview.session.aiVoiceEnabled') : t('mockInterview.session.aiVoiceMuted')}
+                  >
+                    <SessionIcon name={isAiVoiceEnabled ? 'volumeOn' : 'volumeOff'} size={18} />
+                  </button>
                   <button
                     type="button"
                     className={`mock-session__icon-button${showCaptions ? ' is-selected' : ''}`}
@@ -1061,6 +1738,12 @@ export default function MockInterviewSession({ onLogout }) {
               </div>
 
             </div>
+
+            {voiceWarning && (
+              <div className="mock-session__alert" role="alert">
+                <p>{voiceWarning}</p>
+              </div>
+            )}
 
             {mediaError && (
               <div className="mock-session__alert" role="alert">
@@ -1206,6 +1889,40 @@ export default function MockInterviewSession({ onLogout }) {
                 {currentQuestion.focusArea && <span>{currentQuestion.focusArea}</span>}
               </div>
               <p className="mock-session__prompt">{currentQuestion.question}</p>
+              {!isAlreadyCompleted && (
+                <div className="mock-session__quick-commands">
+                  <button
+                    type="button"
+                    onClick={() => void handleRepeatQuestion()}
+                    disabled={isSubmitting || isExplaining}
+                  >
+                    <SessionIcon name="repeat" size={14} />
+                    <span>{t('mockInterview.session.replayQuestionBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExplainQuestion()}
+                    disabled={isSubmitting || isExplaining}
+                  >
+                    <SessionIcon name="bulb" size={14} />
+                    <span>{t('mockInterview.session.explainQuestionBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSkipQuestion()}
+                    disabled={isSubmitting || isExplaining}
+                  >
+                    <SessionIcon name="skip" size={14} />
+                    <span>{t('mockInterview.session.skipQuestionBtn')}</span>
+                  </button>
+                </div>
+              )}
+              {(isExplaining || currentExplanation) && (
+                <div className="mock-session__explanation-box" role="region" aria-label={t('mockInterview.session.explanationCardTitle')}>
+                  <strong>{t('mockInterview.session.explanationCardTitle')}</strong>
+                  <p>{isExplaining ? t('mockInterview.session.aiExplainingStatus') : currentExplanation}</p>
+                </div>
+              )}
             </section>
 
             <section className="mock-session__info-card mock-session__session-details">
@@ -1232,7 +1949,7 @@ export default function MockInterviewSession({ onLogout }) {
                 </div>
                 <div>
                   <dt><SessionIcon name="globe" size={15} />{t('mockInterview.session.languageLabel')}</dt>
-                  <dd>{session.language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
+                  <dd>{language === 'fr' ? t('common.frenchLanguage') : t('common.englishLanguage')}</dd>
                 </div>
               </dl>
             </section>
@@ -1243,18 +1960,54 @@ export default function MockInterviewSession({ onLogout }) {
                   <span className="mock-session__card-icon"><SessionIcon name="mic" size={15} /></span>
                   <h2>{t('mockInterview.session.speechTitle')}</h2>
                 </div>
-                <span className={`mock-session__speech-status${isListening ? ' is-listening' : ''}`} role="status" aria-live="polite">
+                <span className={`mock-session__speech-status${isListening ? ' is-listening' : isAiSpeaking ? ' is-speaking' : ''}`} role="status" aria-live="polite">
                   <i aria-hidden="true" />
-                  {isListening
-                    ? t('mockInterview.session.listening')
-                    : t('mockInterview.session.speechInactive')}
+                  {isAiSpeaking
+                    ? t('mockInterview.session.aiSpeakingStatus')
+                    : isListening
+                      ? t('mockInterview.session.listening')
+                      : t('mockInterview.session.speechInactive')}
                 </span>
               </div>
+              {commandNotice && (
+                <p className="mock-session__command-notice" role="status">{commandNotice}</p>
+              )}
               <div className={`mock-session__speech-display${speechDisplayText ? ' is-populated' : ''}`}>
                 <p aria-live="polite">
                   {speechDisplayText || t('mockInterview.session.speechPlaceholder')}
                 </p>
               </div>
+              {!isAlreadyCompleted && (
+                <div className="mock-session__manual-fallback">
+                  {!SpeechRecognitionApi && (
+                    <p className="mock-session__fallback-note" role="note">{t('mockInterview.session.manualFallbackNotice')}</p>
+                  )}
+                  {ttsUnsupported && (
+                    <p className="mock-session__fallback-note" role="note">{t('mockInterview.session.ttsUnsupportedNotice')}</p>
+                  )}
+                  {ttsAutoplayBlocked && SpeechSynthesisApi && (
+                    <p className="mock-session__fallback-note" role="note">{t('mockInterview.session.ttsAutoplayBlocked')}</p>
+                  )}
+                  {voiceWarning && (
+                    <p className="mock-session__fallback-note" role="alert">{voiceWarning}</p>
+                  )}
+                  <label className="mock-session__manual-label" htmlFor={`mock-answer-input-${currentQuestion.id}`}>
+                    {t('mockInterview.session.manualAnswerLabel')}
+                  </label>
+                  <textarea
+                    id={`mock-answer-input-${currentQuestion.id}`}
+                    className="mock-session__manual-textarea"
+                    rows={3}
+                    disabled={isSubmitting || isAlreadyCompleted}
+                    value={currentAnswerText}
+                    onChange={(event) => updateDraftAnswer(session.sessionId, currentQuestion.id, event.currentTarget.value)}
+                    placeholder={t('mockInterview.session.manualAnswerPlaceholder')}
+                  />
+                  {SpeechRecognitionApi && (
+                    <p className="mock-session__commands-hint">{t('mockInterview.session.voiceCommandsLabel')}</p>
+                  )}
+                </div>
+              )}
               <div className="mock-session__question-nav mock-session__speech-nav">
                 {!isAlreadyCompleted && (
                   <button

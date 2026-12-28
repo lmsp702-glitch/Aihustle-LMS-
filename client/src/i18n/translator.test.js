@@ -370,6 +370,28 @@ test('Mock Interview uses global website language across setup, review, session 
   assert.match(sessionSource, /JSON\.stringify\(\{ answers: answersPayload, language \}\)/)
 })
 
+test('MockInterviewSession implements TTS auto-reading, EN/FR voice commands, explain API, and manual fallback', () => {
+  const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
+  const reviewSource = fs.readFileSync(new URL('../MockInterviewReview.jsx', import.meta.url), 'utf8')
+
+  assert.match(reviewSource, /interviewerGender/)
+  assert.match(reviewSource, /interviewerExperience/)
+  assert.match(sessionSource, /SpeechSynthesisUtterance/)
+  assert.match(sessionSource, /preferredVoiceGender/)
+  assert.match(sessionSource, /voiceschanged/)
+  assert.match(sessionSource, /enableAiVoicePlayback/)
+  assert.match(sessionSource, /voiceWarning/)
+  assert.match(sessionSource, /detectVoiceCommand/)
+  assert.match(sessionSource, /handleVoiceCommand/)
+  assert.match(sessionSource, /handleRepeatQuestion/)
+  assert.match(sessionSource, /handleSkipQuestion/)
+  assert.match(sessionSource, /handleDoneWithQuestion/)
+  assert.match(sessionSource, /handleExplainQuestion/)
+  assert.match(sessionSource, /\/questions\/.*\/explain/)
+  assert.match(sessionSource, /mock-session__manual-textarea/)
+  assert.match(sessionSource, /cancelAiSpeech/)
+})
+
 test('MockInterviewSession preserves browser media, voice input, and LMS answer submission', () => {
   const sessionSource = fs.readFileSync(new URL('../MockInterviewSession.jsx', import.meta.url), 'utf8')
 
@@ -382,10 +404,9 @@ test('MockInterviewSession preserves browser media, voice input, and LMS answer 
   assert.match(sessionSource, /stopMediaStream\(screenShareStreamRef\.current\)/)
   assert.match(sessionSource, /pauseMicrophoneForRecognition\(\)/)
   assert.match(sessionSource, /SpeechRecognitionApi/)
-  assert.match(sessionSource, /recognition\.lang = session\?\.language === 'fr' \? 'fr-FR' : 'en-US'/)
+  assert.match(sessionSource, /recognition\.lang = .*=== 'fr' \? 'fr-FR' : 'en-US'/)
   assert.match(sessionSource, /recognition\.onresult =/)
-  assert.match(sessionSource, /appendRecognizedAnswer\(sessionId, questionId, cleanedFinal\)/)
-  assert.match(sessionSource, /appendRecognizedAnswer\(sessionId, questionId, remainingInterim\)/)
+  assert.match(sessionSource, /appendRecognizedAnswer\(sessionId, questionId, answerText\)/)
   assert.match(sessionSource, /onClick=\{\(\) => selectQuestion\(currentIndex \+ 1\)\}/)
   assert.match(sessionSource, /mock-session__speech-nav/)
   assert.doesNotMatch(sessionSource, /mock-session__answer-panel|mockInterview\.session\.answerWorkspace/)

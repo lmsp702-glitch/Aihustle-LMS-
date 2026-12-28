@@ -40,6 +40,8 @@ export const DEFAULT_MOCK_INTERVIEW_SETUP = {
 
 export const DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP = {
   duration: '',
+  interviewerExperience: 'character',
+  interviewerGender: 'female',
 }
 
 export function readMockInterviewSetup(storage = globalThis.sessionStorage) {
@@ -89,8 +91,20 @@ export function readMockInterviewReviewSetup(storage = globalThis.sessionStorage
     }
 
     const duration = String(savedSetup.duration || '').trim()
+    const interviewerExperience = savedSetup.interviewerExperience === 'voice'
+      ? 'voice'
+      : savedSetup.interviewerExperience === 'character'
+        ? 'character'
+        : ''
+    const interviewerGender = savedSetup.interviewerGender === 'male'
+      ? 'male'
+      : savedSetup.interviewerGender === 'female'
+        ? 'female'
+        : ''
     return {
       duration: getMockInterviewQuestionCount(duration) ? duration : '',
+      interviewerExperience: interviewerExperience || 'character',
+      interviewerGender: interviewerGender || 'female',
     }
   } catch {
     return { ...DEFAULT_MOCK_INTERVIEW_REVIEW_SETUP }
