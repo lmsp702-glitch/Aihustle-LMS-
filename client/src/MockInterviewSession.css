@@ -764,6 +764,49 @@
   margin: 0;
 }
 
+.mock-session__answer-label {
+  display: block;
+  margin-top: 14px;
+  color: #393248;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mock-session__answer-input {
+  width: 100%;
+  min-height: 120px;
+  margin-top: 7px;
+  padding: 11px 12px;
+  border: 1px solid #ded6e8;
+  border-radius: 10px;
+  background: #fff;
+  color: #302b40;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.mock-session__answer-input:focus-visible {
+  border-color: #8370a6;
+  outline: 2px solid rgba(131, 112, 166, 0.2);
+}
+
+.mock-session__save-status {
+  min-height: 16px;
+  margin: 5px 0 0;
+  color: #64716b;
+  font-size: 10px;
+}
+
+.mock-session__save-status.is-saved {
+  color: #2e6942;
+}
+
+.mock-session__save-status.is-error {
+  color: #9c3c32;
+}
+
 .mock-session__alert,
 .mock-session__submit-status,
 .mock-session__completed,

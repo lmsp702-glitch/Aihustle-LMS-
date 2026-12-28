@@ -116,6 +116,11 @@ export default function MockInterviewSession({ onLogout }) {
   const draftStateRef = useRef(draftState)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [answerSaveStatus, setAnswerSaveStatus] = useState('')
+  const [answerSaveError, setAnswerSaveError] = useState('')
+  const saveTimerRef = useRef(null)
+  const saveQueueRef = useRef({})
+  const savedAnswersRef = useRef({})
   const completionInProgressRef = useRef(false)
   const [isListening, setIsListening] = useState(false)
   const [isAiVoiceEnabled, setIsAiVoiceEnabled] = useState(true)
@@ -180,6 +185,8 @@ export default function MockInterviewSession({ onLogout }) {
       },
     })
     setSubmitError('')
+    setAnswerSaveStatus('')
+    setAnswerSaveError('')
   }
 
   function appendRecognizedAnswer(sessionId, questionId, transcript) {
@@ -196,6 +203,8 @@ export default function MockInterviewSession({ onLogout }) {
       },
     })
     setSubmitError('')
+    setAnswerSaveStatus('')
+    setAnswerSaveError('')
   }
 
   function clearSpeechTimers() {
@@ -311,8 +320,16 @@ export default function MockInterviewSession({ onLogout }) {
       setSession(result)
       isVoiceSessionActiveRef.current = result.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
       autoReadKeyRef.current = ''
+      savedAnswersRef.current = {
+        ...(result.draftAnswers || {}),
+        ...(result.submittedAnswers || {}),
+      }
       const localDrafts = readMockInterviewDraftAnswers(result.sessionId)
-      const mergedDrafts = { ...(result.submittedAnswers || {}), ...localDrafts }
+      const mergedDrafts = {
+        ...(result.draftAnswers || {}),
+        ...(result.submittedAnswers || {}),
+        ...localDrafts,
+      }
       replaceDraftState({
         sessionId: result.sessionId,
         answers: mergedDrafts,
@@ -335,6 +352,67 @@ export default function MockInterviewSession({ onLogout }) {
     }
   }, [onLogout, t])
 
+  const saveAnswer = useCallback(async (sessionId, questionId, answer) => {
+    clearTimeout(saveTimerRef.current)
+    if (!sessionId || !questionId) return false
+
+    setAnswerSaveStatus('saving')
+    setAnswerSaveError('')
+    const previousSave = saveQueueRef.current[questionId] || Promise.resolve()
+    const pendingSave = previousSave.catch(() => false).then(async () => {
+      let auth = null
+      try {
+        const savedAuth = sessionStorage.getItem('lms.auth')
+        auth = savedAuth ? JSON.parse(savedAuth) : null
+      } catch {
+        auth = null
+      }
+      if (typeof auth?.token !== 'string' || !auth.token) {
+        onLogout?.()
+        throw new Error(t('mockInterview.sessionEnded'))
+      }
+
+      const response = await fetchWithAuth(
+        `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/answers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${auth.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ questionId, answer }),
+        },
+        API_BASE_URL,
+        auth.token,
+      )
+      const result = await response.json().catch(() => ({}))
+      if (isInvalidSessionResponse(response, result)) {
+        onLogout?.()
+        throw new Error(t('mockInterview.sessionEnded'))
+      }
+      if (!response.ok) {
+        throw new Error(result.message || t('mockInterview.session.answerSaveError'))
+      }
+      savedAnswersRef.current[questionId] = answer
+      return true
+    })
+    saveQueueRef.current[questionId] = pendingSave
+
+    try {
+      await pendingSave
+      setAnswerSaveStatus('saved')
+      return true
+    } catch (saveError) {
+      setAnswerSaveStatus('error')
+      setAnswerSaveError(
+        saveError instanceof Error && saveError.message
+          ? saveError.message
+          : t('mockInterview.session.answerSaveError'),
+      )
+      return false
+    }
+  }, [onLogout, t])
+
   useEffect(() => {
     if (!querySessionId) return undefined
     if (session?.sessionId === querySessionId) return undefined
@@ -344,11 +422,16 @@ export default function MockInterviewSession({ onLogout }) {
       cancelAiSpeech()
       stopVoiceInput()
       setSession(cached)
+      savedAnswersRef.current = {
+        ...(cached.draftAnswers || {}),
+        ...(cached.submittedAnswers || {}),
+      }
       isVoiceSessionActiveRef.current = cached.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
       autoReadKeyRef.current = ''
       replaceDraftState({
         sessionId: cached.sessionId,
         answers: {
+          ...(cached.draftAnswers || {}),
           ...(cached.submittedAnswers || {}),
           ...readMockInterviewDraftAnswers(cached.sessionId),
         },
@@ -411,6 +494,7 @@ export default function MockInterviewSession({ onLogout }) {
   }, [SpeechSynthesisApi])
 
   useEffect(() => () => {
+    clearTimeout(saveTimerRef.current)
     mediaRequestGenerationRef.current += 1
     autoReadKeyRef.current = ''
     cancelAiSpeech()
@@ -471,12 +555,25 @@ export default function MockInterviewSession({ onLogout }) {
     return () => document.removeEventListener('fullscreenchange', updateFullscreenState)
   }, [])
 
-  function selectQuestion(nextIndex) {
+  async function selectQuestion(nextIndex) {
     if (isSubmitting) return
     cancelAiSpeech()
-    stopVoiceInput(false)
+    await stopVoiceInput(false)
+    const activeSessionId = session?.sessionId
+    const questionId = questions[currentIndex]?.id
+    const answer = questionId ? draftStateRef.current.answers[questionId] || '' : ''
+    if (
+      activeSessionId
+      && questionId
+      && answer !== (savedAnswersRef.current[questionId] ?? '')
+      && !await saveAnswer(activeSessionId, questionId, answer)
+    ) {
+      return
+    }
     setSubmitError('')
     setCommandNotice('')
+    setAnswerSaveError('')
+    setAnswerSaveStatus('')
     setCurrentIndex(nextIndex)
   }
 
@@ -680,6 +777,16 @@ export default function MockInterviewSession({ onLogout }) {
   const speechDisplayText = [currentAnswerText.trim(), speechInterimText.trim()]
     .filter(Boolean)
     .join(' ')
+
+  useEffect(() => {
+    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted) return undefined
+    if (currentAnswerText === (savedAnswersRef.current[currentQuestion.id] ?? '')) return undefined
+    const timer = setTimeout(() => {
+      void saveAnswer(session.sessionId, currentQuestion.id, currentAnswerText)
+    }, 600)
+    saveTimerRef.current = timer
+    return () => clearTimeout(timer)
+  }, [currentAnswerText, currentQuestion, isAlreadyCompleted, saveAnswer, session?.sessionId])
 
   const latestContextRef = useRef({
     session,
@@ -1998,11 +2105,21 @@ export default function MockInterviewSession({ onLogout }) {
                     id={`mock-answer-input-${currentQuestion.id}`}
                     className="mock-session__manual-textarea"
                     rows={3}
+                    maxLength={10000}
                     disabled={isSubmitting || isAlreadyCompleted}
                     value={currentAnswerText}
                     onChange={(event) => updateDraftAnswer(session.sessionId, currentQuestion.id, event.currentTarget.value)}
                     placeholder={t('mockInterview.session.manualAnswerPlaceholder')}
                   />
+                  <p className={`mock-session__save-status is-${answerSaveStatus || 'idle'}`} role="status">
+                    {answerSaveStatus === 'saving'
+                      ? t('mockInterview.session.answerSaving')
+                      : answerSaveStatus === 'saved'
+                        ? t('mockInterview.session.answerSaved')
+                        : answerSaveError || (answerSaveStatus === 'error'
+                          ? t('mockInterview.session.answerSaveError')
+                          : '')}
+                  </p>
                   {SpeechRecognitionApi && (
                     <p className="mock-session__commands-hint">{t('mockInterview.session.voiceCommandsLabel')}</p>
                   )}

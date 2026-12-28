@@ -370,6 +370,19 @@ def _sanitize_submitted_answers_dict(raw_answers):
     }
 
 
+def _session_duration_seconds(session_doc, now=None):
+    started_at = session_doc.get("createdAt")
+    if not isinstance(started_at, datetime):
+        return None
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    completed_at = session_doc.get("completedAt")
+    ended_at = completed_at if isinstance(completed_at, datetime) else now or datetime.now(timezone.utc)
+    if ended_at.tzinfo is None:
+        ended_at = ended_at.replace(tzinfo=timezone.utc)
+    return max(0, int((ended_at - started_at).total_seconds()))
+
+
 def _public_session_payload(session_doc):
     evaluation = session_doc.get("evaluation")
     return {
@@ -391,6 +404,7 @@ def _public_session_payload(session_doc):
         },
         "questions": session_doc.get("questions", []),
         "submittedAnswers": _sanitize_submitted_answers_dict(session_doc.get("submittedAnswers")),
+        "draftAnswers": _sanitize_submitted_answers_dict(session_doc.get("draftAnswers")),
         "hasEvaluation": isinstance(evaluation, dict),
     }
 
@@ -422,6 +436,11 @@ def _public_results_payload(session_doc):
         "recommendations": evaluation.get("recommendations", []),
         "questionEvaluations": evaluation.get("questionEvaluations", []),
     }
+
+
+class MockInterviewAnswerSerializer(serializers.Serializer):
+    questionId = serializers.CharField(min_length=1, max_length=80)
+    answer = serializers.CharField(max_length=10000, allow_blank=True, trim_whitespace=False)
 
 
 class MockInterviewSubmissionSerializer(serializers.Serializer):
@@ -820,6 +839,61 @@ class MockInterviewSessionDetailView(StudentAPIView):
         return Response(_public_session_payload(session_doc), status=status.HTTP_200_OK)
 
 
+class MockInterviewAnswerView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+        if session_doc.get("status") == "completed":
+            return Response(
+                {"message": "Answers cannot be changed after the interview is completed."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        serializer = MockInterviewAnswerSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        question_id = serializer.validated_data["questionId"]
+        if not any(question.get("id") == question_id for question in session_doc.get("questions", [])):
+            return Response(
+                {"message": "Question does not belong to this interview session."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = datetime.now(timezone.utc)
+        try:
+            result = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": {"$ne": "completed"},
+                },
+                {
+                    "$set": {
+                        f"draftAnswers.{question_id}": serializer.validated_data["answer"],
+                        "status": "in_progress",
+                        "updatedAt": now,
+                    }
+                },
+            )
+        except PyMongoError:
+            logger.exception("Could not save mock interview answer.")
+            return Response(
+                {"message": "Your answer could not be saved right now. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if result.matched_count == 0:
+            return Response(
+                {"message": "Answers cannot be changed after the interview is completed."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            {"questionId": question_id, "answer": serializer.validated_data["answer"], "saved": True},
+            status=status.HTTP_200_OK,
+        )
+
+
 class MockInterviewSessionSubmitView(StudentAPIView):
     parser_classes = [JSONParser]
 
@@ -1128,3 +1202,31 @@ class MockInterviewQuestionExplainView(StudentAPIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+class MockInterviewHistoryView(StudentAPIView):
+    def get(self, request):
+        try:
+            sessions = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).find(
+                {"studentId": str(request.user.id)}
+            ).sort("createdAt", -1).limit(100)
+            interviews = [
+                {
+                    "sessionId": str(session["_id"]),
+                    "jobRole": session.get("jobRole", ""),
+                    "interviewType": session.get("interviewType", ""),
+                    "createdAt": _format_iso_timestamp(session.get("createdAt")),
+                    "durationSeconds": _session_duration_seconds(session),
+                    "status": session.get("status", "ready"),
+                    "overallScore": (session.get("evaluation") or {}).get("overallScore"),
+                    "questionCount": session.get("questionCount", 0),
+                }
+                for session in sessions
+            ]
+        except PyMongoError:
+            logger.exception("Could not load mock interview history.")
+            return Response(
+                {"message": "Could not load your interview history right now."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"interviews": interviews}, status=status.HTTP_200_OK)

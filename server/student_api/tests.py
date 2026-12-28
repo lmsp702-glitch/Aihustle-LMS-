@@ -3985,8 +3985,34 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
                     return SimpleNamespace(matched_count=0, modified_count=0)
                 updates = update.get("$set", {}) if isinstance(update, dict) else {}
                 updated_doc = {**doc, **updates}
+                for path, value in updates.items():
+                    if "." not in path:
+                        continue
+                    parts = path.split(".")
+                    target = updated_doc
+                    for part in parts[:-1]:
+                        target = target.setdefault(part, {})
+                    target[parts[-1]] = value
+                    updated_doc.pop(path, None)
                 sessions_store[doc["_id"]] = updated_doc
                 return SimpleNamespace(matched_count=1, modified_count=1)
+
+            def find(self, query):
+                matches = [
+                    dict(doc)
+                    for doc in sessions_store.values()
+                    if doc.get("studentId") == query.get("studentId")
+                ]
+
+                class FakeCursor(list):
+                    def sort(self, key, direction):
+                        super().sort(key=lambda item: item.get(key), reverse=direction < 0)
+                        return self
+
+                    def limit(self, count):
+                        return FakeCursor(self[:count])
+
+                return FakeCursor(matches)
 
         if name == "users":
             return FakeUsers()
@@ -4680,3 +4706,55 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         self.assertEqual(default_res.status_code, 201)
         self.assertEqual(default_res.json()["setup"]["interviewerGender"], "female")
         self.assertEqual(default_res.json()["setup"]["interviewerExperience"], "character")
+
+    def test_answer_drafts_persist_and_history_is_private(self):
+        session = self._create_sample_session(count=2)
+        session_id = session["sessionId"]
+        question_id = session["questions"][0]["id"]
+
+        saved = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/answers",
+            {"questionId": question_id, "answer": "A concise answer."},
+            format="json",
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertTrue(saved.json()["saved"])
+
+        restored = self._request("get", f"/api/mock-interviews/sessions/{session_id}")
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(restored.json()["draftAnswers"][question_id], "A concise answer.")
+
+        invalid_question = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/answers",
+            {"questionId": "not-a-session-question", "answer": "Answer"},
+            format="json",
+        )
+        self.assertEqual(invalid_question.status_code, 400)
+
+        foreign_id = ObjectId()
+        self.sessions_store[foreign_id] = {
+            "_id": foreign_id,
+            "studentId": str(self.other_user_id),
+            "createdAt": datetime.now(timezone.utc),
+            "jobRole": "Private role",
+            "status": "completed",
+        }
+        history = self._request("get", "/api/mock-interviews/sessions")
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.json()["interviews"]), 1)
+        self.assertEqual(history.json()["interviews"][0]["sessionId"], session_id)
+        self.assertEqual(history.json()["interviews"][0]["status"], "in_progress")
+
+        session_doc = next(
+            item for item in self.sessions_store.values() if str(item["_id"]) == session_id
+        )
+        session_doc["status"] = "completed"
+        rejected = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/answers",
+            {"questionId": question_id, "answer": "Changed after completion."},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 409)

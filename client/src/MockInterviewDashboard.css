@@ -305,6 +305,89 @@
   font-size: 12px;
 }
 
+.mock-interview__history-state {
+  display: grid;
+  min-height: 219px;
+  place-items: center;
+  margin: 0;
+  color: #59645f;
+  font-size: 13px;
+  text-align: center;
+}
+
+.mock-interview__history-state.is-error {
+  color: #8d352d;
+}
+
+.mock-interview__history {
+  display: grid;
+  gap: 9px;
+  max-height: 290px;
+  margin: 18px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.mock-interview__history li {
+  border: 1px solid #e6e0d4;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.mock-interview__history li a {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 13px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.mock-interview__history li a:hover,
+.mock-interview__history li a:focus-visible {
+  border-radius: 10px;
+  background: #f5f8f2;
+  outline: 2px solid #93b4a3;
+  outline-offset: -2px;
+}
+
+.mock-interview__history-main,
+.mock-interview__history-meta {
+  display: grid;
+  gap: 5px;
+}
+
+.mock-interview__history-main {
+  min-width: 0;
+}
+
+.mock-interview__history-main strong {
+  overflow: hidden;
+  color: #2b3731;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mock-interview__history-main small,
+.mock-interview__history-meta small {
+  color: #68736d;
+  font-size: 11px;
+}
+
+.mock-interview__history-meta {
+  flex: 0 0 auto;
+  justify-items: end;
+}
+
+.mock-interview__history-meta strong {
+  color: #3d806e;
+  font-size: 13px;
+}
+
 .mock-interview__start--small {
   min-height: 39px;
   padding: 0 27px;

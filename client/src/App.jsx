@@ -28,7 +28,7 @@ function getPasswordStrength(password) {
     /[^a-zA-Z0-9]/.test(password),
   ].filter(Boolean).length
 }
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim()
 let googleIdentityServicesPromise
 const DASHBOARD_PATHS = {
   student: '/student/dashboard',

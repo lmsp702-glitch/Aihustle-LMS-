@@ -1,4 +1,7 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { API_BASE_URL } from './api-base-url.js'
+import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
 import './MockInterviewDashboard.css'
 
@@ -55,13 +58,6 @@ const featureHighlights = [
   { key: 'mockInterview.dashboard.features.trackImprovement', icon: 'trend' },
 ]
 
-const statistics = [
-  { key: 'mockInterview.dashboard.stats.interviewsTaken', value: '0', icon: 'calendar' },
-  { key: 'mockInterview.dashboard.stats.averageScore', value: '—', icon: 'chart' },
-  { key: 'mockInterview.dashboard.stats.bestScore', value: '—', icon: 'trophy' },
-  { key: 'mockInterview.dashboard.stats.improvement', value: '—', icon: 'target' },
-]
-
 const steps = [
   'mockInterview.dashboard.howSteps.setup',
   'mockInterview.dashboard.howSteps.take',
@@ -70,6 +66,109 @@ const steps = [
 
 export default function MockInterviewDashboard() {
   const { t } = useOptionalStudentLanguage()
+  const [interviews, setInterviews] = useState([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [historyError, setHistoryError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    async function loadHistory() {
+      let auth = null
+      try {
+        const savedAuth = sessionStorage.getItem('lms.auth')
+        auth = savedAuth ? JSON.parse(savedAuth) : null
+      } catch {
+        auth = null
+      }
+      if (typeof auth?.token !== 'string' || !auth.token) {
+        setHistoryError(t('mockInterview.dashboard.historyError'))
+        setIsLoading(false)
+        return
+      }
+
+      try {
+        const response = await fetchWithAuth(
+          `${API_BASE_URL}/mock-interviews/sessions`,
+          {
+            headers: { Authorization: `Bearer ${auth.token}` },
+            signal: controller.signal,
+          },
+          API_BASE_URL,
+          auth.token,
+        )
+        const result = await response.json().catch(() => ({}))
+        if (isInvalidSessionResponse(response, result)) {
+          throw new Error(t('mockInterview.dashboard.historyError'))
+        }
+        if (!response.ok || !Array.isArray(result.interviews)) {
+          throw new Error(result.message || t('mockInterview.dashboard.historyError'))
+        }
+        setInterviews(result.interviews)
+      } catch (error) {
+        if (error?.name !== 'AbortError' && !controller.signal.aborted) {
+          setHistoryError(
+            error instanceof Error && error.message
+              ? error.message
+              : t('mockInterview.dashboard.historyError'),
+          )
+        }
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false)
+      }
+    }
+
+    loadHistory()
+    return () => controller.abort()
+  }, [t])
+
+  const completedScores = interviews
+    .filter((interview) => interview.status === 'completed' && Number.isFinite(interview.overallScore))
+    .map((interview) => interview.overallScore)
+  const completedInterviewCount = interviews.filter((interview) => interview.status === 'completed').length
+  const statistics = [
+    { key: 'mockInterview.dashboard.stats.interviewsTaken', value: String(completedInterviewCount), icon: 'calendar' },
+    {
+      key: 'mockInterview.dashboard.stats.averageScore',
+      value: completedScores.length
+        ? `${Math.round(completedScores.reduce((total, score) => total + score, 0) / completedScores.length)}%`
+        : '—',
+      icon: 'chart',
+    },
+    {
+      key: 'mockInterview.dashboard.stats.bestScore',
+      value: completedScores.length ? `${Math.max(...completedScores)}%` : '—',
+      icon: 'trophy',
+    },
+    {
+      key: 'mockInterview.dashboard.stats.improvement',
+      value: completedScores.length > 1
+        ? `${completedScores[0] - completedScores[completedScores.length - 1] > 0 ? '+' : ''}${completedScores[0] - completedScores[completedScores.length - 1]}%`
+        : '—',
+      icon: 'target',
+    },
+  ]
+
+  function formatDate(value) {
+    if (!value) return t('mockInterview.dashboard.unknownDate')
+    const date = new Date(value)
+    if (Number.isNaN(date.getTime())) return t('mockInterview.dashboard.unknownDate')
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date)
+  }
+
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds)) return t('mockInterview.dashboard.durationUnavailable')
+    const minutes = Math.max(1, Math.round(seconds / 60))
+    return t('mockInterview.dashboard.durationMinutes', { minutes })
+  }
+
+  function statusLabel(status) {
+    const statusKey = {
+      completed: 'completedStatus',
+      in_progress: 'inProgressStatus',
+      ready: 'notStartedStatus',
+    }[status] || 'notStartedStatus'
+    return t(`mockInterview.dashboard.${statusKey}`)
+  }
 
   return (
     <div className="mock-interview">
@@ -113,14 +212,42 @@ export default function MockInterviewDashboard() {
             <MockIcon name="clipboard" size={21} />
             <h2 id="recent-interviews-title">{t('mockInterview.dashboard.recentTitle')}</h2>
           </div>
-          <div className="mock-interview__empty">
-            <div className="mock-interview__empty-art" aria-hidden="true">
-              <MockIcon name="clipboard" size={48} />
-              <span>✓</span>
+          {isLoading ? (
+            <p className="mock-interview__history-state" role="status">{t('mockInterview.dashboard.historyLoading')}</p>
+          ) : historyError ? (
+            <p className="mock-interview__history-state is-error" role="alert">{historyError}</p>
+          ) : interviews.length === 0 ? (
+            <div className="mock-interview__empty">
+              <div className="mock-interview__empty-art" aria-hidden="true">
+                <MockIcon name="clipboard" size={48} />
+                <span>✓</span>
+              </div>
+              <h3>{t('mockInterview.dashboard.emptyTitle')}</h3>
+              <p>{t('mockInterview.dashboard.emptyDescription')}</p>
             </div>
-            <h3>{t('mockInterview.dashboard.emptyTitle')}</h3>
-            <p>{t('mockInterview.dashboard.emptyDescription')}</p>
-          </div>
+          ) : (
+            <ul className="mock-interview__history">
+              {interviews.map((interview) => (
+                <li key={interview.sessionId}>
+                  <Link to={`/student/mock-interview/session?sessionId=${encodeURIComponent(interview.sessionId)}`}>
+                    <span className="mock-interview__history-main">
+                      <strong>{interview.jobRole || t('mockInterview.dashboard.unknownRole')}</strong>
+                      <small>
+                        {t(`mockInterview.categories.${interview.interviewType}`, undefined, interview.interviewType)}
+                        {' · '}
+                        {formatDate(interview.createdAt)}
+                      </small>
+                    </span>
+                    <span className="mock-interview__history-meta">
+                      <small>{formatDuration(interview.durationSeconds)}</small>
+                      <small>{statusLabel(interview.status)}</small>
+                      {Number.isFinite(interview.overallScore) && <strong>{interview.overallScore}%</strong>}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <section className="mock-interview__panel mock-interview__how" aria-labelledby="how-it-works-title">
