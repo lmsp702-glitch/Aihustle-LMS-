@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import {
   buildSpokenQuestionPrompt,
   classifyVoiceGender,
@@ -7,6 +8,18 @@ import {
   normalizeSpeechCommandText,
   selectSpeechSynthesisVoice,
 } from './mock-interview-voice.js'
+
+test('female interviewer uses a static, centered image with reference-matching cover fit', () => {
+  const sessionSource = fs.readFileSync(new URL('./MockInterviewSession.jsx', import.meta.url), 'utf8')
+  const sessionStyles = fs.readFileSync(new URL('./MockInterviewSession.css', import.meta.url), 'utf8')
+  const imagePath = '../public/mock-interview/female-interviewer.png'
+
+  assert.match(sessionSource, /src="\/mock-interview\/female-interviewer\.png"/)
+  assert.equal((sessionSource.match(/className="mock-session__interviewer-image"/g) || []).length, 1)
+  assert.match(sessionStyles, /\.mock-session__interviewer-image\s*\{[^}]*object-fit:\s*cover;/)
+  assert.match(sessionStyles, /\.mock-session__interviewer-image\s*\{[^}]*object-position:\s*center;/)
+  assert.ok(fs.existsSync(new URL(imagePath, import.meta.url)), `${imagePath} should exist`)
+})
 
 test('detectVoiceCommand recognizes English voice commands and keeps them out of saved answers', () => {
   assert.deepEqual(detectVoiceCommand('Repeat the question.'), {

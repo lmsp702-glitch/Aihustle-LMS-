@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import MockInterviewRecordingsButton from './MockInterviewRecordingsButton.jsx'
 import './MockInterviewDashboard.css'
 
 function MockIcon({ name, size = 20 }) {
@@ -208,9 +209,12 @@ export default function MockInterviewDashboard() {
 
       <div className="mock-interview__lower">
         <section className="mock-interview__panel mock-interview__recent" aria-labelledby="recent-interviews-title">
-          <div className="mock-interview__panel-title">
-            <MockIcon name="clipboard" size={21} />
-            <h2 id="recent-interviews-title">{t('mockInterview.dashboard.recentTitle')}</h2>
+          <div className="mock-interview__recent-header">
+            <div className="mock-interview__panel-title">
+              <MockIcon name="clipboard" size={21} />
+              <h2 id="recent-interviews-title">{t('mockInterview.dashboard.recentTitle')}</h2>
+            </div>
+            <MockInterviewRecordingsButton t={t} />
           </div>
           {isLoading ? (
             <p className="mock-interview__history-state" role="status">{t('mockInterview.dashboard.historyLoading')}</p>

@@ -241,6 +241,57 @@
   letter-spacing: -0.015em;
 }
 
+.mock-interview__recent-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+}
+
+.mock-dashboard__recordings-toggle {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  margin-left: auto;
+  gap: 9px;
+  padding: 0 13px;
+  border: 1px solid #b9d3c2;
+  border-radius: 9px;
+  background: #eaf3e9;
+  color: #2f6755;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 720;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.mock-dashboard__recordings-toggle:hover {
+  border-color: #b8d0c1;
+  background: #eaf2e9;
+}
+
+.mock-dashboard__recordings-toggle-icon {
+  display: inline-flex;
+  color: #39816b;
+}
+
+.mock-dashboard__recordings-toggle:focus-visible {
+  outline: 3px solid rgba(79, 153, 134, 0.28);
+  outline-offset: 2px;
+}
+
+.mock-dashboard__recordings-count {
+  display: grid;
+  min-width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 999px;
+  background: #d4e8d8;
+  color: #2f705b;
+  font-size: 10px;
+}
+
 .mock-interview__empty {
   display: flex;
   min-height: 219px;

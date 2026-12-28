@@ -5,6 +5,9 @@ from student_api.mock_interview_views import (
     MockInterviewHistoryView,
     MockInterviewQuestionExplainView,
     MockInterviewQuestionGenerationView,
+    MockInterviewRecordingDeleteView,
+    MockInterviewRecordingFileView,
+    MockInterviewRecordingsView,
     MockInterviewResultsView,
     MockInterviewSessionDetailView,
     MockInterviewSessionSubmitView,
@@ -167,5 +170,20 @@ urlpatterns = [
         "mock-interviews/sessions/<str:session_id>/questions/<str:question_id>/explain",
         MockInterviewQuestionExplainView.as_view(),
         name="mock-interview-question-explain",
+    ),
+    path(
+        "mock-interviews/recordings",
+        MockInterviewRecordingsView.as_view(),
+        name="mock-interview-recordings",
+    ),
+    path(
+        "mock-interviews/recordings/<str:recording_id>/file",
+        MockInterviewRecordingFileView.as_view(),
+        name="mock-interview-recording-file",
+    ),
+    path(
+        "mock-interviews/recordings/<str:recording_id>",
+        MockInterviewRecordingDeleteView.as_view(),
+        name="mock-interview-recording-delete",
     ),
 ]

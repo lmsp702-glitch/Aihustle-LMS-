@@ -17,6 +17,7 @@ from core.cloudinary_storage import (
     configure_cloudinary,
     create_signed_course_video_upload,
     create_signed_upload,
+    create_signed_video_delivery_url,
     delete_media,
     get_media_metadata,
     upload_media,
@@ -588,6 +589,92 @@ class CloudinaryStorageTests(SimpleTestCase):
         self.assertEqual(signed_parameters["filename_override"], "lesson.mp4")
         self.assertEqual(signed_parameters["overwrite"], "false")
         self.assertEqual(sign.call_args.args[1], "test-secret")
+
+    @override_settings(**cloudinary_settings)
+    @patch(
+        "core.cloudinary_storage.uploader.upload",
+        return_value={
+            "secure_url": (
+                "https://res.cloudinary.com/test-cloud/video/authenticated/"
+                "v123/aihustle-lms/mock_interview_recording/student/asset.webm"
+            ),
+            "public_id": "aihustle-lms/mock_interview_recording/student/asset",
+            "resource_type": "video",
+            "format": "webm",
+            "bytes": 12,
+            "version": 123,
+        },
+    )
+    @patch("core.cloudinary_storage.cloudinary.config")
+    def test_mock_interview_recordings_upload_as_authenticated_retryable_videos(self, config, upload):
+        uploaded_file = SimpleUploadedFile(
+            "recording.webm",
+            b"\x1aE\xdf\xa3recording-data",
+            content_type="video/webm",
+        )
+
+        metadata = upload_media(
+            uploaded_file,
+            "mock_interview_recording",
+            owner_id="student",
+            idempotency_key="a" * 64,
+        )
+
+        self.assertEqual(metadata["resourceType"], "video")
+        self.assertEqual(metadata["format"], "webm")
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.kwargs["folder"], "aihustle-lms/mock_interview_recording/student")
+        self.assertEqual(upload.call_args.kwargs["public_id"], "a" * 64)
+        self.assertEqual(upload.call_args.kwargs["type"], "authenticated")
+        self.assertTrue(upload.call_args.kwargs["overwrite"])
+
+    @override_settings(**cloudinary_settings)
+    @patch(
+        "core.cloudinary_storage.cloudinary_url",
+        return_value=(
+            "https://res.cloudinary.com/test-cloud/video/authenticated/s--signed--/"
+            "v123/aihustle-lms/mock_interview_recording/student/asset.webm",
+            {},
+        ),
+    )
+    @patch("core.cloudinary_storage.cloudinary.config")
+    def test_mock_interview_recording_delivery_urls_are_signed_without_auth_tokens(self, config, url):
+        public_id = "aihustle-lms/mock_interview_recording/student/asset"
+
+        playback = create_signed_video_delivery_url(public_id, "webm", 123)
+        self.assertIn("/video/authenticated/", playback)
+        playback_options = url.call_args.kwargs
+        self.assertEqual(playback_options["format"], "webm")
+        self.assertEqual(playback_options["resource_type"], "video")
+        self.assertEqual(playback_options["type"], "authenticated")
+        self.assertTrue(playback_options["sign_url"])
+        self.assertEqual(playback_options["api_secret"], "test-secret")
+        self.assertIs(playback_options["auth_token"], False)
+
+        create_signed_video_delivery_url(public_id, "webm", 123, thumbnail=True)
+        self.assertEqual(url.call_args.kwargs["format"], "jpg")
+        self.assertEqual(url.call_args.kwargs["transformation"], [{"start_offset": "0"}])
+        self.assertIs(url.call_args.kwargs["auth_token"], False)
+
+        create_signed_video_delivery_url(public_id, "webm", 123, attachment=True)
+        self.assertEqual(url.call_args.kwargs["flags"], "attachment")
+        self.assertTrue(url.call_args.kwargs["sign_url"])
+        self.assertIs(url.call_args.kwargs["auth_token"], False)
+
+    @override_settings(**cloudinary_settings)
+    @patch(
+        "core.cloudinary_storage.cloudinary_url",
+        side_effect=GeneralError("preview unavailable"),
+    )
+    @patch("core.cloudinary_storage.cloudinary.config")
+    def test_mock_interview_recording_delivery_wraps_cloudinary_errors(self, config, url):
+        with self.assertRaises(CloudinaryStorageError):
+            create_signed_video_delivery_url(
+                "aihustle-lms/mock_interview_recording/student/asset",
+                "webm",
+                123,
+                thumbnail=True,
+            )
 
 
 

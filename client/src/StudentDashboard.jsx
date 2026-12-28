@@ -51,6 +51,7 @@ import { disableVideoTextTracks } from './video-playback.js'
 import { createAttentionCheckSchedule, getAttentionCheckCopy } from './video-attention-checks.js'
 import StudentProfile from './StudentProfile.jsx'
 import MockInterviewDashboard from './MockInterviewDashboard.jsx'
+import MockInterviewRecordings from './MockInterviewRecordings.jsx'
 import MockInterviewSetup from './MockInterviewSetup.jsx'
 import MockInterviewReview from './MockInterviewReview.jsx'
 import MockInterviewSession from './MockInterviewSession.jsx'
@@ -8363,7 +8364,6 @@ function StudentLearningActivityPanel({
     >
       {showHeading && (
         <header className="student-learning-activity__heading">
-          <span className="student-eyebrow">{t('learningActivity.eyebrow')}</span>
           <h2 id="student-learning-activity-title">{t('learningActivity.panelTitle')}</h2>
           <p>{t('learningActivity.panelSubtitle')}</p>
         </header>
@@ -9333,6 +9333,7 @@ function StudentDashboardInner({
                 <StudentResourcesPage onLogout={onLogout} />
               } />
               <Route path="/student/mock-interview" element={<MockInterviewDashboard />} />
+              <Route path="/student/mock-interview/recordings" element={<MockInterviewRecordings />} />
               <Route path="/student/mock-interview/setup" element={<MockInterviewSetup />} />
               <Route path="/student/mock-interview/review" element={<MockInterviewReview onLogout={onLogout} />} />
               <Route path="/student/mock-interview/session" element={<MockInterviewSession onLogout={onLogout} />} />

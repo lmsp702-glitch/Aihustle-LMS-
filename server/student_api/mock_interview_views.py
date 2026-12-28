@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import random
 import time
 import unicodedata
+import uuid
 
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -11,11 +13,19 @@ from django.conf import settings
 from google import genai
 from google.genai import types
 from httpx import NetworkError, TimeoutException
-from pymongo.errors import PyMongoError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from rest_framework import serializers, status
-from rest_framework.parsers import JSONParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from core.cloudinary_storage import (
+    CloudinaryConfigurationError,
+    CloudinaryStorageError,
+    MediaValidationError,
+    create_signed_video_delivery_url,
+    delete_media,
+    upload_media,
+)
 from core.mongodb import collection
 from student_api.views import StudentAPIView
 
@@ -37,10 +47,13 @@ INTERVIEWER_EXPERIENCES = ("character", "voice")
 INTERVIEWER_GENDERS = ("male", "female")
 
 MOCK_INTERVIEW_SESSIONS_COLLECTION = "mock_interview_sessions"
+MOCK_INTERVIEW_RECORDINGS_COLLECTION = "mock_interview_recordings"
 GEMINI_MAX_RETRIES = 1
 GEMINI_HTTP_TIMEOUT_MS = 60_000
 GEMINI_RETRY_INITIAL_DELAY_SECONDS = 0.5
 GEMINI_RETRY_MAX_DELAY_SECONDS = 3
+MAX_RECORDING_DURATION_MS = 4 * 60 * 60 * 1000
+MAX_RECORDINGS_PER_STUDENT = 100
 
 _EXPERIENCE_DESCRIPTIONS = {
     "fresher": "Fresher (0 to 1 year, recent graduate or academic project exposure)",
@@ -1230,3 +1243,425 @@ class MockInterviewHistoryView(StudentAPIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return Response({"interviews": interviews}, status=status.HTTP_200_OK)
+
+def _recording_uuid(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _session_object_id(value):
+    try:
+        return ObjectId(str(value))
+    except (InvalidId, TypeError):
+        return None
+
+
+def _recorded_at_value(value):
+    if not isinstance(value, datetime):
+        return ""
+    normalized = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return normalized.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _recording_payload(document, *, include_thumbnail=False):
+    duration_ms = document.get("durationMs", 0)
+    try:
+        duration_ms = max(0, int(duration_ms))
+    except (TypeError, ValueError):
+        duration_ms = 0
+
+    payload = {
+        "recordingId": str(document.get("recordingId") or document.get("_id") or ""),
+        "sessionId": str(document.get("sessionId") or ""),
+        "interviewRole": str(document.get("interviewRole") or "Mock Interview"),
+        "recordingDateTime": _recorded_at_value(document.get("recordedAt")),
+        "durationMs": duration_ms,
+        "durationSeconds": round(duration_ms / 1000),
+        "uploadStatus": str(document.get("uploadStatus") or "failed"),
+        "uploadError": str(document.get("uploadError") or ""),
+    }
+
+    if (
+        include_thumbnail
+        and payload["uploadStatus"] == "complete"
+        and document.get("publicId")
+    ):
+        payload["thumbnailUrl"] = create_signed_video_delivery_url(
+            document["publicId"],
+            document.get("format"),
+            document.get("version"),
+            thumbnail=True,
+        )
+    else:
+        payload["thumbnailUrl"] = ""
+
+    return payload
+
+
+def _owned_recording(request, recording_id):
+    normalized_id = _recording_uuid(recording_id)
+    if normalized_id is None:
+        return None, Response(
+            {"message": "Interview recording not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    try:
+        document = collection(MOCK_INTERVIEW_RECORDINGS_COLLECTION).find_one(
+            {"_id": normalized_id, "studentId": str(request.user.id)}
+        )
+    except PyMongoError:
+        logger.exception("Could not load an owned mock interview recording.")
+        return None, Response(
+            {"message": "Interview recording data could not be loaded. Please try again."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if document is None:
+        return None, Response(
+            {"message": "Interview recording not found."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return document, None
+
+
+class MockInterviewRecordingsView(StudentAPIView):
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get(self, request):
+        try:
+            documents = list(collection(MOCK_INTERVIEW_RECORDINGS_COLLECTION).find(
+                {"studentId": str(request.user.id)}
+            ).sort("recordedAt", -1).limit(MAX_RECORDINGS_PER_STUDENT))
+        except (PyMongoError, RuntimeError):
+            logger.exception("Could not load mock interview recordings.")
+            return Response(
+                {"message": "Interview recordings could not be loaded. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        recordings = []
+        for document in documents:
+            recording = _recording_payload(document)
+            if recording["uploadStatus"] == "complete" and document.get("publicId"):
+                try:
+                    recording["thumbnailUrl"] = create_signed_video_delivery_url(
+                        document["publicId"],
+                        document.get("format"),
+                        document.get("version"),
+                        thumbnail=True,
+                    )
+                except (
+                    CloudinaryConfigurationError,
+                    CloudinaryStorageError,
+                    MediaValidationError,
+                ) as thumbnail_error:
+                    logger.warning(
+                        "Could not create thumbnail for mock interview recording %s (error_type=%s).",
+                        recording["recordingId"],
+                        type(thumbnail_error).__name__,
+                    )
+            recordings.append(recording)
+        return Response({"recordings": recordings}, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        recording_id = _recording_uuid(request.data.get("recordingId"))
+        session_object_id = _session_object_id(request.data.get("sessionId"))
+        uploaded_file = request.FILES.get("recording")
+        try:
+            duration_ms = int(request.data.get("durationMs"))
+        except (TypeError, ValueError):
+            duration_ms = -1
+
+        if recording_id is None:
+            return Response(
+                {"message": "A valid recording ID is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if session_object_id is None:
+            return Response(
+                {"message": "A valid interview session ID is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if uploaded_file is None:
+            return Response(
+                {"message": "The completed recording file is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not 0 <= duration_ms <= MAX_RECORDING_DURATION_MS:
+            return Response(
+                {"message": "The recording duration is invalid."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user_id = str(request.user.id)
+        try:
+            session_document = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).find_one(
+                {"_id": session_object_id, "studentId": user_id}
+            )
+            recordings = collection(MOCK_INTERVIEW_RECORDINGS_COLLECTION)
+            existing = recordings.find_one({"_id": recording_id})
+        except PyMongoError:
+            logger.exception("Could not validate a mock interview recording upload.")
+            return Response(
+                {"message": "Recording data could not be saved. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        if session_document is None:
+            return Response(
+                {"message": "Mock interview session not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if existing is not None:
+            if existing.get("studentId") != user_id:
+                return Response(
+                    {"message": "Interview recording not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if str(existing.get("sessionId")) != str(session_object_id):
+                return Response(
+                    {"message": "This recording ID is already linked to another interview."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if existing.get("uploadStatus") == "complete":
+                return Response(
+                    _recording_payload(existing),
+                    status=status.HTTP_200_OK,
+                )
+
+        now = datetime.now(timezone.utc)
+        interview_role = str(session_document.get("jobRole") or "Mock Interview")[:120]
+        if existing is None:
+            document = {
+                "_id": recording_id,
+                "recordingId": recording_id,
+                "studentId": user_id,
+                "sessionId": str(session_object_id),
+                "interviewRole": interview_role,
+                "recordedAt": now,
+                "durationMs": duration_ms,
+                "uploadStatus": "uploading",
+                "uploadError": "",
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            try:
+                recordings.insert_one(document)
+            except DuplicateKeyError:
+                try:
+                    existing = recordings.find_one({"_id": recording_id})
+                except PyMongoError:
+                    logger.exception("Could not reload a concurrent mock interview upload.")
+                    return Response(
+                        {"message": "Recording data could not be saved. Please try again."},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    )
+                if existing is None or existing.get("studentId") != user_id:
+                    return Response(
+                        {"message": "Interview recording not found."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                if str(existing.get("sessionId")) != str(session_object_id):
+                    return Response(
+                        {"message": "This recording ID is already linked to another interview."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+            except PyMongoError:
+                logger.exception("Could not create mock interview recording metadata.")
+                return Response(
+                    {"message": "Recording data could not be saved. Please try again."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+        else:
+            try:
+                recordings.update_one(
+                    {"_id": recording_id, "studentId": user_id},
+                    {"$set": {
+                        "durationMs": duration_ms,
+                        "uploadStatus": "uploading",
+                        "uploadError": "",
+                        "updatedAt": now,
+                    }},
+                )
+            except PyMongoError:
+                logger.exception("Could not retry mock interview recording metadata.")
+                return Response(
+                    {"message": "Recording data could not be saved. Please try again."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+        idempotency_key = hashlib.sha256(recording_id.encode("utf-8")).hexdigest()
+        try:
+            media = upload_media(
+                uploaded_file,
+                "mock_interview_recording",
+                owner_id=user_id,
+                idempotency_key=idempotency_key,
+            )
+        except MediaValidationError as exc:
+            self._mark_upload_failed(recordings, recording_id, user_id, "invalid_media")
+            return Response(
+                {
+                    "message": str(exc),
+                    "recordingId": recording_id,
+                    "uploadStatus": "failed",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except (CloudinaryConfigurationError, CloudinaryStorageError):
+            logger.exception("Cloudinary could not store a mock interview recording.")
+            self._mark_upload_failed(recordings, recording_id, user_id, "cloudinary_unavailable")
+            return Response(
+                {
+                    "message": "The recording could not be uploaded. Retry when your connection is available.",
+                    "recordingId": recording_id,
+                    "uploadStatus": "failed",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        completed_at = datetime.now(timezone.utc)
+        try:
+            result = recordings.update_one(
+                {"_id": recording_id, "studentId": user_id},
+                {"$set": {
+                    "cloudinaryUrl": media["secureUrl"],
+                    "publicId": media["publicId"],
+                    "resourceType": media["resourceType"],
+                    "format": media["format"],
+                    "bytes": media["bytes"],
+                    "cloudinaryDuration": media.get("duration"),
+                    "version": media.get("version"),
+                    "uploadStatus": "complete",
+                    "uploadError": "",
+                    "updatedAt": completed_at,
+                }},
+            )
+            if result.matched_count != 1:
+                raise PyMongoError("Recording metadata disappeared during upload.")
+        except PyMongoError:
+            logger.exception("Could not finalize mock interview recording metadata.")
+            try:
+                delete_media(media["publicId"], "video")
+            except (CloudinaryConfigurationError, CloudinaryStorageError, MediaValidationError):
+                logger.exception("Could not clean up an unlinked mock interview recording.")
+            self._mark_upload_failed(recordings, recording_id, user_id, "metadata_save_failed")
+            return Response(
+                {
+                    "message": "The recording uploaded, but its metadata could not be saved. Retry the upload.",
+                    "recordingId": recording_id,
+                    "uploadStatus": "failed",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        try:
+            completed_record = recordings.find_one(
+                {"_id": recording_id, "studentId": user_id}
+            )
+        except PyMongoError:
+            logger.exception("Could not reload completed mock interview recording metadata.")
+            return Response(
+                {
+                    "message": "The recording was uploaded, but its details could not be reloaded.",
+                    "recordingId": recording_id,
+                    "uploadStatus": "complete",
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(
+            _recording_payload(completed_record or {
+                "_id": recording_id,
+                "sessionId": str(session_object_id),
+                "interviewRole": interview_role,
+                "recordedAt": now,
+                "durationMs": duration_ms,
+                "uploadStatus": "complete",
+            }),
+            status=status.HTTP_201_CREATED if existing is None else status.HTTP_200_OK,
+        )
+
+    @staticmethod
+    def _mark_upload_failed(recordings, recording_id, user_id, reason):
+        try:
+            recordings.update_one(
+                {"_id": recording_id, "studentId": user_id},
+                {"$set": {
+                    "uploadStatus": "failed",
+                    "uploadError": reason,
+                    "updatedAt": datetime.now(timezone.utc),
+                }},
+            )
+        except PyMongoError:
+            logger.exception("Could not mark a failed mock interview upload.")
+
+
+class MockInterviewRecordingFileView(StudentAPIView):
+    def get(self, request, recording_id):
+        document, error_response = _owned_recording(request, recording_id)
+        if error_response is not None:
+            return error_response
+        if document.get("uploadStatus") != "complete":
+            return Response(
+                {"message": "This interview recording is not available yet."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            url = create_signed_video_delivery_url(
+                document.get("publicId"),
+                document.get("format"),
+                document.get("version"),
+                attachment=request.query_params.get("download") == "true",
+            )
+        except CloudinaryConfigurationError:
+            logger.error("Cloudinary is not configured for mock interview recording delivery.")
+            return Response(
+                {"message": "Recording playback is temporarily unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except (CloudinaryStorageError, MediaValidationError):
+            logger.exception("Could not create a secure mock interview recording URL.")
+            return Response(
+                {"message": "Recording playback is temporarily unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"url": url}, status=status.HTTP_200_OK)
+
+
+class MockInterviewRecordingDeleteView(StudentAPIView):
+    def delete(self, request, recording_id):
+        document, error_response = _owned_recording(request, recording_id)
+        if error_response is not None:
+            return error_response
+
+        public_id = document.get("publicId")
+        if public_id:
+            try:
+                delete_media(public_id, "video")
+            except (CloudinaryConfigurationError, CloudinaryStorageError, MediaValidationError):
+                logger.exception("Could not delete a mock interview recording from Cloudinary.")
+                return Response(
+                    {"message": "The recording could not be deleted from storage. Please retry."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+        try:
+            result = collection(MOCK_INTERVIEW_RECORDINGS_COLLECTION).delete_one(
+                {"_id": document["_id"], "studentId": str(request.user.id)}
+            )
+        except PyMongoError:
+            logger.exception("Could not delete mock interview recording metadata.")
+            return Response(
+                {"message": "The recording was removed from storage, but its metadata could not be deleted."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if result.deleted_count != 1:
+            return Response(
+                {"message": "Interview recording not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)

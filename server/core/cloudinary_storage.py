@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import cloudinary
 from cloudinary import api, uploader
 from cloudinary.exceptions import Error as CloudinaryError, GeneralError
-from cloudinary.utils import api_sign_request, private_download_url
+from cloudinary.utils import api_sign_request, cloudinary_url, private_download_url
 from django.conf import settings
 from urllib3.util import Timeout
 
@@ -89,6 +89,10 @@ _RESOURCE_POLICIES = {
     },
     "course_video": {
         "extensions": set(_VIDEO_TYPES),
+        "max_bytes": 2 * 1024 * MIB,
+    },
+    "mock_interview_recording": {
+        "extensions": {".mp4", ".webm"},
         "max_bytes": 2 * 1024 * MIB,
     },
     "learning_material": {
@@ -215,7 +219,7 @@ def _validate_upload(uploaded_file, purpose):
 def _resource_type_for(purpose, extension):
     if purpose in {"profile_image", "course_thumbnail", "certificate_template"}:
         return "image"
-    if purpose == "course_video":
+    if purpose in {"course_video", "mock_interview_recording"}:
         return "video"
     if extension in _IMAGE_TYPES:
         return "image"
@@ -347,7 +351,9 @@ def upload_media(
         )
     folder = _upload_folder(purpose, owner_id, course_id, module_id)
     if idempotency_key is not None:
-        if purpose != "course_video" or not re.fullmatch(r"[a-f0-9]{64}", str(idempotency_key)):
+        if purpose not in {"course_video", "mock_interview_recording"} or not re.fullmatch(
+            r"[a-f0-9]{64}", str(idempotency_key)
+        ):
             raise MediaValidationError("The video upload retry key is invalid.")
         public_id = idempotency_key
     else:
@@ -365,7 +371,7 @@ def upload_media(
         "unique_filename": False,
         "use_filename": False,
         "filename_override": filename,
-        "type": "upload",
+        "type": "authenticated" if purpose == "mock_interview_recording" else "upload",
     }
     if resource_type == "video":
         upload_options["timeout"] = Timeout(
@@ -509,6 +515,47 @@ def create_signed_course_video_upload(owner_id, course_id, module_id, filename):
         "resourceType": "video",
         "signature": api_sign_request(parameters, settings.CLOUDINARY_API_SECRET),
     }
+
+
+def create_signed_video_delivery_url(public_id, file_format, version=None, *, attachment=False, thumbnail=False):
+    normalized_format = str(file_format or "").lower().lstrip(".")
+    if (
+        not isinstance(public_id, str)
+        or not public_id.startswith(f"{CLOUDINARY_FOLDER}/mock_interview_recording/")
+        or ".." in public_id.split("/")
+        or normalized_format not in {"mp4", "webm"}
+        or attachment and thumbnail
+    ):
+        raise MediaValidationError("This interview recording is invalid.")
+    if version is not None and (
+        not str(version).isdigit() or int(version) <= 0
+    ):
+        raise MediaValidationError("This interview recording version is invalid.")
+
+    configure_cloudinary()
+    url_options = {
+        "resource_type": "video",
+        "type": "authenticated",
+        "format": "jpg" if thumbnail else normalized_format,
+        "secure": True,
+        "sign_url": True,
+        "api_secret": settings.CLOUDINARY_API_SECRET,
+        "auth_token": False,
+    }
+    if version is not None:
+        url_options["version"] = int(version)
+    if thumbnail:
+        url_options["transformation"] = [{"start_offset": "0"}]
+    elif attachment:
+        url_options["flags"] = "attachment"
+
+    try:
+        url, _ = cloudinary_url(public_id, **url_options)
+    except CloudinaryError as exc:
+        raise CloudinaryStorageError("Cloudinary could not create a secure recording URL.") from exc
+    if not isinstance(url, str) or not url.startswith("https://res.cloudinary.com/"):
+        raise CloudinaryStorageError("Cloudinary returned an invalid recording URL.")
+    return url
 
 
 def delete_media(public_id, resource_type):

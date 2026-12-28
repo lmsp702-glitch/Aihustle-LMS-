@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { API_BASE_URL } from './api-base-url.js'
 import { fetchWithAuth, isInvalidSessionResponse } from './auth-session.js'
 import { useOptionalStudentLanguage } from './i18n/StudentLanguageContext.jsx'
+import MockInterviewRecordingControl from './MockInterviewRecordingControl.jsx'
 import {
   readMockInterviewDraftAnswers,
   readMockInterviewSession,
@@ -1673,28 +1674,38 @@ export default function MockInterviewSession({ onLogout }) {
         <main className="mock-session__workspace-layout">
           <section className="mock-session__video-column" aria-label={t('mockInterview.session.interviewWorkspace')}>
             <div className="mock-session__video-stage" ref={videoStageRef}>
-              <div className="mock-session__interviewer-placeholder">
-                <span className={`mock-session__voice-orb${isAiSpeaking ? ' is-speaking' : ''}`}>
-                  <SessionIcon name={isAiSpeaking ? 'volumeOn' : 'message'} size={28} />
-                </span>
-                <span>
-                  {isAiSpeaking
-                    ? t('mockInterview.session.aiSpeakingStatus')
-                    : isExplaining
-                      ? t('mockInterview.session.aiExplainingStatus')
-                      : isListening
-                        ? t('mockInterview.session.aiListeningStatus')
-                        : t('mockInterview.session.interviewerReady')}
-                </span>
-                {ttsAutoplayBlocked && !isAlreadyCompleted && (
-                  <button
-                    type="button"
-                    className="mock-session__autoplay-btn"
-                    onClick={enableAiVoicePlayback}
-                  >
-                    <SessionIcon name="volumeOn" size={16} />
-                    <span>{t('mockInterview.session.startVoiceAutoplayBtn')}</span>
-                  </button>
+              <div className={`mock-session__interviewer-placeholder${preferredVoiceGender === 'female' ? ' is-female-interviewer' : ''}`}>
+                {preferredVoiceGender === 'female' ? (
+                  <img
+                    className="mock-session__interviewer-image"
+                    src="/mock-interview/female-interviewer.png"
+                    alt={t('mockInterview.review.femaleInterviewer')}
+                  />
+                ) : (
+                  <>
+                    <span className={`mock-session__voice-orb${isAiSpeaking ? ' is-speaking' : ''}`}>
+                      <SessionIcon name={isAiSpeaking ? 'volumeOn' : 'message'} size={28} />
+                    </span>
+                    <span>
+                      {isAiSpeaking
+                        ? t('mockInterview.session.aiSpeakingStatus')
+                        : isExplaining
+                          ? t('mockInterview.session.aiExplainingStatus')
+                          : isListening
+                            ? t('mockInterview.session.aiListeningStatus')
+                            : t('mockInterview.session.interviewerReady')}
+                    </span>
+                    {ttsAutoplayBlocked && !isAlreadyCompleted && (
+                      <button
+                        type="button"
+                        className="mock-session__autoplay-btn"
+                        onClick={enableAiVoicePlayback}
+                      >
+                        <SessionIcon name="volumeOn" size={16} />
+                        <span>{t('mockInterview.session.startVoiceAutoplayBtn')}</span>
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
               {isScreenSharing && screenShareStream && (
@@ -1815,6 +1826,38 @@ export default function MockInterviewSession({ onLogout }) {
                     <small>{t('mockInterview.session.interviewerName')}</small>
                   </span>
                 </div>
+                {preferredVoiceGender === 'female' && (
+                  <div
+                    className={`mock-session__interviewer-state${isAiSpeaking ? ' is-speaking' : isListening ? ' is-listening' : ''}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {isAiSpeaking && (
+                      <span className="mock-session__audio-wave" aria-hidden="true">
+                        <i /><i /><i /><i /><i />
+                      </span>
+                    )}
+                    <span>
+                      {isAiSpeaking
+                        ? t('mockInterview.session.aiSpeakingStatus')
+                        : isExplaining
+                          ? t('mockInterview.session.aiExplainingStatus')
+                          : isListening
+                            ? t('mockInterview.session.aiListeningStatus')
+                            : t('mockInterview.session.interviewerReady')}
+                    </span>
+                    {ttsAutoplayBlocked && !isAlreadyCompleted && (
+                      <button
+                        type="button"
+                        className="mock-session__autoplay-btn"
+                        onClick={enableAiVoicePlayback}
+                      >
+                        <SessionIcon name="volumeOn" size={16} />
+                        <span>{t('mockInterview.session.startVoiceAutoplayBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
                 {showCaptions && (
                   <div className="mock-session__question-overlay" aria-live="polite">
                     <span>{t('mockInterview.session.questionOf', { current: currentIndex + 1, total: questions.length })}</span>
@@ -1925,6 +1968,12 @@ export default function MockInterviewSession({ onLogout }) {
                   <SessionIcon name="screen" size={20} />
                   <span>{t('mockInterview.session.screenShare')}</span>
                 </button>
+                <MockInterviewRecordingControl
+                  sessionId={session.sessionId}
+                  microphoneId={selectedMicrophoneId}
+                  disabled={isSubmitting}
+                  t={t}
+                />
                 <button
                   type="button"
                   className={`mock-session__control${settingsOpen ? ' is-active' : ''}`}

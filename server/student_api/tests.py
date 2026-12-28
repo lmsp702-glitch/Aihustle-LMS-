@@ -1,10 +1,12 @@
 import io
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import jwt
 from bson import ObjectId
+from core.cloudinary_storage import CloudinaryStorageError
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, override_settings
@@ -4758,3 +4760,333 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
             format="json",
         )
         self.assertEqual(rejected.status_code, 409)
+
+class MockInterviewRecordingMemoryCursor:
+    def __init__(self, documents):
+        self.documents = list(documents)
+
+    def sort(self, field, direction):
+        self.documents.sort(
+            key=lambda document: document.get(field) or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=direction < 0,
+        )
+        return self
+
+    def limit(self, count):
+        self.documents = self.documents[:count]
+        return self
+
+    def __iter__(self):
+        return iter(self.documents)
+
+
+class MockInterviewRecordingMemoryCollection:
+    def __init__(self, documents=()):
+        self.documents = {document["_id"]: dict(document) for document in documents}
+
+    @staticmethod
+    def _matches(document, query):
+        return all(document.get(field) == value for field, value in query.items())
+
+    def find_one(self, query):
+        document = self.documents.get(query.get("_id"))
+        if document is None or not self._matches(document, query):
+            return None
+        return dict(document)
+
+    def find(self, query):
+        return MockInterviewRecordingMemoryCursor(
+            dict(document)
+            for document in self.documents.values()
+            if self._matches(document, query)
+        )
+
+    def insert_one(self, document):
+        if document["_id"] in self.documents:
+            raise DuplicateKeyError("duplicate recording")
+        self.documents[document["_id"]] = dict(document)
+        return SimpleNamespace(inserted_id=document["_id"])
+
+    def update_one(self, query, update):
+        document = self.documents.get(query.get("_id"))
+        if document is None or not self._matches(document, query):
+            return SimpleNamespace(matched_count=0, modified_count=0)
+        updated = {**document, **update.get("$set", {})}
+        self.documents[document["_id"]] = updated
+        return SimpleNamespace(matched_count=1, modified_count=1)
+
+    def delete_one(self, query):
+        document = self.documents.get(query.get("_id"))
+        if document is None or not self._matches(document, query):
+            return SimpleNamespace(deleted_count=0)
+        del self.documents[document["_id"]]
+        return SimpleNamespace(deleted_count=1)
+
+
+class MockInterviewRecordingApiTests(SimpleTestCase):
+    def setUp(self):
+        self.user_id = ObjectId()
+        self.other_user_id = ObjectId()
+        self.session_id = ObjectId()
+        self.recording_id = str(uuid.uuid4())
+        self.client = APIClient()
+        self.user = SimpleNamespace(id=self.user_id, role="student", is_authenticated=True)
+        self.other_user = SimpleNamespace(id=self.other_user_id, role="student", is_authenticated=True)
+        self.collections = {
+            "mock_interview_sessions": MockInterviewRecordingMemoryCollection([{
+                "_id": self.session_id,
+                "studentId": str(self.user_id),
+                "jobRole": "Mobile App Developer",
+            }]),
+            "mock_interview_recordings": MockInterviewRecordingMemoryCollection(),
+        }
+
+    def _collection(self, name):
+        return self.collections[name]
+
+    def _request(self, method, path, *, user=None, **kwargs):
+        self.client.force_authenticate(user=user or self.user)
+        with (
+            patch(
+                "student_api.mock_interview_views.collection",
+                side_effect=self._collection,
+            ),
+            patch("student_api.views.hustler_access_error", return_value=None),
+        ):
+            return getattr(self.client, method)(path, **kwargs)
+
+    @staticmethod
+    def _recording_file():
+        return SimpleUploadedFile(
+            "interview.webm",
+            b"\x1aE\xdf\xa3recording-data",
+            content_type="video/webm",
+        )
+
+    @staticmethod
+    def _cloudinary_metadata():
+        return {
+            "secureUrl": (
+                "https://res.cloudinary.com/test/video/authenticated/"
+                "v123/aihustle-lms/mock_interview_recording/student/asset.webm"
+            ),
+            "publicId": "aihustle-lms/mock_interview_recording/student/asset",
+            "resourceType": "video",
+            "format": "webm",
+            "bytes": 18,
+            "duration": 42.5,
+            "version": 123,
+        }
+
+    def test_upload_uses_owned_session_and_saves_recording_metadata(self):
+        with patch(
+            "student_api.mock_interview_views.upload_media",
+            return_value=self._cloudinary_metadata(),
+        ) as upload:
+            response = self._request(
+                "post",
+                "/api/mock-interviews/recordings",
+                data={
+                    "recordingId": self.recording_id,
+                    "sessionId": str(self.session_id),
+                    "durationMs": "42500",
+                    "recording": self._recording_file(),
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["recordingId"], self.recording_id)
+        self.assertEqual(response.json()["uploadStatus"], "complete")
+        record = self.collections["mock_interview_recordings"].documents[self.recording_id]
+        self.assertEqual(record["studentId"], str(self.user_id))
+        self.assertEqual(record["sessionId"], str(self.session_id))
+        self.assertEqual(record["interviewRole"], "Mobile App Developer")
+        self.assertEqual(record["durationMs"], 42500)
+        self.assertEqual(record["cloudinaryUrl"], self._cloudinary_metadata()["secureUrl"])
+        self.assertEqual(record["uploadStatus"], "complete")
+        upload.assert_called_once()
+        self.assertEqual(upload.call_args.args[1], "mock_interview_recording")
+        self.assertEqual(upload.call_args.kwargs["owner_id"], str(self.user_id))
+        self.assertEqual(len(upload.call_args.kwargs["idempotency_key"]), 64)
+
+    def test_upload_failure_is_saved_and_same_recording_can_be_retried(self):
+        with patch(
+            "student_api.mock_interview_views.upload_media",
+            side_effect=[CloudinaryStorageError("offline"), self._cloudinary_metadata()],
+        ) as upload:
+            failed = self._request(
+                "post",
+                "/api/mock-interviews/recordings",
+                data={
+                    "recordingId": self.recording_id,
+                    "sessionId": str(self.session_id),
+                    "durationMs": "42500",
+                    "recording": self._recording_file(),
+                },
+                format="multipart",
+            )
+            retried = self._request(
+                "post",
+                "/api/mock-interviews/recordings",
+                data={
+                    "recordingId": self.recording_id,
+                    "sessionId": str(self.session_id),
+                    "durationMs": "42500",
+                    "recording": self._recording_file(),
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(failed.json()["uploadStatus"], "failed")
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["uploadStatus"], "complete")
+        record = self.collections["mock_interview_recordings"].documents[self.recording_id]
+        self.assertEqual(record["uploadStatus"], "complete")
+        self.assertEqual(
+            upload.call_args_list[0].kwargs["idempotency_key"],
+            upload.call_args_list[1].kwargs["idempotency_key"],
+        )
+
+    def test_listing_and_playback_urls_are_owner_scoped(self):
+        now = datetime.now(timezone.utc)
+        self.collections["mock_interview_recordings"].insert_one({
+            "_id": self.recording_id,
+            "recordingId": self.recording_id,
+            "studentId": str(self.user_id),
+            "sessionId": str(self.session_id),
+            "interviewRole": "Mobile App Developer",
+            "recordedAt": now,
+            "durationMs": 42500,
+            "uploadStatus": "complete",
+            "publicId": self._cloudinary_metadata()["publicId"],
+            "format": "webm",
+            "version": 123,
+        })
+
+        with patch(
+            "student_api.mock_interview_views.create_signed_video_delivery_url",
+            return_value="https://res.cloudinary.com/signed-video",
+        ) as sign_url:
+            listed = self._request("get", "/api/mock-interviews/recordings")
+            file_response = self._request(
+                "get",
+                f"/api/mock-interviews/recordings/{self.recording_id}/file",
+            )
+            download_response = self._request(
+                "get",
+                f"/api/mock-interviews/recordings/{self.recording_id}/file?download=true",
+            )
+            other_user_list = self._request(
+                "get",
+                "/api/mock-interviews/recordings",
+                user=self.other_user,
+            )
+            other_user_file = self._request(
+                "get",
+                f"/api/mock-interviews/recordings/{self.recording_id}/file",
+                user=self.other_user,
+            )
+
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()["recordings"]), 1)
+        self.assertEqual(
+            listed.json()["recordings"][0]["interviewRole"],
+            "Mobile App Developer",
+        )
+        self.assertTrue(listed.json()["recordings"][0]["recordingDateTime"].endswith("Z"))
+        self.assertEqual(
+            listed.json()["recordings"][0]["thumbnailUrl"],
+            "https://res.cloudinary.com/signed-video",
+        )
+        self.assertEqual(file_response.json()["url"], "https://res.cloudinary.com/signed-video")
+        self.assertEqual(download_response.status_code, 200)
+        self.assertTrue(sign_url.call_args_list[2].kwargs["attachment"])
+        self.assertEqual(other_user_list.json()["recordings"], [])
+        self.assertEqual(other_user_file.status_code, 404)
+        self.assertEqual(sign_url.call_count, 3)
+
+    def test_listing_keeps_recordings_visible_when_thumbnail_signing_fails(self):
+        now = datetime.now(timezone.utc)
+        self.collections["mock_interview_recordings"].insert_one({
+            "_id": self.recording_id,
+            "recordingId": self.recording_id,
+            "studentId": str(self.user_id),
+            "sessionId": str(self.session_id),
+            "interviewRole": "Mobile App Developer",
+            "recordedAt": now,
+            "durationMs": 42500,
+            "uploadStatus": "complete",
+            "publicId": self._cloudinary_metadata()["publicId"],
+            "format": "webm",
+            "version": 123,
+        })
+
+        with patch(
+            "student_api.mock_interview_views.create_signed_video_delivery_url",
+            side_effect=CloudinaryStorageError("thumbnail service unavailable"),
+        ):
+            response = self._request("get", "/api/mock-interviews/recordings")
+
+        self.assertEqual(response.status_code, 200)
+        recording = response.json()["recordings"][0]
+        self.assertEqual(recording["recordingId"], self.recording_id)
+        self.assertEqual(recording["interviewRole"], "Mobile App Developer")
+        self.assertEqual(recording["thumbnailUrl"], "")
+
+    def test_listing_returns_json_error_when_mongo_configuration_is_missing(self):
+        with patch(
+            "student_api.mock_interview_views.collection",
+            side_effect=RuntimeError("MONGODB_URI is not configured."),
+        ), patch("student_api.views.hustler_access_error", return_value=None):
+            self.client.force_authenticate(user=self.user)
+            response = self.client.get("/api/mock-interviews/recordings")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["message"],
+            "Interview recordings could not be loaded. Please try again.",
+        )
+
+    def test_delete_removes_cloudinary_asset_and_owned_metadata(self):
+        self.collections["mock_interview_recordings"].insert_one({
+            "_id": self.recording_id,
+            "studentId": str(self.user_id),
+            "sessionId": str(self.session_id),
+            "uploadStatus": "complete",
+            "publicId": self._cloudinary_metadata()["publicId"],
+        })
+
+        with patch("student_api.mock_interview_views.delete_media") as delete_media:
+            response = self._request(
+                "delete",
+                f"/api/mock-interviews/recordings/{self.recording_id}",
+            )
+            forbidden = self._request(
+                "delete",
+                f"/api/mock-interviews/recordings/{self.recording_id}",
+                user=self.other_user,
+            )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(forbidden.status_code, 404)
+        self.assertNotIn(self.recording_id, self.collections["mock_interview_recordings"].documents)
+        delete_media.assert_called_once_with(self._cloudinary_metadata()["publicId"], "video")
+
+    def test_upload_rejects_another_students_session_before_cloudinary(self):
+        with patch("student_api.mock_interview_views.upload_media") as upload:
+            response = self._request(
+                "post",
+                "/api/mock-interviews/recordings",
+                data={
+                    "recordingId": self.recording_id,
+                    "sessionId": str(ObjectId()),
+                    "durationMs": "42500",
+                    "recording": self._recording_file(),
+                },
+                format="multipart",
+            )
+
+        self.assertEqual(response.status_code, 404)
+        upload.assert_not_called()
