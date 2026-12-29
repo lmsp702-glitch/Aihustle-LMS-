@@ -58,6 +58,25 @@ export async function beginRecordingSegment(sessionId, segmentIndex, mimeType) {
   }
 }
 
+export async function saveRecordingDuration(sessionId, segmentIndex, durationMs) {
+  const database = await openRecordingDatabase()
+  try {
+    await runTransaction(database, [SEGMENT_STORE], 'readwrite', (transaction) => {
+      const store = transaction.objectStore(SEGMENT_STORE)
+      const request = store.get(`${sessionId}:${segmentIndex}`)
+      request.onsuccess = () => {
+        if (!request.result) {
+          transaction.abort()
+          return
+        }
+        store.put({ ...request.result, durationMs })
+      }
+    })
+  } finally {
+    database.close()
+  }
+}
+
 export async function saveRecordingChunk(sessionId, segmentIndex, chunkIndex, blob) {
   const database = await openRecordingDatabase()
   try {
@@ -113,9 +132,11 @@ export async function getRecordingSegments(sessionId) {
           .filter((chunk) => chunk.segmentIndex === segment.segmentIndex)
           .sort((left, right) => left.chunkIndex - right.chunkIndex)
           .map((chunk) => chunk.blob)
+        const mimeType = segment.mimeType || chunks[0]?.type || ''
         return {
           ...segment,
-          blob: new Blob(chunks, { type: segment.mimeType || chunks[0]?.type || 'video/webm' }),
+          mimeType,
+          blob: new Blob(chunks, { type: mimeType }),
         }
       })
   } finally {

@@ -12,10 +12,14 @@ export function getSupportedRecordingMimeType(MediaRecorderApi = globalThis.Medi
 }
 
 export function getRecordingFileExtension(mimeType) {
-  const baseType = String(mimeType || '').split(';', 1)[0].trim().toLowerCase()
+  const baseType = getRecordingContentType(mimeType)
   if (baseType === 'video/webm') return 'webm'
   if (baseType === 'video/mp4') return 'mp4'
   throw new Error('The browser returned an unsupported recording format.')
+}
+
+export function getRecordingContentType(mimeType) {
+  return String(mimeType || '').split(';', 1)[0].trim().toLowerCase()
 }
 
 export function formatRecordingDuration(durationMs) {
@@ -27,6 +31,19 @@ export function formatRecordingDuration(durationMs) {
   return hours > 0
     ? `${twoDigits(hours)}:${twoDigits(minutes)}:${twoDigits(seconds)}`
     : `${twoDigits(minutes)}:${twoDigits(seconds)}`
+}
+
+export function getRecordingDurationMs(startedAt, stoppedAt) {
+  const durationMs = Math.round(stoppedAt - startedAt)
+  if (
+    !Number.isFinite(startedAt)
+    || !Number.isFinite(stoppedAt)
+    || !Number.isSafeInteger(durationMs)
+    || durationMs <= 0
+  ) {
+    throw new Error('The recorded interview duration is invalid.')
+  }
+  return durationMs
 }
 
 export function createRecordingId(cryptoProvider = globalThis.crypto) {

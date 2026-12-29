@@ -16,10 +16,17 @@ import {
   selectSpeechSynthesisVoice,
 } from './mock-interview-voice.js'
 import {
+  getRecordingContentType,
+  getRecordingDurationMs,
+  getRecordingFileExtension,
+  getSupportedRecordingMimeType,
+} from './mock-interview-recording.js'
+import {
   beginRecordingSegment,
   clearRecordingSegment,
   getNextRecordingSegmentIndex,
   getRecordingSegments,
+  saveRecordingDuration,
   saveRecordingChunk,
   saveRecordingUploadState,
 } from './mock-interview-recordings.js'
@@ -142,6 +149,7 @@ export default function MockInterviewSession({ onLogout }) {
   const recordingWriteQueueRef = useRef(Promise.resolve())
   const recordingStoppedPromiseRef = useRef(Promise.resolve())
   const recordingPersistenceFailedRef = useRef(false)
+  const recordingStartedAtRef = useRef(0)
   const captureStartingRef = useRef(false)
   const sessionExpiredRef = useRef(false)
   const [remainingSeconds, setRemainingSeconds] = useState(0)
@@ -820,18 +828,19 @@ export default function MockInterviewSession({ onLogout }) {
 
     const tracks = [videoTrack, audioTrack].map((track) => track.clone())
     const recordingStream = new MediaStream(tracks)
-    const supportedTypes = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
-    const mimeType = supportedTypes.find((type) => MediaRecorder.isTypeSupported?.(type)) || ''
+    const mimeType = getSupportedRecordingMimeType(MediaRecorder)
     const options = mimeType ? { mimeType } : undefined
     let recorder
     try {
       recorder = options ? new MediaRecorder(recordingStream, options) : new MediaRecorder(recordingStream)
+      const actualMimeType = recorder.mimeType || mimeType
+      getRecordingFileExtension(actualMimeType)
       const segmentIndex = await getNextRecordingSegmentIndex(sessionId)
       if (sessionExpiredRef.current) {
         stopMediaStream(recordingStream)
         return false
       }
-      const segmentType = recorder.mimeType || mimeType || 'video/webm'
+      const segmentType = actualMimeType
       await beginRecordingSegment(sessionId, segmentIndex, segmentType)
       if (sessionExpiredRef.current) {
         stopMediaStream(recordingStream)
@@ -845,13 +854,37 @@ export default function MockInterviewSession({ onLogout }) {
       mediaRecorderRef.current = recorder
       recordingStoppedPromiseRef.current = new Promise((resolve, reject) => {
         recorder.onstop = () => {
-          void recordingWriteQueueRef.current.then(resolve, reject)
-          stopMediaStream(recordingStreamRef.current)
-          recordingStreamRef.current = null
-          mediaRecorderRef.current = null
-          setIsRecording(false)
+          try {
+            const stoppedAt = performance.now()
+            const durationMs = getRecordingDurationMs(recordingStartedAtRef.current, stoppedAt)
+            console.info('[MockInterview recording] stopped', {
+              startedAtMs: recordingStartedAtRef.current,
+              stoppedAtMs: stoppedAt,
+              timestamp: new Date().toISOString(),
+              durationMs,
+              durationUnit: 'milliseconds',
+            })
+            void recordingWriteQueueRef.current
+              .then(() => saveRecordingDuration(sessionId, segmentIndex, durationMs))
+              .then(resolve, reject)
+          } catch (durationError) {
+            reject(durationError)
+          } finally {
+            stopMediaStream(recordingStreamRef.current)
+            recordingStreamRef.current = null
+            mediaRecorderRef.current = null
+            setIsRecording(false)
+          }
         }
       })
+      recorder.onstart = () => {
+        recordingStartedAtRef.current = performance.now()
+        console.info('[MockInterview recording] started', {
+          startedAtMs: recordingStartedAtRef.current,
+          timestamp: new Date().toISOString(),
+          mimeType: recorder.mimeType,
+        })
+      }
       recorder.ondataavailable = (event) => {
         if (!event.data?.size) return
         const chunkIndex = recordingChunkIndexRef.current
@@ -870,6 +903,7 @@ export default function MockInterviewSession({ onLogout }) {
       recorder.onerror = () => {
         setRecordingError(t('mockInterview.session.recordingError'))
       }
+      recordingStartedAtRef.current = performance.now()
       recorder.start(5000)
       setRecordingError('')
       setIsRecording(true)
@@ -912,6 +946,7 @@ export default function MockInterviewSession({ onLogout }) {
   async function stopRecording() {
     const recorder = mediaRecorderRef.current
     if (!recorder) {
+      await recordingStoppedPromiseRef.current
       await recordingWriteQueueRef.current
       if (recordingPersistenceFailedRef.current) {
         throw new Error(t('mockInterview.session.recordingSaveError'))
@@ -941,6 +976,26 @@ export default function MockInterviewSession({ onLogout }) {
   }
 
   async function uploadRecordingSegment(sessionId, segment, auth) {
+    const mimeType = getRecordingContentType(segment.mimeType)
+    const extension = getRecordingFileExtension(segment.mimeType)
+    console.info('[MockInterview recording] finalized blob', {
+      segmentIndex: segment.segmentIndex,
+      sizeBytes: segment.blob.size,
+      mimeType: segment.blob.type,
+      measuredDurationMs: segment.durationMs ?? null,
+      durationUnit: 'milliseconds',
+    })
+    if (
+      !Number.isSafeInteger(segment.blob.size)
+      || segment.blob.size <= 0
+      || segment.blob.size > 2 * 1024 * 1024 * 1024
+      || getRecordingContentType(segment.blob.type) !== mimeType
+      || (segment.durationMs !== undefined
+        && (!Number.isSafeInteger(segment.durationMs) || segment.durationMs <= 0))
+    ) {
+      throw new Error(t('mockInterview.session.recordingSaveError'))
+    }
+
     const signatureResponse = await fetchWithAuth(
       `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/recording/signature`,
       {
@@ -972,15 +1027,15 @@ export default function MockInterviewSession({ onLogout }) {
     await saveRecordingUploadState(sessionId, segment.segmentIndex, uploadId, uploadOffset)
     const chunkSize = 6 * 1024 * 1024
     const uploadUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(upload.cloudName)}/video/upload`
+    let uploadedDurationSeconds = null
     for (let start = uploadOffset; start < segment.blob.size; start += chunkSize) {
       const end = Math.min(start + chunkSize, segment.blob.size)
       const formData = new FormData()
-      const extension = segment.mimeType.includes('mp4')
-        ? 'mp4'
-        : segment.mimeType.includes('ogg')
-          ? 'ogv'
-          : 'webm'
-      formData.append('file', segment.blob.slice(start, end), `interview-${segment.segmentIndex}.${extension}`)
+      formData.append(
+        'file',
+        segment.blob.slice(start, end, mimeType),
+        `interview-${segment.segmentIndex}.${extension}`,
+      )
       formData.append('api_key', upload.apiKey)
       formData.append('timestamp', String(upload.timestamp))
       formData.append('public_id', upload.publicId)
@@ -1004,6 +1059,9 @@ export default function MockInterviewSession({ onLogout }) {
           if (!response.ok || uploadResult.error) {
             throw new Error(uploadResult.error?.message || t('mockInterview.session.recordingUploadError'))
           }
+          if (end === segment.blob.size && Number.isFinite(Number(uploadResult?.duration))) {
+            uploadedDurationSeconds = Number(uploadResult.duration)
+          }
           lastError = null
           break
         } catch (uploadError) {
@@ -1019,6 +1077,22 @@ export default function MockInterviewSession({ onLogout }) {
       await saveRecordingUploadState(sessionId, segment.segmentIndex, uploadId, uploadOffset)
     }
 
+    const completionPayload = {
+      publicId: upload.publicId,
+      segmentIndex: segment.segmentIndex,
+      mimeType: segment.mimeType,
+      bytes: segment.blob.size,
+      ...(segment.durationMs === undefined ? {} : { durationMs: segment.durationMs }),
+      ...(uploadedDurationSeconds === null ? {} : { uploadedDurationSeconds }),
+    }
+    console.info('[MockInterview recording] completion metadata sent', {
+      segmentIndex: segment.segmentIndex,
+      durationMs: completionPayload.durationMs ?? null,
+      durationUnit: 'milliseconds',
+      uploadedDurationSeconds: completionPayload.uploadedDurationSeconds ?? null,
+      bytes: completionPayload.bytes,
+      mimeType: completionPayload.mimeType,
+    })
     const completeResponse = await fetchWithAuth(
       `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/recording/complete`,
       {
@@ -1027,10 +1101,7 @@ export default function MockInterviewSession({ onLogout }) {
           Authorization: `Bearer ${auth.token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          publicId: upload.publicId,
-          segmentIndex: segment.segmentIndex,
-        }),
+        body: JSON.stringify(completionPayload),
       },
       API_BASE_URL,
       auth.token,
@@ -1041,6 +1112,11 @@ export default function MockInterviewSession({ onLogout }) {
       throw new Error(t('mockInterview.sessionEnded'))
     }
     if (!completeResponse.ok) {
+      if (completeResult.retryUpload) {
+        const retryUploadId = globalThis.crypto?.randomUUID?.()
+          || `${Date.now()}-${Math.random().toString(16).slice(2)}`
+        await saveRecordingUploadState(sessionId, segment.segmentIndex, retryUploadId, 0)
+      }
       throw new Error(completeResult.message || t('mockInterview.session.recordingUploadError'))
     }
     await clearRecordingSegment(sessionId, segment.segmentIndex)
@@ -1051,7 +1127,12 @@ export default function MockInterviewSession({ onLogout }) {
     const segments = await getRecordingSegments(sessionId)
     const completedSegments = new Set(session?.recordedSegmentIndexes || [])
     for (const segment of segments) {
-      if (!segment.blob.size) {
+      if (
+        !segment.blob.size
+        || !segment.mimeType
+        || (segment.durationMs !== undefined
+          && (!Number.isSafeInteger(segment.durationMs) || segment.durationMs <= 0))
+      ) {
         throw new Error(t('mockInterview.session.recordingSaveError'))
       }
       if (completedSegments.has(segment.segmentIndex)) {
@@ -1828,6 +1909,7 @@ export default function MockInterviewSession({ onLogout }) {
       return
     }
     completionInProgressRef.current = true
+    let recordingUploadFailedThisAttempt = false
     setIsSubmitting(true)
     setSubmitError('')
     try {
@@ -1866,6 +1948,7 @@ export default function MockInterviewSession({ onLogout }) {
         recordedSegmentIndexes = await uploadPendingRecordings(session.sessionId)
         setRecordingUploadFailed(false)
       } catch (uploadError) {
+        recordingUploadFailedThisAttempt = true
         setRecordingUploadFailed(true)
         setRecordingError(
           uploadError instanceof Error && uploadError.message
@@ -1937,11 +2020,11 @@ export default function MockInterviewSession({ onLogout }) {
       navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`)
     } catch (submitErr) {
       setIsUploadingRecording(false)
-      setSubmitError(
-        submitErr instanceof Error && submitErr.message
+      setSubmitError(recordingUploadFailedThisAttempt
+        ? ''
+        : submitErr instanceof Error && submitErr.message
           ? submitErr.message
-          : t('mockInterview.session.submitErrorFallback'),
-      )
+          : t('mockInterview.session.submitErrorFallback'))
     } finally {
       setIsUploadingRecording(false)
       setIsSubmitting(false)
@@ -2366,7 +2449,7 @@ export default function MockInterviewSession({ onLogout }) {
                     {t('mockInterview.session.retryRecordingUpload')}
                   </button>
                 )}
-                {!isRecording && !isInterviewExpired && !isSubmitting && (
+                {!recordingUploadFailed && !isRecording && !isInterviewExpired && !isSubmitting && (
                   <button type="button" onClick={() => void startInterviewCapture(session.sessionId)}>
                     {t('mockInterview.session.retryRecordingCapture')}
                   </button>
@@ -2378,11 +2461,6 @@ export default function MockInterviewSession({ onLogout }) {
               <div className="mock-session__expired" role="alert">
                 <strong>{t('mockInterview.session.timeOverMessage')}</strong>
                 <p>{t('mockInterview.session.expiredSessionNotice')}</p>
-                {recordingUploadFailed && !isSubmitting && (
-                  <button type="button" onClick={() => void completeInterview(true)}>
-                    {t('mockInterview.session.retryRecordingUpload')}
-                  </button>
-                )}
                 {!recordingUploadFailed && submitError && !isSubmitting && (
                   <button type="button" onClick={() => void completeInterview(true)}>
                     {t('mockInterview.session.retryFinalEvaluation')}
@@ -2391,7 +2469,7 @@ export default function MockInterviewSession({ onLogout }) {
               </div>
             )}
 
-            {submitError && (
+            {submitError && !recordingUploadFailed && (
               <div className="mock-session__alert" role="alert">
                 <p>{submitError}</p>
               </div>

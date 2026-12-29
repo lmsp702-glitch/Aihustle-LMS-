@@ -692,6 +692,7 @@ class CloudinaryStorageTests(SimpleTestCase):
         destroy.assert_called_once_with(
             "aihustle-lms/courses/course-1/asset-1",
             resource_type="video",
+            type="upload",
             invalidate=True,
         )
         with self.assertRaises(MediaValidationError):

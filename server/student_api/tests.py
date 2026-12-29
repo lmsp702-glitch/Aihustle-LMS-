@@ -322,7 +322,7 @@ class StudentApiTests(SimpleTestCase):
                 format="json",
             )
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(response.json()["language"], "fr")
         self.assertEqual(response.json()["question"]["prompt"], "Quel processus transforme un liquide en vapeur ?")
         self.assertEqual(response.json()["question"]["options"], ["La condensation", "L’évaporation"])
@@ -4585,7 +4585,13 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
             complete_response = self._request(
                 "post",
                 f"/api/mock-interviews/sessions/{session_id}/recording/complete",
-                {"publicId": public_id, "segmentIndex": 1},
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 1_000_000,
+                    "durationMs": 2000,
+                },
                 format="json",
             )
         self.assertEqual(complete_response.status_code, 200)
@@ -4595,12 +4601,228 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         repeated = self._request(
             "post",
             f"/api/mock-interviews/sessions/{session_id}/recording/complete",
-            {"publicId": public_id, "segmentIndex": 1},
+            {
+                "publicId": public_id,
+                "segmentIndex": 1,
+                "mimeType": "video/webm;codecs=vp8,opus",
+                "bytes": 1_000_000,
+                "durationMs": 2000,
+            },
             format="json",
         )
         self.assertEqual(repeated.status_code, 200)
         self.assertEqual(repeated.json(), {"saved": True})
         self.assertEqual(len(session_doc["recordings"]), 2)
+
+    def test_recording_upload_retries_until_cloudinary_metadata_is_available(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+        public_id = "aihustle-lms/mock_interview_recording/student/session/metadata-retry"
+        session_doc["pendingRecording"] = {"publicId": public_id, "segmentIndex": 1}
+        metadata = {
+            "format": "webm",
+            "bytes": 1_000_000,
+            "duration": 2.0,
+        }
+
+        with (
+            patch(
+                "student_api.mock_interview_views.get_media_metadata",
+                side_effect=[
+                    {**metadata, "duration": None},
+                    metadata,
+                ],
+            ) as inspect_media,
+            patch("student_api.mock_interview_views.time.sleep") as wait,
+        ):
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 1_000_000,
+                    "durationMs": 2000,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(inspect_media.call_count, 2)
+        wait.assert_called_once_with(0.25)
+        self.assertEqual(self.sessions_store[ObjectId(session_id)]["recordings"][-1]["duration"], 2.0)
+
+    def test_recording_upload_uses_cloudinary_duration_for_legacy_retry(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+        public_id = "aihustle-lms/mock_interview_recording/student/session/legacy-retry"
+        session_doc["pendingRecording"] = {"publicId": public_id, "segmentIndex": 1}
+
+        with patch(
+            "student_api.mock_interview_views.get_media_metadata",
+            return_value={"format": "webm", "bytes": 1_000_000, "duration": 2.0},
+        ):
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 1_000_000,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(session_doc["recordings"][-1]["duration"], 2.0)
+
+    def test_recording_upload_accepts_10_30_and_60_second_durations_in_milliseconds(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=110)
+        durations = ((10_000, 10.25), (30_000, "30.75"), (60_000, 60.5))
+
+        with patch(
+            "student_api.mock_interview_views.get_media_metadata",
+            side_effect=[
+                {"format": "webm", "bytes": 1_000_000, "duration": actual_seconds}
+                for _, actual_seconds in durations
+            ],
+        ):
+            for segment_index, (duration_ms, _) in enumerate(durations, start=1):
+                public_id = (
+                    "aihustle-lms/mock_interview_recording/student/session/"
+                    f"duration-{segment_index}"
+                )
+                self.sessions_store[ObjectId(session_id)]["pendingRecording"] = {
+                    "publicId": public_id,
+                    "segmentIndex": segment_index,
+                }
+                response = self._request(
+                    "post",
+                    f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                    {
+                        "publicId": public_id,
+                        "segmentIndex": segment_index,
+                        "mimeType": "video/webm;codecs=vp8,opus",
+                        "bytes": 1_000_000,
+                        "durationMs": duration_ms,
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 200, response.json())
+
+        self.assertEqual(
+            [recording["duration"] for recording in session_doc["recordings"][-3:]],
+            [10.25, 30.75, 60.5],
+        )
+
+    def test_missing_cloudinary_duration_logs_raw_value_and_rejection_condition(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        public_id = "aihustle-lms/mock_interview_recording/student/session/missing-duration"
+        session_doc["pendingRecording"] = {"publicId": public_id, "segmentIndex": 1}
+
+        with (
+            self.assertLogs("student_api.mock_interview_views", level="WARNING") as captured,
+            patch(
+                "student_api.mock_interview_views.get_media_metadata",
+                return_value={"format": "webm", "bytes": 1_000_000, "duration": None},
+            ),
+            patch("student_api.mock_interview_views.time.sleep"),
+        ):
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 1_000_000,
+                    "durationMs": 10_000,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["invalidFields"], ["duration"])
+        logs = "\n".join(captured.output)
+        self.assertIn("client_duration_raw=10000", logs)
+        self.assertIn("client_duration_ms=10000", logs)
+        self.assertIn("cloudinary_duration_raw=None", logs)
+        self.assertIn("Cloudinary resource and upload response durations are missing", logs)
+
+    def test_upload_duration_is_used_when_resource_duration_is_missing(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        public_id = "aihustle-lms/mock_interview_recording/student/session/upload-duration"
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+        session_doc["pendingRecording"] = {"publicId": public_id, "segmentIndex": 1}
+
+        with patch(
+            "student_api.mock_interview_views.get_media_metadata",
+            return_value={"format": "webm", "bytes": 1_000_000, "duration": None},
+        ):
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 1_000_000,
+                    "durationMs": 10_000,
+                    "uploadedDurationSeconds": 10.25,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(session_doc["recordings"][-1]["duration"], 10.25)
+
+    def test_recording_metadata_mismatch_names_invalid_field_and_allows_clean_retry(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+        public_id = "aihustle-lms/mock_interview_recording/student/session/metadata-mismatch"
+        session_doc["pendingRecording"] = {"publicId": public_id, "segmentIndex": 1}
+
+        with (
+            patch(
+                "student_api.mock_interview_views.get_media_metadata",
+                return_value={"format": "webm", "bytes": 1_000_000, "duration": 2.0},
+            ),
+            patch("student_api.mock_interview_views.delete_media") as delete_media,
+        ):
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {
+                    "publicId": public_id,
+                    "segmentIndex": 1,
+                    "mimeType": "video/webm;codecs=vp8,opus",
+                    "bytes": 999_999,
+                    "durationMs": 2000,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["invalidFields"], ["bytes"])
+        self.assertIn("bytes", response.json()["message"])
+        self.assertTrue(response.json()["retryUpload"])
+        self.assertIsNone(self.sessions_store[ObjectId(session_id)]["pendingRecording"])
+        delete_media.assert_called_once_with(public_id, "video", delivery_type="authenticated")
 
     def test_submit_requires_a_saved_interview_recording(self):
         session = self._create_sample_session(count=2, language="en")

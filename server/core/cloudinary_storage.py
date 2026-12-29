@@ -583,12 +583,13 @@ def create_signed_mock_interview_recording_upload(owner_id, session_id, public_i
     }
 
 
-def delete_media(public_id, resource_type):
+def delete_media(public_id, resource_type, delivery_type="upload"):
     if (
         not isinstance(public_id, str)
         or not public_id.startswith(f"{CLOUDINARY_FOLDER}/")
         or ".." in public_id.split("/")
         or resource_type not in {"image", "video", "raw"}
+        or delivery_type not in {"upload", "authenticated"}
     ):
         raise MediaValidationError("This Cloudinary asset cannot be deleted.")
     configure_cloudinary()
@@ -596,6 +597,7 @@ def delete_media(public_id, resource_type):
         result = uploader.destroy(
             public_id,
             resource_type=resource_type,
+            type=delivery_type,
             invalidate=True,
         )
     except CloudinaryError as exc:

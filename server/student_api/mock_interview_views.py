@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import math
 import random
 import time
 import unicodedata
@@ -416,6 +417,16 @@ def _session_duration_seconds(session_doc, now=None):
     return max(0, int((ended_at - started_at).total_seconds()))
 
 
+def _positive_finite_duration_seconds(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        duration = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return duration if math.isfinite(duration) and duration > 0 else None
+
+
 def _public_session_payload(session_doc):
     evaluation = session_doc.get("evaluation")
     status_value = session_doc.get("status", "ready")
@@ -504,6 +515,14 @@ class MockInterviewRecordingSignatureSerializer(serializers.Serializer):
 class MockInterviewRecordingCompleteSerializer(serializers.Serializer):
     publicId = serializers.CharField(min_length=1, max_length=500)
     segmentIndex = serializers.IntegerField(min_value=0, max_value=100)
+    mimeType = serializers.CharField(min_length=1, max_length=120)
+    bytes = serializers.IntegerField(min_value=1, max_value=2 * 1024 * 1024 * 1024)
+    durationMs = serializers.IntegerField(
+        min_value=1,
+        max_value=MAX_RECORDING_DURATION_MS,
+        required=False,
+    )
+    uploadedDurationSeconds = serializers.FloatField(min_value=0.001, required=False)
 
 
 class MockInterviewSubmissionSerializer(serializers.Serializer):
@@ -1035,10 +1054,20 @@ class MockInterviewRecordingCompleteView(StudentAPIView):
         if error_response is not None:
             return error_response
 
+        raw_duration_ms = request.data.get("durationMs")
+        logger.warning(
+            "Mock interview recording duration received: raw=%r raw_type=%s expected_unit=milliseconds",
+            raw_duration_ms,
+            type(raw_duration_ms).__name__,
+        )
         serializer = MockInterviewRecordingCompleteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         public_id = serializer.validated_data["publicId"]
         segment_index = serializer.validated_data["segmentIndex"]
+        mime_type = serializer.validated_data["mimeType"].split(";", 1)[0].strip().lower()
+        client_bytes = serializer.validated_data["bytes"]
+        client_duration_ms = serializer.validated_data.get("durationMs")
+        uploaded_duration_seconds = serializer.validated_data.get("uploadedDurationSeconds")
         recordings = session_doc.get("recordings") or []
         if any(
             item.get("publicId") == public_id and item.get("segmentIndex") == segment_index
@@ -1053,29 +1082,131 @@ class MockInterviewRecordingCompleteView(StudentAPIView):
                 {"message": "This recording upload was not prepared for the interview session."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        try:
-            metadata = get_media_metadata(public_id, "video", delivery_type="authenticated")
-        except MediaValidationError as exc:
-            return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        except (CloudinaryConfigurationError, CloudinaryStorageError) as exc:
-            logger.warning("Could not verify mock interview recording upload: %s", exc)
-            return Response(
-                {"message": "The recording upload is not available yet. Please retry verification."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+        metadata = {}
+        for attempt in range(5):
+            try:
+                metadata = get_media_metadata(public_id, "video", delivery_type="authenticated")
+            except MediaValidationError as exc:
+                return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            except (CloudinaryConfigurationError, CloudinaryStorageError) as exc:
+                logger.warning("Could not verify mock interview recording upload: %s", exc)
+                return Response(
+                    {"message": "The recording upload is not available yet. Please retry verification."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            has_duration = _positive_finite_duration_seconds(metadata.get("duration")) is not None
+            has_size = isinstance(metadata.get("bytes"), int) and metadata["bytes"] > 0
+            has_format = isinstance(metadata.get("format"), str) and bool(metadata["format"].strip())
+            if has_duration and has_size and has_format:
+                break
+            if attempt < 4:
+                time.sleep(0.25 * (2 ** attempt))
 
-        duration = metadata.get("duration")
-        size = metadata.get("bytes")
-        if (
-            not isinstance(duration, (int, float))
-            or duration <= 0
-            or not isinstance(size, int)
-            or size <= 0
-            or size > 2 * 1024 * 1024 * 1024
-            or metadata.get("format") not in {"webm", "mp4", "mov", "ogv"}
+        duration = _positive_finite_duration_seconds(metadata.get("duration"))
+        duration_source = "cloudinary-resource"
+        invalid_fields = []
+        duration_rejection_reason = None
+        duration_delta_seconds = None
+        duration_tolerance_seconds = None
+        if duration is None and uploaded_duration_seconds is not None:
+            duration = _positive_finite_duration_seconds(uploaded_duration_seconds)
+            duration_source = "cloudinary-upload-response"
+        elif (
+            duration is not None
+            and uploaded_duration_seconds is not None
+            and abs(duration - uploaded_duration_seconds) > max(2, uploaded_duration_seconds * 0.01)
         ):
+            invalid_fields.append("duration")
+            duration_rejection_reason = "Cloudinary resource and upload duration values disagree."
+        size = metadata.get("bytes")
+        media_format = metadata.get("format")
+        expected_format = {"video/webm": "webm", "video/mp4": "mp4"}.get(mime_type)
+        if duration is None:
+            invalid_fields.append("duration")
+            duration_rejection_reason = (
+                "Cloudinary resource and upload response durations are missing, non-numeric, "
+                "non-finite, or not positive."
+            )
+        elif client_duration_ms is not None:
+            duration_delta_seconds = duration - client_duration_ms / 1000
+            duration_tolerance_seconds = max(2, client_duration_ms / 100_000)
+            if abs(duration_delta_seconds) > duration_tolerance_seconds:
+                invalid_fields.append("duration")
+                duration_rejection_reason = "Cloudinary and client durations differ beyond tolerance."
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0 or size > 2 * 1024 * 1024 * 1024:
+            invalid_fields.append("bytes")
+        elif size != client_bytes:
+            invalid_fields.append("bytes")
+        if not isinstance(media_format, str) or media_format.lower() not in {"webm", "mp4", "mov", "ogv"}:
+            invalid_fields.append("format")
+        if expected_format is None or (
+            isinstance(media_format, str) and expected_format != media_format.lower()
+        ):
+            invalid_fields.append("mimeType")
+
+        if invalid_fields:
+            invalid_fields = list(dict.fromkeys(invalid_fields))
+            logger.warning(
+                "Mock interview recording metadata rejected: fields=%s format=%r bytes=%r "
+                "client_duration_raw=%r client_duration_raw_type=%s client_duration_ms=%r "
+                "cloudinary_duration_raw=%r cloudinary_duration_raw_type=%s "
+                "cloudinary_duration_seconds=%r duration_delta_seconds=%r "
+                "duration_tolerance_seconds=%r duration_source=%s "
+                "uploaded_duration_seconds=%r duration_rejection_reason=%s",
+                ",".join(invalid_fields),
+                media_format,
+                size,
+                raw_duration_ms,
+                type(raw_duration_ms).__name__,
+                client_duration_ms,
+                metadata.get("duration"),
+                type(metadata.get("duration")).__name__,
+                duration,
+                duration_delta_seconds,
+                duration_tolerance_seconds,
+                duration_source,
+                uploaded_duration_seconds,
+                duration_rejection_reason or "A non-duration media field failed validation.",
+            )
+            try:
+                cleanup = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                    {
+                        "_id": session_doc["_id"],
+                        "studentId": str(request.user.id),
+                        "pendingRecording.publicId": public_id,
+                        "pendingRecording.segmentIndex": segment_index,
+                        "status": {"$ne": "completed"},
+                    },
+                    {
+                        "$set": {
+                            "pendingRecording": None,
+                            "updatedAt": datetime.now(timezone.utc),
+                        }
+                    },
+                )
+            except PyMongoError:
+                logger.exception("Could not reset invalid mock interview recording metadata.")
+                return Response(
+                    {
+                        "message": "The recording metadata is invalid and could not be reset. Please retry.",
+                        "invalidFields": invalid_fields,
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if getattr(cleanup, "matched_count", 0):
+                try:
+                    delete_media(public_id, "video", delivery_type="authenticated")
+                except (CloudinaryConfigurationError, CloudinaryStorageError, MediaValidationError):
+                    logger.warning("Could not delete invalid mock interview recording asset.")
             return Response(
-                {"message": "The uploaded recording has invalid media metadata."},
+                {
+                    "message": (
+                        "The uploaded recording has invalid media metadata: "
+                        f"{', '.join(invalid_fields)}. Retry the upload."
+                    ),
+                    "invalidFields": invalid_fields,
+                    "retryUpload": bool(getattr(cleanup, "matched_count", 0)),
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         started_at = session_doc.get("startedAt")

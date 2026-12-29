@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import {
   createRecordingId,
   formatRecordingDuration,
+  getRecordingContentType,
+  getRecordingDurationMs,
   getRecordingFileExtension,
   getSupportedRecordingMimeType,
 } from './mock-interview-recording.js'
@@ -25,9 +27,48 @@ test('selects only a recording format supported by the browser', () => {
 })
 
 test('uses valid file extensions and rejects unknown recording formats', () => {
+  assert.equal(getRecordingContentType('video/webm;codecs=vp8,opus'), 'video/webm')
   assert.equal(getRecordingFileExtension('video/webm;codecs=vp8,opus'), 'webm')
   assert.equal(getRecordingFileExtension('video/mp4'), 'mp4')
   assert.throws(() => getRecordingFileExtension('audio/webm'), /unsupported recording format/i)
+})
+
+test('measures finite recording duration in milliseconds', () => {
+  assert.equal(getRecordingDurationMs(1000, 11000), 10000)
+  assert.equal(getRecordingDurationMs(1000, 31000), 30000)
+  assert.equal(getRecordingDurationMs(1000, 61000), 60000)
+  assert.throws(() => getRecordingDurationMs(1000, 1000), /duration is invalid/i)
+  assert.throws(() => getRecordingDurationMs(Number.NaN, 11000), /duration is invalid/i)
+})
+
+test('finalizes the recorder before uploading typed media with measured metadata', () => {
+  const sessionSource = fs.readFileSync(
+    new URL('./MockInterviewSession.jsx', import.meta.url),
+    'utf8',
+  )
+
+  assert.match(sessionSource, /const actualMimeType = recorder\.mimeType \|\| mimeType/)
+  assert.match(sessionSource, /recorder\.onstart = \(\) => \{[\s\S]*?recordingStartedAtRef\.current = performance\.now\(\)/)
+  assert.match(sessionSource, /recorder\.onstop = \(\) => \{[\s\S]*?saveRecordingDuration\(sessionId, segmentIndex, durationMs\)/)
+  assert.match(sessionSource, /durationUnit: 'milliseconds'/)
+  assert.match(sessionSource, /sizeBytes: segment\.blob\.size/)
+  assert.match(sessionSource, /mimeType: completionPayload\.mimeType/)
+  assert.match(sessionSource, /recorder\.ondataavailable = \(event\) => \{[\s\S]*?saveRecordingChunk\(sessionId, segmentIndex, chunkIndex, event\.data\)/)
+  assert.match(sessionSource, /segment\.blob\.slice\(start, end, mimeType\)/)
+  assert.match(sessionSource, /mimeType: segment\.mimeType,[\s\S]*?bytes: segment\.blob\.size,[\s\S]*?\.\.\.\(segment\.durationMs === undefined \? \{\} : \{ durationMs: segment\.durationMs \}\)/)
+  assert.ok(sessionSource.indexOf('await stopRecording()') < sessionSource.indexOf('await uploadPendingRecordings('))
+  assert.match(sessionSource, /if \(completeResult\.retryUpload\)[\s\S]*?saveRecordingUploadState\(sessionId, segment\.segmentIndex, retryUploadId, 0\)/)
+})
+
+test('recording upload failure has one retry path and never restarts capture', () => {
+  const sessionSource = fs.readFileSync(
+    new URL('./MockInterviewSession.jsx', import.meta.url),
+    'utf8',
+  )
+
+  assert.equal((sessionSource.match(/t\('mockInterview\.session\.retryRecordingUpload'\)/g) || []).length, 1)
+  assert.match(sessionSource, /!recordingUploadFailed && !isRecording && !isInterviewExpired && !isSubmitting/)
+  assert.match(sessionSource, /setSubmitError\(recordingUploadFailedThisAttempt\s*\?\s*''/)
 })
 
 test('formats elapsed recording time without negative or fractional seconds', () => {
