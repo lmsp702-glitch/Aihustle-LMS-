@@ -15,6 +15,14 @@ import {
   detectVoiceCommand,
   selectSpeechSynthesisVoice,
 } from './mock-interview-voice.js'
+import {
+  beginRecordingSegment,
+  clearRecordingSegment,
+  getNextRecordingSegmentIndex,
+  getRecordingSegments,
+  saveRecordingChunk,
+  saveRecordingUploadState,
+} from './mock-interview-recordings.js'
 import './MockInterviewSession.css'
 
 function SessionIcon({ name, size = 18 }) {
@@ -87,7 +95,7 @@ export default function MockInterviewSession({ onLogout }) {
     if (querySessionId && cached.sessionId !== querySessionId) return null
     return cached
   })
-  const [isLoading, setIsLoading] = useState(() => !session && Boolean(querySessionId))
+  const [isLoading, setIsLoading] = useState(() => Boolean(querySessionId))
   const [error, setError] = useState('')
   const [captionText, setCaptionText] = useState('')
   const [captionSpeaker, setCaptionSpeaker] = useState('interviewer')
@@ -117,12 +125,28 @@ export default function MockInterviewSession({ onLogout }) {
   const draftStateRef = useRef(draftState)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [recordingError, setRecordingError] = useState('')
+  const [recordingUploadFailed, setRecordingUploadFailed] = useState(false)
+  const [isRecording, setIsRecording] = useState(false)
+  const [isUploadingRecording, setIsUploadingRecording] = useState(false)
   const [answerSaveStatus, setAnswerSaveStatus] = useState('')
   const [answerSaveError, setAnswerSaveError] = useState('')
   const saveTimerRef = useRef(null)
   const saveQueueRef = useRef({})
   const savedAnswersRef = useRef({})
   const completionInProgressRef = useRef(false)
+  const expiryCompletionStartedRef = useRef(false)
+  const mediaRecorderRef = useRef(null)
+  const recordingStreamRef = useRef(null)
+  const recordingChunkIndexRef = useRef(0)
+  const recordingWriteQueueRef = useRef(Promise.resolve())
+  const recordingStoppedPromiseRef = useRef(Promise.resolve())
+  const recordingPersistenceFailedRef = useRef(false)
+  const captureStartingRef = useRef(false)
+  const sessionExpiredRef = useRef(false)
+  const [remainingSeconds, setRemainingSeconds] = useState(0)
+  const [interviewerVideoFailed, setInterviewerVideoFailed] = useState(false)
+  const [restImageFailed, setRestImageFailed] = useState(false)
   const [isListening, setIsListening] = useState(false)
   const [isAiVoiceEnabled, setIsAiVoiceEnabled] = useState(true)
   const isAiVoiceEnabledRef = useRef(true)
@@ -156,11 +180,13 @@ export default function MockInterviewSession({ onLogout }) {
   const autoReadKeyRef = useRef('')
   const cameraPreviewRef = useRef(null)
   const screenShareVideoRef = useRef(null)
+  const interviewerVideoRef = useRef(null)
   const videoStageRef = useRef(null)
   const microphoneStreamRef = useRef(null)
   const cameraStreamRef = useRef(null)
   const screenShareStreamRef = useRef(null)
   const recognitionMicRestoreRef = useRef(null)
+  const timerDeadlineRef = useRef(null)
   const mediaRequestGenerationRef = useRef(0)
   const SpeechRecognitionApi = typeof window !== 'undefined'
     ? (window.SpeechRecognition || window.webkitSpeechRecognition || null)
@@ -175,7 +201,7 @@ export default function MockInterviewSession({ onLogout }) {
   }
 
   function updateDraftAnswer(sessionId, questionId, nextValue) {
-    if (!sessionId || !questionId || isSubmitting) return
+    if (!sessionId || !questionId || isSubmitting || isInterviewExpired) return
     const current = draftStateRef.current
     if (current.sessionId !== sessionId) return
     replaceDraftState({
@@ -191,7 +217,7 @@ export default function MockInterviewSession({ onLogout }) {
   }
 
   function appendRecognizedAnswer(sessionId, questionId, transcript) {
-    if (!sessionId || !questionId || !transcript) return
+    if (!sessionId || !questionId || !transcript || isInterviewExpired) return
     const current = draftStateRef.current
     if (current.sessionId !== sessionId) return
 
@@ -223,9 +249,16 @@ export default function MockInterviewSession({ onLogout }) {
     }
   }
 
+  function failInterviewerVideo(message, error) {
+    console.error(message, error)
+    interviewerVideoRef.current?.pause()
+    setInterviewerVideoFailed(true)
+  }
+
   const cancelAiSpeech = useCallback(() => {
     speechSessionIdRef.current += 1
     clearSpeechTimers()
+    interviewerVideoRef.current?.pause()
     lastUtteranceRef.current = null
     isAiSpeakingRef.current = false
     setIsAiSpeaking(false)
@@ -317,22 +350,50 @@ export default function MockInterviewSession({ onLogout }) {
       if (!Array.isArray(result.questions) || result.questions.length === 0) {
         throw new Error(t('mockInterview.session.loadErrorFallback'))
       }
-      saveMockInterviewSession(result)
-      setSession(result)
-      isVoiceSessionActiveRef.current = result.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
+      let activeSession = result
+      if (result.status !== 'completed') {
+        const startResponse = await fetchWithAuth(
+          `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/start`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${auth.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({}),
+            signal,
+          },
+          API_BASE_URL,
+          auth.token,
+        )
+        const startResult = await startResponse.json().catch(() => ({}))
+        if (isInvalidSessionResponse(startResponse, startResult)) {
+          onLogout?.()
+          throw new Error(t('mockInterview.sessionEnded'))
+        }
+        if (!startResponse.ok) {
+          throw new Error(startResult.message || t('mockInterview.session.loadErrorFallback'))
+        }
+        activeSession = startResult
+      }
+      saveMockInterviewSession(activeSession)
+      expiryCompletionStartedRef.current = false
+      timerDeadlineRef.current = null
+      setSession(activeSession)
+      isVoiceSessionActiveRef.current = activeSession.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
       autoReadKeyRef.current = ''
       savedAnswersRef.current = {
-        ...(result.draftAnswers || {}),
-        ...(result.submittedAnswers || {}),
+        ...(activeSession.draftAnswers || {}),
+        ...(activeSession.submittedAnswers || {}),
       }
-      const localDrafts = readMockInterviewDraftAnswers(result.sessionId)
+      const localDrafts = readMockInterviewDraftAnswers(activeSession.sessionId)
       const mergedDrafts = {
-        ...(result.draftAnswers || {}),
-        ...(result.submittedAnswers || {}),
+        ...(activeSession.draftAnswers || {}),
+        ...(activeSession.submittedAnswers || {}),
         ...localDrafts,
       }
       replaceDraftState({
-        sessionId: result.sessionId,
+        sessionId: activeSession.sessionId,
         answers: mergedDrafts,
       })
       setCurrentIndex(0)
@@ -416,39 +477,10 @@ export default function MockInterviewSession({ onLogout }) {
 
   useEffect(() => {
     if (!querySessionId) return undefined
-    if (session?.sessionId === querySessionId) return undefined
-
-    const cached = readMockInterviewSession()
-    if (cached && cached.sessionId === querySessionId) {
-      cancelAiSpeech()
-      stopVoiceInput()
-      setSession(cached)
-      savedAnswersRef.current = {
-        ...(cached.draftAnswers || {}),
-        ...(cached.submittedAnswers || {}),
-      }
-      isVoiceSessionActiveRef.current = cached.setup?.answerMode === 'voice' && Boolean(SpeechRecognitionApi)
-      autoReadKeyRef.current = ''
-      replaceDraftState({
-        sessionId: cached.sessionId,
-        answers: {
-          ...(cached.draftAnswers || {}),
-          ...(cached.submittedAnswers || {}),
-          ...readMockInterviewDraftAnswers(cached.sessionId),
-        },
-      })
-      setCurrentIndex(0)
-      setSubmitError('')
-      setCommandNotice('')
-      setExplanationsByKey({})
-      setError('')
-      setIsLoading(false)
-      return undefined
-    }
 
     cancelAiSpeech()
     stopVoiceInput()
-    setSession(null)
+    if (session?.sessionId !== querySessionId) setSession(null)
     isVoiceSessionActiveRef.current = false
     autoReadKeyRef.current = ''
     replaceDraftState({ sessionId: '', answers: {} })
@@ -460,7 +492,7 @@ export default function MockInterviewSession({ onLogout }) {
     const controller = new AbortController()
     loadSessionById(querySessionId, { signal: controller.signal })
     return () => controller.abort()
-  }, [SpeechRecognitionApi, cancelAiSpeech, loadSessionById, querySessionId, session?.sessionId, stopVoiceInput])
+  }, [SpeechRecognitionApi, cancelAiSpeech, loadSessionById, querySessionId, stopVoiceInput])
 
   useEffect(() => {
     if (!draftState.sessionId) return
@@ -510,6 +542,13 @@ export default function MockInterviewSession({ onLogout }) {
         recognition.stop()
       } catch (stopError) {
         console.error('Unable to stop speech recognition during cleanup.', stopError)
+      }
+    }
+    if (mediaRecorderRef.current?.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current?.stop()
+      } catch (stopError) {
+        console.error('Unable to stop interview recording during cleanup.', stopError)
       }
     }
     stopMediaStream(microphoneStreamRef.current)
@@ -764,30 +803,386 @@ export default function MockInterviewSession({ onLogout }) {
     return recognitionStopped
   }
 
+  async function startMediaRecorder(sessionId) {
+    if (mediaRecorderRef.current?.state === 'recording') return true
+    if (sessionExpiredRef.current) return false
+    if (typeof MediaRecorder === 'undefined' || typeof MediaStream === 'undefined') {
+      setRecordingError(t('mockInterview.session.recordingUnsupported'))
+      return false
+    }
+
+    const videoTrack = cameraStreamRef.current?.getVideoTracks()[0]
+    const audioTrack = microphoneStreamRef.current?.getAudioTracks()[0]
+    if (!videoTrack || !audioTrack || videoTrack.readyState !== 'live' || audioTrack.readyState !== 'live') {
+      setRecordingError(t('mockInterview.session.recordingDevicesRequired'))
+      return false
+    }
+
+    const tracks = [videoTrack, audioTrack].map((track) => track.clone())
+    const recordingStream = new MediaStream(tracks)
+    const supportedTypes = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+    const mimeType = supportedTypes.find((type) => MediaRecorder.isTypeSupported?.(type)) || ''
+    const options = mimeType ? { mimeType } : undefined
+    let recorder
+    try {
+      recorder = options ? new MediaRecorder(recordingStream, options) : new MediaRecorder(recordingStream)
+      const segmentIndex = await getNextRecordingSegmentIndex(sessionId)
+      if (sessionExpiredRef.current) {
+        stopMediaStream(recordingStream)
+        return false
+      }
+      const segmentType = recorder.mimeType || mimeType || 'video/webm'
+      await beginRecordingSegment(sessionId, segmentIndex, segmentType)
+      if (sessionExpiredRef.current) {
+        stopMediaStream(recordingStream)
+        await clearRecordingSegment(sessionId, segmentIndex)
+        return false
+      }
+      recordingChunkIndexRef.current = 0
+      recordingPersistenceFailedRef.current = false
+      recordingWriteQueueRef.current = Promise.resolve()
+      recordingStreamRef.current = recordingStream
+      mediaRecorderRef.current = recorder
+      recordingStoppedPromiseRef.current = new Promise((resolve, reject) => {
+        recorder.onstop = () => {
+          void recordingWriteQueueRef.current.then(resolve, reject)
+          stopMediaStream(recordingStreamRef.current)
+          recordingStreamRef.current = null
+          mediaRecorderRef.current = null
+          setIsRecording(false)
+        }
+      })
+      recorder.ondataavailable = (event) => {
+        if (!event.data?.size) return
+        const chunkIndex = recordingChunkIndexRef.current
+        recordingChunkIndexRef.current += 1
+        recordingWriteQueueRef.current = recordingWriteQueueRef.current.then(
+          () => saveRecordingChunk(sessionId, segmentIndex, chunkIndex, event.data),
+        ).catch((persistError) => {
+          recordingPersistenceFailedRef.current = true
+          setRecordingError(
+            persistError instanceof Error && persistError.message
+              ? persistError.message
+              : t('mockInterview.session.recordingSaveError'),
+          )
+        })
+      }
+      recorder.onerror = () => {
+        setRecordingError(t('mockInterview.session.recordingError'))
+      }
+      recorder.start(5000)
+      setRecordingError('')
+      setIsRecording(true)
+      return true
+    } catch (startError) {
+      stopMediaStream(recordingStream)
+      if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null
+      setRecordingError(
+        startError instanceof Error && startError.message
+          ? startError.message
+          : t('mockInterview.session.recordingError'),
+      )
+      return false
+    }
+  }
+
+  async function startInterviewCapture(sessionId) {
+    if (!sessionId || mediaRecorderRef.current?.state === 'recording' || captureStartingRef.current) return
+    captureStartingRef.current = true
+    setRecordingError('')
+    try {
+      if (!cameraStreamRef.current && !await startCamera()) {
+        setRecordingError(t('mockInterview.session.recordingDevicesRequired'))
+        return
+      }
+      if (!microphoneStreamRef.current && !await startLocalMicrophone(true)) {
+        setRecordingError(t('mockInterview.session.recordingDevicesRequired'))
+        return
+      }
+      if (sessionExpiredRef.current) {
+        stopAllUserMedia()
+        return
+      }
+      await startMediaRecorder(sessionId)
+    } finally {
+      captureStartingRef.current = false
+    }
+  }
+
+  async function stopRecording() {
+    const recorder = mediaRecorderRef.current
+    if (!recorder) {
+      await recordingWriteQueueRef.current
+      if (recordingPersistenceFailedRef.current) {
+        throw new Error(t('mockInterview.session.recordingSaveError'))
+      }
+      return
+    }
+    if (recorder.state !== 'inactive') recorder.stop()
+    await recordingStoppedPromiseRef.current
+    if (recordingPersistenceFailedRef.current) {
+      throw new Error(t('mockInterview.session.recordingSaveError'))
+    }
+  }
+
+  async function getSessionAuth() {
+    let auth = null
+    try {
+      const savedAuth = sessionStorage.getItem('lms.auth')
+      auth = savedAuth ? JSON.parse(savedAuth) : null
+    } catch {
+      auth = null
+    }
+    if (typeof auth?.token !== 'string' || !auth.token) {
+      onLogout?.()
+      throw new Error(t('mockInterview.sessionEnded'))
+    }
+    return auth
+  }
+
+  async function uploadRecordingSegment(sessionId, segment, auth) {
+    const signatureResponse = await fetchWithAuth(
+      `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/recording/signature`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ segmentIndex: segment.segmentIndex }),
+      },
+      API_BASE_URL,
+      auth.token,
+    )
+    const upload = await signatureResponse.json().catch(() => ({}))
+    if (isInvalidSessionResponse(signatureResponse, upload)) {
+      onLogout?.()
+      throw new Error(t('mockInterview.sessionEnded'))
+    }
+    if (signatureResponse.ok && upload.alreadyUploaded) {
+      await clearRecordingSegment(sessionId, segment.segmentIndex)
+      return
+    }
+    if (!signatureResponse.ok) {
+      throw new Error(upload.message || t('mockInterview.session.recordingUploadError'))
+    }
+    const uploadId = segment.uploadId || (globalThis.crypto?.randomUUID?.()
+      || `${Date.now()}-${Math.random().toString(16).slice(2)}`)
+    let uploadOffset = segment.uploadOffset || 0
+    await saveRecordingUploadState(sessionId, segment.segmentIndex, uploadId, uploadOffset)
+    const chunkSize = 6 * 1024 * 1024
+    const uploadUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(upload.cloudName)}/video/upload`
+    for (let start = uploadOffset; start < segment.blob.size; start += chunkSize) {
+      const end = Math.min(start + chunkSize, segment.blob.size)
+      const formData = new FormData()
+      const extension = segment.mimeType.includes('mp4')
+        ? 'mp4'
+        : segment.mimeType.includes('ogg')
+          ? 'ogv'
+          : 'webm'
+      formData.append('file', segment.blob.slice(start, end), `interview-${segment.segmentIndex}.${extension}`)
+      formData.append('api_key', upload.apiKey)
+      formData.append('timestamp', String(upload.timestamp))
+      formData.append('public_id', upload.publicId)
+      formData.append('type', upload.type)
+      formData.append('overwrite', upload.overwrite)
+      formData.append('signature', upload.signature)
+
+      let uploadResult = null
+      let lastError = null
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const response = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Range': `bytes ${start}-${end - 1}/${segment.blob.size}`,
+              'X-Unique-Upload-Id': uploadId,
+            },
+            body: formData,
+          })
+          uploadResult = await response.json().catch(() => ({}))
+          if (!response.ok || uploadResult.error) {
+            throw new Error(uploadResult.error?.message || t('mockInterview.session.recordingUploadError'))
+          }
+          lastError = null
+          break
+        } catch (uploadError) {
+          lastError = uploadError
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)))
+        }
+      }
+      if (lastError) throw lastError
+      if (end === segment.blob.size && uploadResult?.public_id && uploadResult.public_id !== upload.publicId) {
+        throw new Error(t('mockInterview.session.recordingUploadError'))
+      }
+      uploadOffset = end
+      await saveRecordingUploadState(sessionId, segment.segmentIndex, uploadId, uploadOffset)
+    }
+
+    const completeResponse = await fetchWithAuth(
+      `${API_BASE_URL}/mock-interviews/sessions/${encodeURIComponent(sessionId)}/recording/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          publicId: upload.publicId,
+          segmentIndex: segment.segmentIndex,
+        }),
+      },
+      API_BASE_URL,
+      auth.token,
+    )
+    const completeResult = await completeResponse.json().catch(() => ({}))
+    if (isInvalidSessionResponse(completeResponse, completeResult)) {
+      onLogout?.()
+      throw new Error(t('mockInterview.sessionEnded'))
+    }
+    if (!completeResponse.ok) {
+      throw new Error(completeResult.message || t('mockInterview.session.recordingUploadError'))
+    }
+    await clearRecordingSegment(sessionId, segment.segmentIndex)
+  }
+
+  async function uploadPendingRecordings(sessionId) {
+    const auth = await getSessionAuth()
+    const segments = await getRecordingSegments(sessionId)
+    const completedSegments = new Set(session?.recordedSegmentIndexes || [])
+    for (const segment of segments) {
+      if (!segment.blob.size) {
+        throw new Error(t('mockInterview.session.recordingSaveError'))
+      }
+      if (completedSegments.has(segment.segmentIndex)) {
+        await clearRecordingSegment(sessionId, segment.segmentIndex)
+        continue
+      }
+      await uploadRecordingSegment(sessionId, segment, auth)
+      completedSegments.add(segment.segmentIndex)
+    }
+    if (completedSegments.size === 0) {
+      throw new Error(t('mockInterview.session.recordingMissing'))
+    }
+    return [...completedSegments]
+  }
+
   const questions = session?.questions || []
   const currentQuestion = questions[currentIndex] || null
   const setup = session?.setup || {}
   const preferredVoiceGender = setup.interviewerGender === 'male' || setup.interviewerGender === 'female'
     ? setup.interviewerGender
     : 'female'
+  const showInterviewerVisual = !interviewerVideoFailed
+    && !restImageFailed
   const draftAnswers = draftState.sessionId === session?.sessionId ? draftState.answers : {}
   const currentAnswerText = currentQuestion && typeof draftAnswers[currentQuestion.id] === 'string'
     ? draftAnswers[currentQuestion.id]
     : ''
   const isAlreadyCompleted = session?.status === 'completed' && Boolean(session?.hasEvaluation)
+  const isInterviewExpired = Boolean(
+    session?.expiresAt
+    && (
+      session.isExpired
+      || session.status === 'expired'
+      || (timerDeadlineRef.current !== null && remainingSeconds <= 0)
+    ),
+  )
+  sessionExpiredRef.current = isInterviewExpired
+  const remainingTimeLabel = `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')}`
   const speechDisplayText = [currentAnswerText.trim(), speechInterimText.trim()]
     .filter(Boolean)
     .join(' ')
 
   useEffect(() => {
-    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted) return undefined
+    const video = interviewerVideoRef.current
+    if (!video || !showInterviewerVisual) return
+    if (!isAiSpeaking) {
+      video.pause()
+      return undefined
+    }
+
+    let playback
+    try {
+      video.currentTime = 0
+      playback = video.play()
+    } catch (playError) {
+      failInterviewerVideo('AI interviewer video playback failed.', playError)
+      return undefined
+    }
+    if (playback && typeof playback.catch === 'function') {
+      void playback.catch((playError) => {
+        if (playError?.name === 'AbortError') return
+        failInterviewerVideo('AI interviewer video playback failed.', playError)
+      })
+    }
+  }, [isAiSpeaking, showInterviewerVisual])
+
+  useEffect(() => {
+    if (!session?.expiresAt) {
+      timerDeadlineRef.current = null
+      setRemainingSeconds(0)
+      return undefined
+    }
+    const expiresAt = Date.parse(session.expiresAt)
+    const serverNow = Date.parse(session.serverNow || '')
+    const durationFromServer = Number.isFinite(serverNow)
+      ? expiresAt - serverNow
+      : expiresAt - Date.now()
+    timerDeadlineRef.current = performance.now() + Math.max(0, durationFromServer)
+    const updateRemaining = () => {
+      const remaining = Math.max(
+        0,
+        Math.ceil((timerDeadlineRef.current - performance.now()) / 1000),
+      )
+      setRemainingSeconds(remaining)
+      if (remaining === 0) {
+        setSession((current) => current && current.status !== 'completed'
+          ? { ...current, isExpired: true, status: current.status === 'evaluation_failed' ? current.status : 'expired' }
+          : current)
+      }
+    }
+    updateRemaining()
+    const interval = setInterval(updateRemaining, 1000)
+    document.addEventListener('visibilitychange', updateRemaining)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', updateRemaining)
+    }
+  }, [session?.expiresAt, session?.serverNow])
+
+  useEffect(() => {
+    if (isLoading || !session?.sessionId || session.status === 'completed' || session.isExpired) return undefined
+    let active = true
+    void startInterviewCapture(session.sessionId).catch((captureError) => {
+      if (active) {
+        setRecordingError(
+          captureError instanceof Error && captureError.message
+            ? captureError.message
+            : t('mockInterview.session.recordingError'),
+        )
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [isLoading, session?.sessionId, session?.status, session?.isExpired, t])
+
+  useEffect(() => {
+    if (isLoading || !isInterviewExpired || isAlreadyCompleted || expiryCompletionStartedRef.current) return
+    expiryCompletionStartedRef.current = true
+    void completeInterviewRef.current?.(true)
+  }, [isAlreadyCompleted, isInterviewExpired, isLoading])
+
+  useEffect(() => {
+    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted || isInterviewExpired) return undefined
     if (currentAnswerText === (savedAnswersRef.current[currentQuestion.id] ?? '')) return undefined
     const timer = setTimeout(() => {
       void saveAnswer(session.sessionId, currentQuestion.id, currentAnswerText)
-    }, 600)
+    }, 250)
     saveTimerRef.current = timer
     return () => clearTimeout(timer)
-  }, [currentAnswerText, currentQuestion, isAlreadyCompleted, saveAnswer, session?.sessionId])
+  }, [currentAnswerText, currentQuestion, isAlreadyCompleted, isInterviewExpired, saveAnswer, session?.sessionId])
 
   const latestContextRef = useRef({
     session,
@@ -797,6 +1192,7 @@ export default function MockInterviewSession({ onLogout }) {
     language,
     preferredVoiceGender,
     isAlreadyCompleted,
+    isInterviewExpired,
     isSubmitting,
   })
   latestContextRef.current = {
@@ -807,6 +1203,7 @@ export default function MockInterviewSession({ onLogout }) {
     language,
     preferredVoiceGender,
     isAlreadyCompleted,
+    isInterviewExpired,
     isSubmitting,
   }
 
@@ -866,7 +1263,7 @@ export default function MockInterviewSession({ onLogout }) {
     const mySpeechGen = ++speechSessionIdRef.current
     clearSpeechTimers()
     isAiSpeakingRef.current = true
-    setIsAiSpeaking(true)
+    setIsAiSpeaking(false)
 
     try {
       if (synth.paused) synth.resume?.()
@@ -923,6 +1320,8 @@ export default function MockInterviewSession({ onLogout }) {
     utterance.onstart = () => {
       hasStarted = true
       if (mySpeechGen === speechSessionIdRef.current) {
+        isAiSpeakingRef.current = true
+        setIsAiSpeaking(true)
         setTtsAutoplayBlocked(false)
       }
     }
@@ -975,6 +1374,7 @@ export default function MockInterviewSession({ onLogout }) {
       || isAiSpeakingRef.current
       || ctx.isSubmitting
       || ctx.isAlreadyCompleted
+      || ctx.isInterviewExpired
       || !targetSessionId
       || !targetQuestionId
     ) {
@@ -985,7 +1385,7 @@ export default function MockInterviewSession({ onLogout }) {
 
   const handleRepeatQuestion = useCallback(async () => {
     const ctx = latestContextRef.current
-    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted || ctx.isInterviewExpired) return
     setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
       command: t('mockInterview.session.commands.repeat'),
     }))
@@ -1001,7 +1401,7 @@ export default function MockInterviewSession({ onLogout }) {
 
   const handleSkipQuestion = useCallback(async () => {
     const ctx = latestContextRef.current
-    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted || ctx.isInterviewExpired) return
     cancelAiSpeech()
     await stopVoiceInput(false)
     setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
@@ -1039,7 +1439,7 @@ export default function MockInterviewSession({ onLogout }) {
 
   const handleDoneWithQuestion = useCallback(async () => {
     const ctx = latestContextRef.current
-    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted) return
+    if (!ctx.session?.sessionId || !ctx.currentQuestion || ctx.isSubmitting || ctx.isAlreadyCompleted || ctx.isInterviewExpired) return
     cancelAiSpeech()
     await stopVoiceInput(false)
     setCommandNotice(t('mockInterview.session.commandDetectedPrefix', {
@@ -1071,6 +1471,7 @@ export default function MockInterviewSession({ onLogout }) {
       || !ctx.currentQuestion
       || ctx.isSubmitting
       || ctx.isAlreadyCompleted
+      || ctx.isInterviewExpired
       || isExplainingRef.current
     ) {
       return
@@ -1168,7 +1569,11 @@ export default function MockInterviewSession({ onLogout }) {
   }, [handleDoneWithQuestion, handleExplainQuestion, handleRepeatQuestion, handleSkipQuestion])
 
   const startVoiceInput = useCallback((sessionId, questionId) => {
-    if (recognitionRef.current || isAiSpeakingRef.current || completionInProgressRef.current) {
+    if (
+      recognitionRef.current
+      || isAiSpeakingRef.current
+      || completionInProgressRef.current
+    ) {
       return
     }
     if (!SpeechRecognitionApi) {
@@ -1284,6 +1689,7 @@ export default function MockInterviewSession({ onLogout }) {
         && !isCommandBusyRef.current
         && !latestContextRef.current.isSubmitting
         && !latestContextRef.current.isAlreadyCompleted
+        && !latestContextRef.current.isInterviewExpired
       ) {
         if (sttAutoRestartCountRef.current < 3) {
           sttAutoRestartCountRef.current += 1
@@ -1341,7 +1747,7 @@ export default function MockInterviewSession({ onLogout }) {
 
   function enableAiVoicePlayback() {
     setTtsAutoplayBlocked(false)
-    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted) return
+    if (!session?.sessionId || !currentQuestion || isAlreadyCompleted || isInterviewExpired) return
     isAiVoiceEnabledRef.current = true
     setIsAiVoiceEnabled(true)
     const prefix = t('mockInterview.session.questionOf', {
@@ -1363,7 +1769,7 @@ export default function MockInterviewSession({ onLogout }) {
       if (isVoiceSessionActiveRef.current && session?.sessionId && currentQuestion?.id) {
         startVoiceInput(session.sessionId, currentQuestion.id)
       }
-    } else if (session?.sessionId && currentQuestion && !isAlreadyCompleted) {
+    } else if (session?.sessionId && currentQuestion && !isAlreadyCompleted && !isInterviewExpired) {
       const prefix = t('mockInterview.session.questionOf', {
         current: currentIndex + 1,
         total: questions.length,
@@ -1376,7 +1782,7 @@ export default function MockInterviewSession({ onLogout }) {
   }
 
   useEffect(() => {
-    if (isLoading || error || !session?.sessionId || !currentQuestion || isAlreadyCompleted) return undefined
+    if (isLoading || error || !session?.sessionId || !currentQuestion || isAlreadyCompleted || isInterviewExpired) return undefined
     const key = `${session.sessionId}:${currentQuestion.id}`
     if (autoReadKeyRef.current === key) return undefined
 
@@ -1405,6 +1811,7 @@ export default function MockInterviewSession({ onLogout }) {
     currentQuestion,
     error,
     isAlreadyCompleted,
+    isInterviewExpired,
     isLoading,
     questions.length,
     resumeListeningIfActive,
@@ -1414,7 +1821,7 @@ export default function MockInterviewSession({ onLogout }) {
     voicesVersion,
   ])
 
-  async function completeInterview(stopMediaBeforeValidation = false) {
+  async function completeInterview(automaticExpiry = false) {
     if (!session?.sessionId || isSubmitting || completionInProgressRef.current) return
     if (isAlreadyCompleted) {
       navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`)
@@ -1424,34 +1831,62 @@ export default function MockInterviewSession({ onLogout }) {
     setIsSubmitting(true)
     setSubmitError('')
     try {
-      cancelAiSpeech()
-      await stopVoiceInput(false)
-      if (stopMediaBeforeValidation) {
-        stopAllUserMedia()
-      }
-
       const latestDrafts = draftStateRef.current.sessionId === session.sessionId
         ? draftStateRef.current.answers
         : {}
-      if (!questions.some((item) => Boolean(latestDrafts[item.id]?.trim()))) {
+      if (!automaticExpiry && !questions.some((item) => Boolean(latestDrafts[item.id]?.trim()))) {
         setSubmitError(t('mockInterview.session.emptyAnswersError'))
         return
       }
 
-      let auth = null
+      cancelAiSpeech()
+      await stopVoiceInput(false)
+      let recordingStopError = null
       try {
-        const savedAuth = sessionStorage.getItem('lms.auth')
-        auth = savedAuth ? JSON.parse(savedAuth) : null
-      } catch {
-        auth = null
+        await stopRecording()
+      } catch (stopError) {
+        recordingStopError = stopError
+      } finally {
+        stopAllUserMedia()
       }
-      if (typeof auth?.token !== 'string' || !auth.token) {
-        onLogout?.()
-        setSubmitError(t('mockInterview.sessionEnded'))
-        return
+      if (recordingStopError) {
+        setRecordingError(
+          recordingStopError instanceof Error && recordingStopError.message
+            ? recordingStopError.message
+            : t('mockInterview.session.recordingSaveError'),
+        )
+        throw recordingStopError
       }
 
-      stopAllUserMedia()
+      const auth = await getSessionAuth()
+      setIsUploadingRecording(true)
+      setRecordingError('')
+      let recordedSegmentIndexes
+      try {
+        recordedSegmentIndexes = await uploadPendingRecordings(session.sessionId)
+        setRecordingUploadFailed(false)
+      } catch (uploadError) {
+        setRecordingUploadFailed(true)
+        setRecordingError(
+          uploadError instanceof Error && uploadError.message
+            ? uploadError.message
+            : t('mockInterview.session.recordingUploadError'),
+        )
+        throw uploadError
+      }
+      setIsUploadingRecording(false)
+      setSession((current) => current && current.sessionId === session.sessionId
+        ? {
+          ...current,
+          recordingCount: recordedSegmentIndexes.length,
+          recordedSegmentIndexes: [
+            ...new Set([
+              ...(current.recordedSegmentIndexes || []),
+              ...recordedSegmentIndexes,
+            ]),
+          ],
+        }
+        : current)
       const answersPayload = {}
       for (const item of questions) {
         answersPayload[item.id] = typeof latestDrafts[item.id] === 'string' ? latestDrafts[item.id] : ''
@@ -1501,12 +1936,14 @@ export default function MockInterviewSession({ onLogout }) {
       setSession(completedSession)
       navigate(`/student/mock-interview/results?sessionId=${encodeURIComponent(session.sessionId)}`)
     } catch (submitErr) {
+      setIsUploadingRecording(false)
       setSubmitError(
         submitErr instanceof Error && submitErr.message
           ? submitErr.message
           : t('mockInterview.session.submitErrorFallback'),
       )
     } finally {
+      setIsUploadingRecording(false)
       setIsSubmitting(false)
       completionInProgressRef.current = false
     }
@@ -1598,7 +2035,7 @@ export default function MockInterviewSession({ onLogout }) {
   }
 
   async function endInterview() {
-    await completeInterview(true)
+    await completeInterview()
   }
 
   const selectedRole = setup.jobRole === 'Other (Specify)'
@@ -1674,13 +2111,33 @@ export default function MockInterviewSession({ onLogout }) {
         <main className="mock-session__workspace-layout">
           <section className="mock-session__video-column" aria-label={t('mockInterview.session.interviewWorkspace')}>
             <div className="mock-session__video-stage" ref={videoStageRef}>
-              <div className={`mock-session__interviewer-placeholder${preferredVoiceGender === 'female' ? ' is-female-interviewer' : ''}`}>
-                {preferredVoiceGender === 'female' ? (
-                  <img
-                    className="mock-session__interviewer-image"
-                    src="/mock-interview/female-interviewer.png"
-                    alt={t('mockInterview.review.femaleInterviewer')}
-                  />
+              <div className={`mock-session__interviewer-placeholder${showInterviewerVisual ? ' is-female-interviewer' : ''}`}>
+                {showInterviewerVisual ? (
+                  <>
+                    <video
+                      className="mock-session__interviewer-video"
+                      ref={interviewerVideoRef}
+                      src="/videos/ai%20video.mp4"
+                      loop
+                      muted
+                      playsInline
+                      preload="auto"
+                      onError={(event) => {
+                        failInterviewerVideo('AI interviewer video failed to load.', event.currentTarget.error)
+                      }}
+                      aria-label={t('mockInterview.review.femaleInterviewer')}
+                    />
+                    <img
+                      className={`mock-session__interviewer-rest-image${isAiSpeaking ? ' is-speaking' : ''}`}
+                      src="/images/rest%20face.jpeg"
+                      alt=""
+                      aria-hidden="true"
+                      onError={(event) => {
+                        console.error('AI interviewer resting image failed to load.', event.currentTarget.currentSrc)
+                        setRestImageFailed(true)
+                      }}
+                    />
+                  </>
                 ) : (
                   <>
                     <span className={`mock-session__voice-orb${isAiSpeaking ? ' is-speaking' : ''}`}>
@@ -1695,7 +2152,7 @@ export default function MockInterviewSession({ onLogout }) {
                             ? t('mockInterview.session.aiListeningStatus')
                             : t('mockInterview.session.interviewerReady')}
                     </span>
-                    {ttsAutoplayBlocked && !isAlreadyCompleted && (
+                    {ttsAutoplayBlocked && !isAlreadyCompleted && !isInterviewExpired && (
                       <button
                         type="button"
                         className="mock-session__autoplay-btn"
@@ -1783,7 +2240,7 @@ export default function MockInterviewSession({ onLogout }) {
                     <span>{t('mockInterview.session.microphone')}</span>
                     <select
                       value={selectedMicrophoneId}
-                      disabled={isMicBusy || isListening}
+                      disabled={isMicBusy || isListening || isInterviewExpired || isRecording}
                       onChange={(event) => void selectMicrophone(event.currentTarget.value)}
                     >
                       <option value="">{t('mockInterview.session.defaultDevice')}</option>
@@ -1801,7 +2258,7 @@ export default function MockInterviewSession({ onLogout }) {
                     <span>{t('mockInterview.session.camera')}</span>
                     <select
                       value={selectedCameraId}
-                      disabled={isCameraBusy}
+                      disabled={isCameraBusy || isInterviewExpired || isRecording}
                       onChange={(event) => void selectCamera(event.currentTarget.value)}
                     >
                       <option value="">{t('mockInterview.session.defaultDevice')}</option>
@@ -1901,6 +2358,39 @@ export default function MockInterviewSession({ onLogout }) {
               </div>
             )}
 
+            {recordingError && (
+              <div className="mock-session__alert" role="alert">
+                <p>{recordingError}</p>
+                {recordingUploadFailed && !isSubmitting && (
+                  <button type="button" onClick={() => void completeInterview(isInterviewExpired)}>
+                    {t('mockInterview.session.retryRecordingUpload')}
+                  </button>
+                )}
+                {!isRecording && !isInterviewExpired && !isSubmitting && (
+                  <button type="button" onClick={() => void startInterviewCapture(session.sessionId)}>
+                    {t('mockInterview.session.retryRecordingCapture')}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {isInterviewExpired && (
+              <div className="mock-session__expired" role="alert">
+                <strong>{t('mockInterview.session.timeOverMessage')}</strong>
+                <p>{t('mockInterview.session.expiredSessionNotice')}</p>
+                {recordingUploadFailed && !isSubmitting && (
+                  <button type="button" onClick={() => void completeInterview(true)}>
+                    {t('mockInterview.session.retryRecordingUpload')}
+                  </button>
+                )}
+                {!recordingUploadFailed && submitError && !isSubmitting && (
+                  <button type="button" onClick={() => void completeInterview(true)}>
+                    {t('mockInterview.session.retryFinalEvaluation')}
+                  </button>
+                )}
+              </div>
+            )}
+
             {submitError && (
               <div className="mock-session__alert" role="alert">
                 <p>{submitError}</p>
@@ -1910,7 +2400,9 @@ export default function MockInterviewSession({ onLogout }) {
             {isSubmitting && (
               <div className="mock-session__submit-status" role="status" aria-live="polite">
                 <span className="student-spinner" aria-hidden="true" />
-                <span>{t('mockInterview.session.evaluatingBanner')}</span>
+                <span>{t(isUploadingRecording
+                  ? 'mockInterview.session.recordingUploadStatus'
+                  : 'mockInterview.session.evaluatingBanner')}</span>
               </div>
             )}
 
@@ -1930,13 +2422,13 @@ export default function MockInterviewSession({ onLogout }) {
                   </Link>
                 </div>
               </div>
-            ) : (
+            ) : isInterviewExpired ? null : (
               <div className="mock-session__control-dock" aria-label={t('mockInterview.session.callControls')}>
                 <button
                   type="button"
                   className={`mock-session__control${isListening ? ' is-active' : ''}`}
                   onClick={() => void toggleMicrophone()}
-                  disabled={isMicBusy || isSubmitting || isAlreadyCompleted}
+                  disabled={isMicBusy || isSubmitting || isAlreadyCompleted || isInterviewExpired}
                   aria-label={isListening ? t('mockInterview.session.turnMicrophoneOff') : t('mockInterview.session.turnMicrophoneOn')}
                   aria-pressed={isListening}
                   title={isListening ? t('mockInterview.session.turnMicrophoneOff') : t('mockInterview.session.turnMicrophoneOn')}
@@ -1948,7 +2440,7 @@ export default function MockInterviewSession({ onLogout }) {
                   type="button"
                   className={`mock-session__control${isCameraEnabled ? ' is-active' : ''}`}
                   onClick={() => void toggleCamera()}
-                  disabled={isCameraBusy}
+                  disabled={isCameraBusy || isRecording || isInterviewExpired}
                   aria-label={isCameraEnabled ? t('mockInterview.session.turnCameraOff') : t('mockInterview.session.turnCameraOn')}
                   aria-pressed={isCameraEnabled}
                   title={isCameraEnabled ? t('mockInterview.session.turnCameraOff') : t('mockInterview.session.turnCameraOn')}
@@ -1960,7 +2452,7 @@ export default function MockInterviewSession({ onLogout }) {
                   type="button"
                   className={`mock-session__control${isScreenSharing ? ' is-active' : ''}`}
                   onClick={() => void toggleScreenShare()}
-                  disabled={isScreenShareBusy}
+                  disabled={isScreenShareBusy || isInterviewExpired}
                   aria-label={isScreenSharing ? t('mockInterview.session.stopScreenShare') : t('mockInterview.session.startScreenShare')}
                   aria-pressed={isScreenSharing}
                   title={isScreenSharing ? t('mockInterview.session.stopScreenShare') : t('mockInterview.session.startScreenShare')}
@@ -1992,7 +2484,7 @@ export default function MockInterviewSession({ onLogout }) {
                   type="button"
                   className="mock-session__end-call"
                   onClick={() => void endInterview()}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isInterviewExpired}
                   aria-label={t('mockInterview.session.endInterview')}
                 >
                   <SessionIcon name="phoneOff" size={20} />
@@ -2012,6 +2504,19 @@ export default function MockInterviewSession({ onLogout }) {
           </section>
 
           <aside className="mock-session__info-column">
+            <section className={`mock-session__info-card mock-session__timer-card${isInterviewExpired ? ' is-expired' : ''}`}>
+              <div>
+                <span>{t('mockInterview.session.timeRemainingLabel')}</span>
+                <strong aria-live="off">{remainingTimeLabel}</strong>
+              </div>
+              <span className={isRecording ? 'is-recording' : 'is-not-recording'} role="status">
+                <i aria-hidden="true" />
+                {isRecording
+                  ? t('mockInterview.session.recordingStatus')
+                  : t('mockInterview.session.recordingPendingStatus')}
+              </span>
+            </section>
+
             <section className="mock-session__info-card mock-session__progress-card">
               <div className="mock-session__card-heading">
                 <div className="mock-session__card-title">
@@ -2045,12 +2550,12 @@ export default function MockInterviewSession({ onLogout }) {
                 {currentQuestion.focusArea && <span>{currentQuestion.focusArea}</span>}
               </div>
               <p className="mock-session__prompt">{currentQuestion.question}</p>
-              {!isAlreadyCompleted && (
+              {!isAlreadyCompleted && !isInterviewExpired && (
                 <div className="mock-session__quick-commands">
                   <button
                     type="button"
                     onClick={() => void handleRepeatQuestion()}
-                    disabled={isSubmitting || isExplaining}
+                    disabled={isSubmitting || isExplaining || isInterviewExpired}
                   >
                     <SessionIcon name="repeat" size={14} />
                     <span>{t('mockInterview.session.replayQuestionBtn')}</span>
@@ -2058,7 +2563,7 @@ export default function MockInterviewSession({ onLogout }) {
                   <button
                     type="button"
                     onClick={() => void handleExplainQuestion()}
-                    disabled={isSubmitting || isExplaining}
+                    disabled={isSubmitting || isExplaining || isInterviewExpired}
                   >
                     <SessionIcon name="bulb" size={14} />
                     <span>{t('mockInterview.session.explainQuestionBtn')}</span>
@@ -2066,7 +2571,7 @@ export default function MockInterviewSession({ onLogout }) {
                   <button
                     type="button"
                     onClick={() => void handleSkipQuestion()}
-                    disabled={isSubmitting || isExplaining}
+                    disabled={isSubmitting || isExplaining || isInterviewExpired}
                   >
                     <SessionIcon name="skip" size={14} />
                     <span>{t('mockInterview.session.skipQuestionBtn')}</span>
@@ -2133,7 +2638,7 @@ export default function MockInterviewSession({ onLogout }) {
                   {speechDisplayText || t('mockInterview.session.speechPlaceholder')}
                 </p>
               </div>
-              {!isAlreadyCompleted && (
+              {!isAlreadyCompleted && !isInterviewExpired && (
                 <div className="mock-session__manual-fallback">
                   {!SpeechRecognitionApi && (
                     <p className="mock-session__fallback-note" role="note">{t('mockInterview.session.manualFallbackNotice')}</p>
@@ -2155,7 +2660,7 @@ export default function MockInterviewSession({ onLogout }) {
                     className="mock-session__manual-textarea"
                     rows={3}
                     maxLength={10000}
-                    disabled={isSubmitting || isAlreadyCompleted}
+                    disabled={isSubmitting || isAlreadyCompleted || isInterviewExpired}
                     value={currentAnswerText}
                     onChange={(event) => updateDraftAnswer(session.sessionId, currentQuestion.id, event.currentTarget.value)}
                     placeholder={t('mockInterview.session.manualAnswerPlaceholder')}
@@ -2175,11 +2680,11 @@ export default function MockInterviewSession({ onLogout }) {
                 </div>
               )}
               <div className="mock-session__question-nav mock-session__speech-nav">
-                {!isAlreadyCompleted && (
+                {!isAlreadyCompleted && !isInterviewExpired && (
                   <button
                     type="button"
                     onClick={() => selectQuestion(Math.max(0, currentIndex - 1))}
-                    disabled={currentIndex === 0 || isSubmitting}
+                    disabled={currentIndex === 0 || isSubmitting || isInterviewExpired}
                   >
                     <SessionIcon name="arrowLeft" size={15} />
                     {t('mockInterview.session.previousQuestion')}
@@ -2193,12 +2698,12 @@ export default function MockInterviewSession({ onLogout }) {
                     {t('mockInterview.session.viewResultsButton')}
                     <SessionIcon name="arrowRight" size={15} />
                   </Link>
-                ) : currentIndex + 1 < questions.length ? (
+                ) : isInterviewExpired ? null : currentIndex + 1 < questions.length ? (
                   <button
                     className="is-primary"
                     type="button"
                     onClick={() => selectQuestion(currentIndex + 1)}
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isInterviewExpired}
                   >
                     {t('mockInterview.session.nextQuestion')}
                     <SessionIcon name="arrowRight" size={15} />
@@ -2208,7 +2713,7 @@ export default function MockInterviewSession({ onLogout }) {
                     className="is-primary"
                     type="button"
                     onClick={() => void completeInterview()}
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isInterviewExpired}
                   >
                     {isSubmitting
                       ? t('mockInterview.session.evaluatingButton')

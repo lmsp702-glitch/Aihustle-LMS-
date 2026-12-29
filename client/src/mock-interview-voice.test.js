@@ -9,15 +9,40 @@ import {
   selectSpeechSynthesisVoice,
 } from './mock-interview-voice.js'
 
-test('female interviewer uses a static, centered image with reference-matching cover fit', () => {
+test('interviewer video and resting image transition with actual TTS playback', () => {
   const sessionSource = fs.readFileSync(new URL('./MockInterviewSession.jsx', import.meta.url), 'utf8')
   const sessionStyles = fs.readFileSync(new URL('./MockInterviewSession.css', import.meta.url), 'utf8')
-  const imagePath = '../public/mock-interview/female-interviewer.png'
+  const videoPath = '../public/videos/ai video.mp4'
+  const imagePath = '../public/images/rest face.jpeg'
+  const videoMarkup = sessionSource.match(
+    /<video\s+className="mock-session__interviewer-video"[\s\S]*?\/>/,
+  )?.[0]
 
-  assert.match(sessionSource, /src="\/mock-interview\/female-interviewer\.png"/)
-  assert.equal((sessionSource.match(/className="mock-session__interviewer-image"/g) || []).length, 1)
-  assert.match(sessionStyles, /\.mock-session__interviewer-image\s*\{[^}]*object-fit:\s*cover;/)
-  assert.match(sessionStyles, /\.mock-session__interviewer-image\s*\{[^}]*object-position:\s*center;/)
+  assert.ok(videoMarkup)
+  assert.match(videoMarkup, /src="\/videos\/ai%20video\.mp4"/)
+  assert.match(videoMarkup, /\bloop\b/)
+  assert.match(videoMarkup, /\bmuted\b/)
+  assert.match(videoMarkup, /\bplaysInline\b/)
+  assert.doesNotMatch(videoMarkup, /\bautoPlay\b/)
+  assert.match(sessionSource, /if \(!isAiSpeaking\) \{\s*video\.pause\(\)/)
+  assert.match(sessionSource, /video\.currentTime = 0/)
+  assert.match(sessionSource, /src="\/images\/rest%20face\.jpeg"/)
+  assert.match(sessionSource, /const showInterviewerVisual = !interviewerVideoFailed\s*&& !restImageFailed/)
+  assert.match(sessionSource, /playback = video\.play\(\)/)
+  assert.match(sessionSource, /utterance\.onstart\s*=\s*\(\) => \{[\s\S]*?setIsAiSpeaking\(true\)/)
+  assert.match(sessionSource, /utterance\.onend\s*=\s*\(\) => finishSpeech\(null\)/)
+  assert.match(sessionSource, /const finishSpeech = \(errorCode = null\) => \{[\s\S]*?setIsAiSpeaking\(false\)/)
+  assert.match(sessionSource, /if \(code === 'interrupted' \|\| code === 'canceled'\)[\s\S]*?setIsAiSpeaking\(false\)/)
+  assert.match(sessionSource, /playback\.catch\([\s\S]*?failInterviewerVideo\(/)
+  assert.match(videoMarkup, /onError=\{\(event\) => \{[\s\S]*?failInterviewerVideo\(/)
+  assert.match(sessionSource, /onError=\{\(event\) => \{[\s\S]*?setRestImageFailed\(true\)/)
+  assert.doesNotMatch(sessionSource, /interviewerVideoRef\.current\.currentTime\s*=/)
+  assert.doesNotMatch(sessionSource, /female-interviewer\.png/)
+  assert.match(sessionStyles, /\.mock-session__interviewer-video\s*\{[^}]*object-fit:\s*cover;/)
+  assert.match(sessionStyles, /\.mock-session__interviewer-video\s*\{[^}]*object-position:\s*center;/)
+  assert.match(sessionStyles, /\.mock-session__interviewer-rest-image\s*\{[^}]*object-fit:\s*cover;[^}]*opacity:\s*1;[^}]*transition:\s*opacity/)
+  assert.match(sessionStyles, /\.mock-session__interviewer-rest-image\.is-speaking\s*\{[^}]*opacity:\s*0;/)
+  assert.ok(fs.existsSync(new URL(videoPath, import.meta.url)), `${videoPath} should exist`)
   assert.ok(fs.existsSync(new URL(imagePath, import.meta.url)), `${imagePath} should exist`)
 })
 

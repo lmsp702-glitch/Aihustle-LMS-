@@ -75,6 +75,7 @@ function Avatar({ gender }) {
 
 const durationOptions = [
   { value: '2', count: 2 },
+  { value: '5', count: 4 },
   { value: '10', count: 6 },
   { value: '15', count: 10 },
   { value: '20', count: 13 },

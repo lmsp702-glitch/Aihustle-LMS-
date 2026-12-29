@@ -179,7 +179,7 @@
   pointer-events: none;
 }
 
-.mock-session__interviewer-image {
+.mock-session__interviewer-video {
   position: absolute;
   z-index: 0;
   inset: 0;
@@ -187,6 +187,22 @@
   height: 100%;
   object-fit: cover;
   object-position: center;
+}
+
+.mock-session__interviewer-rest-image {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 1;
+  transition: opacity 220ms ease-in-out;
+}
+
+.mock-session__interviewer-rest-image.is-speaking {
+  opacity: 0;
 }
 
 .mock-session__interviewer-state {
@@ -703,6 +719,59 @@
   box-shadow: 0 8px 22px rgba(52, 39, 77, 0.07);
 }
 
+.mock-session__timer-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.mock-session__timer-card > div {
+  display: grid;
+  gap: 4px;
+}
+
+.mock-session__timer-card > div > span {
+  color: #756a84;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.mock-session__timer-card > div > strong {
+  color: #392650;
+  font-size: 25px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.mock-session__timer-card > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #427350;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.mock-session__timer-card > span i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #4baf69;
+}
+
+.mock-session__timer-card > span.is-not-recording {
+  color: #8a6133;
+}
+
+.mock-session__timer-card > span.is-not-recording i {
+  background: #d99740;
+}
+
+.mock-session__timer-card.is-expired > div > strong {
+  color: #a63e35;
+}
+
 .mock-session__card-heading {
   display: flex;
   align-items: center;
@@ -983,6 +1052,7 @@
 .mock-session__alert,
 .mock-session__submit-status,
 .mock-session__completed,
+.mock-session__expired,
 .mock-session__state-card {
   border: 1px solid #e5dfed;
   border-radius: 13px;
@@ -1038,6 +1108,39 @@
   border-color: #c7e4d1;
   background: #f3fbf5;
   color: #28533a;
+}
+
+.mock-session__expired {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+  padding: 14px;
+  border-color: #efc8bf;
+  background: #fff7f4;
+  color: #873e37;
+}
+
+.mock-session__expired strong {
+  font-size: 13px;
+}
+
+.mock-session__expired p {
+  margin: 0;
+  color: #78514d;
+  font-size: 11px;
+}
+
+.mock-session__expired button {
+  justify-self: start;
+  padding: 7px 10px;
+  border: 1px solid #e6c8ba;
+  border-radius: 7px;
+  background: #fff;
+  color: #614033;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .mock-session__completed strong {

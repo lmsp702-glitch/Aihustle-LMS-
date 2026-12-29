@@ -20,6 +20,7 @@ export const MOCK_INTERVIEW_ROLE_TRANSLATION_KEYS = {
 
 export const MOCK_INTERVIEW_DURATION_QUESTION_COUNTS = {
   2: 2,
+  5: 4,
   10: 6,
   15: 10,
   20: 13,

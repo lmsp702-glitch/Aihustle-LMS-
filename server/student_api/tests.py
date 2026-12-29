@@ -4096,7 +4096,7 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
     def test_duration_derives_exact_question_counts_and_persists_owned_session(self):
         from django.test import override_settings
 
-        expected_counts = {"2": 2, "10": 6, "15": 10, "20": 13}
+        expected_counts = {"2": 2, "5": 4, "10": 6, "15": 10, "20": 13}
         for duration, count in expected_counts.items():
             gemini_client = MagicMock()
             gemini_client.models.generate_content.return_value = SimpleNamespace(
@@ -4129,6 +4129,16 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
             session_res = self._request("get", f"/api/mock-interviews/sessions/{body['sessionId']}")
             self.assertEqual(session_res.status_code, 200)
             self.assertEqual(len(session_res.json()["questions"]), count)
+            if duration in {"5", "10"}:
+                start_path = f"/api/mock-interviews/sessions/{body['sessionId']}/start"
+                started = self._request("post", start_path, {}, format="json")
+                self.assertEqual(started.status_code, 200)
+                started_at = datetime.fromisoformat(started.json()["startedAt"])
+                expires_at = datetime.fromisoformat(started.json()["expiresAt"])
+                self.assertEqual((expires_at - started_at).total_seconds(), int(duration) * 60)
+                resumed = self._request("post", start_path, {}, format="json")
+                self.assertEqual(resumed.json()["startedAt"], started.json()["startedAt"])
+                self.assertEqual(resumed.json()["expiresAt"], started.json()["expiresAt"])
 
             other_token = jwt.encode(
                 {"sub": str(self.other_user_id), "role": "student", "type": "access"},
@@ -4351,12 +4361,25 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
                     "interviewType": "mixed",
                     "difficulty": "intermediate",
                     "language": language,
+                    "duration": "2",
                     "questionCount": count,
                 },
                 format="json",
             )
         self.assertEqual(res.status_code, 201)
-        return res.json()
+        session = res.json()
+        start_res = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session['sessionId']}/start",
+            {},
+            format="json",
+        )
+        self.assertEqual(start_res.status_code, 200)
+        started_session = start_res.json()
+        self.sessions_store[ObjectId(started_session["sessionId"])]["recordings"] = [
+            {"publicId": "test/mock-interview-recording", "segmentIndex": 0, "duration": 1.0}
+        ]
+        return started_session
 
     def test_submit_evaluates_saves_results_and_prevents_duplicates(self):
         from django.test import override_settings
@@ -4459,6 +4482,156 @@ class MockInterviewQuestionGenerationTests(SimpleTestCase):
         self.assertEqual(dup_res.status_code, 409)
         self.assertTrue(dup_res.json()["alreadyCompleted"])
         duplicate_client_cls.assert_not_called()
+
+    def test_expired_session_rejects_drafts_and_evaluates_saved_final_answers(self):
+        from django.test import override_settings
+
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["draftAnswers"] = {"q-1": "Answer saved before the deadline"}
+        session_doc["expiresAt"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+        expected_expiry = session_doc["expiresAt"].isoformat()
+        question_ids = [question["id"] for question in session["questions"]]
+        start_again = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/start",
+            {},
+            format="json",
+        )
+        self.assertEqual(start_again.status_code, 200)
+        self.assertEqual(start_again.json()["expiresAt"], expected_expiry)
+        self.assertTrue(start_again.json()["isExpired"])
+
+        rejected = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/answers",
+            {"questionId": question_ids[0], "answer": "too late"},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 410)
+        self.assertTrue(rejected.json()["expired"])
+
+        details = self._request("get", f"/api/mock-interviews/sessions/{session_id}")
+        self.assertEqual(details.json()["status"], "expired")
+        self.assertTrue(details.json()["isExpired"])
+
+        eval_client = MagicMock()
+        eval_client.models.generate_content.return_value = SimpleNamespace(
+            text=self._mock_evaluation_payload(question_ids, overall_score=0, language="en")
+        )
+        with (
+            override_settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.5-flash-lite"),
+            patch("student_api.mock_interview_views.genai.Client", return_value=eval_client),
+        ):
+            result = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {
+                    "answers": {
+                        "q-1": "An answer submitted after the deadline",
+                        "q-2": "",
+                    }
+                },
+                format="json",
+            )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["status"], "completed")
+        self.assertEqual(
+            result.json()["questionEvaluations"][0]["submittedAnswer"],
+            "Answer saved before the deadline",
+        )
+        self.assertEqual(eval_client.models.generate_content.call_count, 1)
+
+    def test_recording_upload_is_verified_and_attached_to_the_owned_session(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["startedAt"] = datetime.now(timezone.utc) - timedelta(seconds=10)
+        session_doc["expiresAt"] = session_doc["startedAt"] + timedelta(minutes=2)
+        public_id = "aihustle-lms/mock_interview_recording/student/session/segment-1"
+        signed_upload = {
+            "cloudName": "configured-cloud",
+            "apiKey": "public-api-key",
+            "timestamp": 123,
+            "publicId": public_id,
+            "overwrite": "false",
+            "type": "authenticated",
+            "resourceType": "video",
+            "signature": "signed-parameters",
+        }
+        with patch(
+            "student_api.mock_interview_views.create_signed_mock_interview_recording_upload",
+            return_value=signed_upload,
+        ) as create_signature:
+            signature_response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/signature",
+                {"segmentIndex": 1},
+                format="json",
+            )
+        self.assertEqual(signature_response.status_code, 200)
+        self.assertEqual(signature_response.json()["type"], "authenticated")
+        create_signature.assert_called_once_with(str(self.user_id), session_id, public_id=None)
+
+        with patch(
+            "student_api.mock_interview_views.get_media_metadata",
+            return_value={
+                "format": "webm",
+                "bytes": 1_000_000,
+                "duration": 2.0,
+            },
+        ) as inspect_media:
+            complete_response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+                {"publicId": public_id, "segmentIndex": 1},
+                format="json",
+            )
+        self.assertEqual(complete_response.status_code, 200)
+        inspect_media.assert_called_once_with(public_id, "video", delivery_type="authenticated")
+        self.assertEqual(len(session_doc["recordings"]), 2)
+
+        repeated = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/recording/complete",
+            {"publicId": public_id, "segmentIndex": 1},
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(repeated.json(), {"saved": True})
+        self.assertEqual(len(session_doc["recordings"]), 2)
+
+    def test_submit_requires_a_saved_interview_recording(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        self.sessions_store[ObjectId(session_id)]["recordings"] = []
+
+        response = self._request(
+            "post",
+            f"/api/mock-interviews/sessions/{session_id}/submit",
+            {"answers": {"q-1": "A valid answer", "q-2": ""}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("recording", response.json()["message"].lower())
+
+    def test_submit_does_not_start_a_second_concurrent_evaluation(self):
+        session = self._create_sample_session(count=2, language="en")
+        session_id = session["sessionId"]
+        session_doc = self.sessions_store[ObjectId(session_id)]
+        session_doc["status"] = "evaluating"
+        session_doc["evaluationStartedAt"] = datetime.now(timezone.utc)
+
+        with patch("student_api.mock_interview_views.genai.Client") as gemini_client:
+            response = self._request(
+                "post",
+                f"/api/mock-interviews/sessions/{session_id}/submit",
+                {"answers": {"q-1": "A valid answer", "q-2": ""}},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 409)
+        gemini_client.assert_not_called()
 
     def test_submit_validates_invalid_answers_and_preserves_answers_on_gemini_failure(self):
         from django.test import override_settings

@@ -558,6 +558,31 @@ def create_signed_video_delivery_url(public_id, file_format, version=None, *, at
     return url
 
 
+def create_signed_mock_interview_recording_upload(owner_id, session_id, public_id=None):
+    configure_cloudinary()
+    timestamp = int(time.time())
+    folder = _upload_folder("mock_interview_recording", owner_id, module_id=session_id)
+    public_id = public_id or f"{folder}/{uuid.uuid4().hex}"
+    if not public_id.startswith(f"{folder}/") or ".." in public_id.split("/"):
+        raise MediaValidationError("This interview recording upload cannot be signed.")
+    parameters = {
+        "overwrite": "false",
+        "public_id": public_id,
+        "timestamp": timestamp,
+        "type": "authenticated",
+    }
+    return {
+        "cloudName": settings.CLOUDINARY_CLOUD_NAME,
+        "apiKey": settings.CLOUDINARY_API_KEY,
+        "timestamp": timestamp,
+        "publicId": public_id,
+        "overwrite": "false",
+        "type": "authenticated",
+        "resourceType": "video",
+        "signature": api_sign_request(parameters, settings.CLOUDINARY_API_SECRET),
+    }
+
+
 def delete_media(public_id, resource_type):
     if (
         not isinstance(public_id, str)
@@ -580,17 +605,18 @@ def delete_media(public_id, resource_type):
     return result.get("result")
 
 
-def get_media_metadata(public_id, resource_type):
+def get_media_metadata(public_id, resource_type, delivery_type="upload"):
     if (
         not isinstance(public_id, str)
         or not public_id.startswith(f"{CLOUDINARY_FOLDER}/")
         or ".." in public_id.split("/")
         or resource_type not in {"image", "video", "raw"}
+        or delivery_type not in {"upload", "authenticated"}
     ):
         raise MediaValidationError("This Cloudinary asset cannot be inspected.")
     configure_cloudinary()
     try:
-        result = api.resource(public_id, resource_type=resource_type, type="upload")
+        result = api.resource(public_id, resource_type=resource_type, type=delivery_type)
     except CloudinaryError as exc:
         raise CloudinaryStorageError("Cloudinary media metadata could not be retrieved.") from exc
     secure_url = result.get("secure_url")
@@ -599,6 +625,7 @@ def get_media_metadata(public_id, resource_type):
         or not secure_url.startswith("https://")
         or result.get("public_id") != public_id
         or result.get("resource_type") != resource_type
+        or result.get("type") != delivery_type
     ):
         raise CloudinaryStorageError("Cloudinary returned incomplete media metadata.")
     return {

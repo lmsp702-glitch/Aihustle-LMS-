@@ -8,8 +8,11 @@ from student_api.mock_interview_views import (
     MockInterviewRecordingDeleteView,
     MockInterviewRecordingFileView,
     MockInterviewRecordingsView,
+    MockInterviewRecordingCompleteView,
+    MockInterviewRecordingSignatureView,
     MockInterviewResultsView,
     MockInterviewSessionDetailView,
+    MockInterviewSessionStartView,
     MockInterviewSessionSubmitView,
 )
 from student_api.views import (
@@ -145,6 +148,21 @@ urlpatterns = [
         "mock-interviews/sessions/<str:session_id>",
         MockInterviewSessionDetailView.as_view(),
         name="mock-interview-session-detail",
+    ),
+    path(
+        "mock-interviews/sessions/<str:session_id>/start",
+        MockInterviewSessionStartView.as_view(),
+        name="mock-interview-session-start",
+    ),
+    path(
+        "mock-interviews/sessions/<str:session_id>/recording/signature",
+        MockInterviewRecordingSignatureView.as_view(),
+        name="mock-interview-recording-signature",
+    ),
+    path(
+        "mock-interviews/sessions/<str:session_id>/recording/complete",
+        MockInterviewRecordingCompleteView.as_view(),
+        name="mock-interview-recording-complete",
     ),
     path(
         "mock-interviews/sessions",

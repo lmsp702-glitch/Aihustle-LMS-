@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -22,8 +22,10 @@ from core.cloudinary_storage import (
     CloudinaryConfigurationError,
     CloudinaryStorageError,
     MediaValidationError,
+    create_signed_mock_interview_recording_upload,
     create_signed_video_delivery_url,
     delete_media,
+    get_media_metadata,
     upload_media,
 )
 from core.mongodb import collection
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 DURATION_QUESTION_COUNTS = {
     "2": 2,
+    "5": 4,
     "10": 6,
     "15": 10,
     "20": 13,
@@ -373,6 +376,23 @@ def _format_iso_timestamp(value):
     return None
 
 
+def _session_expiration(session_doc):
+    expires_at = session_doc.get("expiresAt")
+    if not isinstance(expires_at, datetime):
+        return None
+    return expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at
+
+
+def _session_is_expired(session_doc, now=None):
+    expires_at = _session_expiration(session_doc)
+    if expires_at is None or session_doc.get("status") == "completed":
+        return False
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now >= expires_at
+
+
 def _sanitize_submitted_answers_dict(raw_answers):
     if not isinstance(raw_answers, dict):
         return {}
@@ -384,7 +404,7 @@ def _sanitize_submitted_answers_dict(raw_answers):
 
 
 def _session_duration_seconds(session_doc, now=None):
-    started_at = session_doc.get("createdAt")
+    started_at = session_doc.get("startedAt") or session_doc.get("createdAt")
     if not isinstance(started_at, datetime):
         return None
     if started_at.tzinfo is None:
@@ -398,9 +418,19 @@ def _session_duration_seconds(session_doc, now=None):
 
 def _public_session_payload(session_doc):
     evaluation = session_doc.get("evaluation")
+    status_value = session_doc.get("status", "ready")
+    server_now = datetime.now(timezone.utc)
+    is_expired = _session_is_expired(session_doc, server_now)
+    if status_value in {"ready", "in_progress"} and is_expired:
+        status_value = "expired"
+    recordings = session_doc.get("recordings", [])
     return {
         "sessionId": str(session_doc["_id"]),
-        "status": session_doc.get("status", "ready"),
+        "status": status_value,
+        "startedAt": _format_iso_timestamp(session_doc.get("startedAt")),
+        "expiresAt": _format_iso_timestamp(session_doc.get("expiresAt")),
+        "serverNow": _format_iso_timestamp(server_now),
+        "isExpired": is_expired,
         "completedAt": _format_iso_timestamp(session_doc.get("completedAt")),
         "questionCount": session_doc["questionCount"],
         "language": session_doc["language"],
@@ -418,6 +448,17 @@ def _public_session_payload(session_doc):
         "questions": session_doc.get("questions", []),
         "submittedAnswers": _sanitize_submitted_answers_dict(session_doc.get("submittedAnswers")),
         "draftAnswers": _sanitize_submitted_answers_dict(session_doc.get("draftAnswers")),
+        "recordingCount": len(recordings) if isinstance(recordings, list) else 0,
+        "recordedSegmentIndexes": [
+            item["segmentIndex"]
+            for item in recordings
+            if isinstance(item, dict) and isinstance(item.get("segmentIndex"), int)
+        ] if isinstance(recordings, list) else [],
+        "recordingDurationSeconds": round(sum(
+            item.get("duration", 0)
+            for item in recordings
+            if isinstance(item, dict) and isinstance(item.get("duration"), (int, float))
+        ), 2) if isinstance(recordings, list) else 0,
         "hasEvaluation": isinstance(evaluation, dict),
     }
 
@@ -456,6 +497,15 @@ class MockInterviewAnswerSerializer(serializers.Serializer):
     answer = serializers.CharField(max_length=10000, allow_blank=True, trim_whitespace=False)
 
 
+class MockInterviewRecordingSignatureSerializer(serializers.Serializer):
+    segmentIndex = serializers.IntegerField(min_value=0, max_value=100)
+
+
+class MockInterviewRecordingCompleteSerializer(serializers.Serializer):
+    publicId = serializers.CharField(min_length=1, max_length=500)
+    segmentIndex = serializers.IntegerField(min_value=0, max_value=100)
+
+
 class MockInterviewSubmissionSerializer(serializers.Serializer):
     answers = serializers.JSONField()
     language = serializers.ChoiceField(choices=LANGUAGES, required=False)
@@ -492,7 +542,7 @@ class MockInterviewSubmissionSerializer(serializers.Serializer):
             qid: normalized.get(qid, "")
             for qid in self.context.get("question_ids", [])
         }
-        if not any(ordered_answers.values()):
+        if not any(answer.strip() for answer in ordered_answers.values()) and not self.context.get("allow_empty"):
             raise serializers.ValidationError(
                 "Please answer at least one interview question before completing the interview."
             )
@@ -852,6 +902,236 @@ class MockInterviewSessionDetailView(StudentAPIView):
         return Response(_public_session_payload(session_doc), status=status.HTTP_200_OK)
 
 
+class MockInterviewSessionStartView(StudentAPIView):
+    def post(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+
+        if session_doc.get("status") == "completed":
+            return Response(
+                {"message": "This mock interview has already been completed."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if session_doc.get("startedAt") and session_doc.get("expiresAt"):
+            return Response(_public_session_payload(session_doc), status=status.HTTP_200_OK)
+        if session_doc.get("status") != "ready":
+            return Response(
+                {"message": "This interview cannot be started because its timing information is unavailable."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        duration = session_doc.get("duration")
+        if duration not in DURATION_QUESTION_COUNTS:
+            return Response(
+                {"message": "The configured interview duration is unavailable for this session."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        started_at = datetime.now(timezone.utc)
+        expires_at = started_at + timedelta(minutes=int(duration))
+        sessions_collection = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION)
+        try:
+            sessions_collection.update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": "ready",
+                },
+                {
+                    "$set": {
+                        "status": "in_progress",
+                        "startedAt": started_at,
+                        "expiresAt": expires_at,
+                        "updatedAt": started_at,
+                    }
+                },
+            )
+            latest_doc, latest_error = _load_owned_session(request, session_id)
+        except PyMongoError:
+            logger.exception("Could not start mock interview session.")
+            return Response(
+                {"message": "The interview could not be started right now. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        if latest_error is not None:
+            return latest_error
+        if not latest_doc.get("startedAt") or not latest_doc.get("expiresAt"):
+            return Response(
+                {"message": "The interview timing could not be saved. Please try again."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(_public_session_payload(latest_doc), status=status.HTTP_200_OK)
+
+
+class MockInterviewRecordingSignatureView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+        if not session_doc.get("startedAt") or session_doc.get("status") == "completed":
+            return Response(
+                {"message": "A recording cannot be uploaded for this interview session."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        serializer = MockInterviewRecordingSignatureSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        segment_index = serializer.validated_data["segmentIndex"]
+        recordings = session_doc.get("recordings") or []
+        if any(item.get("segmentIndex") == segment_index for item in recordings if isinstance(item, dict)):
+            return Response({"alreadyUploaded": True}, status=status.HTTP_200_OK)
+        current_pending = session_doc.get("pendingRecording") or {}
+        if current_pending and current_pending.get("segmentIndex") != segment_index:
+            return Response(
+                {"message": "Another recording segment upload must finish before starting a new one."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            upload = create_signed_mock_interview_recording_upload(
+                str(request.user.id),
+                str(session_doc["_id"]),
+                public_id=current_pending.get("publicId"),
+            )
+        except MediaValidationError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except (CloudinaryConfigurationError, CloudinaryStorageError) as exc:
+            logger.warning("Could not sign mock interview recording upload: %s", exc)
+            return Response(
+                {"message": "Interview recording storage is not configured correctly."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        pending = {
+            "publicId": upload["publicId"],
+            "segmentIndex": segment_index,
+            "createdAt": current_pending.get("createdAt") or datetime.now(timezone.utc),
+        }
+        try:
+            collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": {"$ne": "completed"},
+                },
+                {"$set": {"pendingRecording": pending, "updatedAt": pending["createdAt"]}},
+            )
+        except PyMongoError:
+            logger.exception("Could not persist pending mock interview recording upload.")
+            return Response(
+                {"message": "The recording upload could not be prepared. Please retry."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response(upload, status=status.HTTP_200_OK)
+
+
+class MockInterviewRecordingCompleteView(StudentAPIView):
+    parser_classes = [JSONParser]
+
+    def post(self, request, session_id):
+        session_doc, error_response = _load_owned_session(request, session_id)
+        if error_response is not None:
+            return error_response
+
+        serializer = MockInterviewRecordingCompleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        public_id = serializer.validated_data["publicId"]
+        segment_index = serializer.validated_data["segmentIndex"]
+        recordings = session_doc.get("recordings") or []
+        if any(
+            item.get("publicId") == public_id and item.get("segmentIndex") == segment_index
+            for item in recordings
+            if isinstance(item, dict)
+        ):
+            return Response({"saved": True}, status=status.HTTP_200_OK)
+
+        pending = session_doc.get("pendingRecording") or {}
+        if pending.get("publicId") != public_id or pending.get("segmentIndex") != segment_index:
+            return Response(
+                {"message": "This recording upload was not prepared for the interview session."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            metadata = get_media_metadata(public_id, "video", delivery_type="authenticated")
+        except MediaValidationError as exc:
+            return Response({"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except (CloudinaryConfigurationError, CloudinaryStorageError) as exc:
+            logger.warning("Could not verify mock interview recording upload: %s", exc)
+            return Response(
+                {"message": "The recording upload is not available yet. Please retry verification."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        duration = metadata.get("duration")
+        size = metadata.get("bytes")
+        if (
+            not isinstance(duration, (int, float))
+            or duration <= 0
+            or not isinstance(size, int)
+            or size <= 0
+            or size > 2 * 1024 * 1024 * 1024
+            or metadata.get("format") not in {"webm", "mp4", "mov", "ogv"}
+        ):
+            return Response(
+                {"message": "The uploaded recording has invalid media metadata."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        started_at = session_doc.get("startedAt")
+        if not isinstance(started_at, datetime):
+            return Response(
+                {"message": "Interview recording timing information is unavailable."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        configured_duration = int(session_doc.get("duration", 0)) * 60
+        elapsed = (datetime.now(timezone.utc) - started_at).total_seconds()
+        total_duration = sum(
+            item.get("duration", 0)
+            for item in recordings
+            if isinstance(item, dict) and isinstance(item.get("duration"), (int, float))
+        ) + duration
+        if duration > configured_duration + 2 or total_duration > min(configured_duration, elapsed + 5) + 2:
+            return Response(
+                {"message": "The recording duration exceeds the server-authorized interview time."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        saved_recording = {
+            "publicId": public_id,
+            "segmentIndex": segment_index,
+            "format": metadata["format"],
+            "bytes": size,
+            "duration": round(float(duration), 2),
+            "uploadedAt": datetime.now(timezone.utc),
+        }
+        recordings.append(saved_recording)
+        try:
+            collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                {
+                    "_id": session_doc["_id"],
+                    "studentId": str(request.user.id),
+                    "status": {"$ne": "completed"},
+                },
+                {
+                    "$set": {
+                        "recordings": recordings,
+                        "pendingRecording": None,
+                        "updatedAt": saved_recording["uploadedAt"],
+                    }
+                },
+            )
+        except PyMongoError:
+            logger.exception("Could not save verified mock interview recording metadata.")
+            return Response(
+                {"message": "The recording was uploaded but could not be linked to the interview. Please retry."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"saved": True}, status=status.HTTP_200_OK)
+
+
 class MockInterviewAnswerView(StudentAPIView):
     parser_classes = [JSONParser]
 
@@ -864,6 +1144,18 @@ class MockInterviewAnswerView(StudentAPIView):
                 {"message": "Answers cannot be changed after the interview is completed."},
                 status=status.HTTP_409_CONFLICT,
             )
+        now = datetime.now(timezone.utc)
+        expires_at = _session_expiration(session_doc)
+        if expires_at is None:
+            return Response(
+                {"message": "The interview has not been started."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if now >= expires_at:
+            return Response(
+                {"message": "Interview time is over. Your interview has ended.", "expired": True},
+                status=status.HTTP_410_GONE,
+            )
 
         serializer = MockInterviewAnswerSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -874,13 +1166,13 @@ class MockInterviewAnswerView(StudentAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        now = datetime.now(timezone.utc)
         try:
             result = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
                 {
                     "_id": session_doc["_id"],
                     "studentId": str(request.user.id),
-                    "status": {"$ne": "completed"},
+                    "status": session_doc.get("status", "ready"),
+                    "expiresAt": {"$gt": now},
                 },
                 {
                     "$set": {
@@ -928,9 +1220,50 @@ class MockInterviewSessionSubmitView(StudentAPIView):
 
         questions = session_doc.get("questions") or []
         question_ids = [item.get("id") for item in questions if isinstance(item, dict) and item.get("id")]
+        now = datetime.now(timezone.utc)
+        expires_at = _session_expiration(session_doc)
+        if expires_at is None:
+            return Response(
+                {"message": "The interview has not been started."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        expired = now >= expires_at
+        if session_doc.get("status") == "evaluating":
+            evaluation_started_at = session_doc.get("evaluationStartedAt")
+            if isinstance(evaluation_started_at, datetime):
+                if evaluation_started_at.tzinfo is None:
+                    evaluation_started_at = evaluation_started_at.replace(tzinfo=timezone.utc)
+                if (now - evaluation_started_at).total_seconds() < 300:
+                    return Response(
+                        {"message": "Interview evaluation is already in progress. Please wait."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+            try:
+                collection(MOCK_INTERVIEW_SESSIONS_COLLECTION).update_one(
+                    {
+                        "_id": session_doc["_id"],
+                        "studentId": str(request.user.id),
+                        "status": "evaluating",
+                    },
+                    {"$set": {"status": "evaluation_failed", "updatedAt": now}},
+                )
+                session_doc, error_response = _load_owned_session(request, session_id)
+            except PyMongoError:
+                logger.exception("Could not recover a stalled mock interview evaluation.")
+                return Response(
+                    {"message": "Interview evaluation could not be resumed right now. Please try again."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if error_response is not None:
+                return error_response
+        if not session_doc.get("recordings"):
+            return Response(
+                {"message": "The interview recording is not uploaded yet. Retry the upload before submitting."},
+                status=status.HTTP_409_CONFLICT,
+            )
         serializer = MockInterviewSubmissionSerializer(
             data=request.data,
-            context={"question_ids": question_ids},
+            context={"question_ids": question_ids, "allow_empty": expired},
         )
         if not serializer.is_valid():
             first_error = "Please provide valid answers for your mock interview."
@@ -946,21 +1279,40 @@ class MockInterviewSessionSubmitView(StudentAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         submitted_answers = serializer.validated_data["answers"]
+        if expired:
+            prior_submission_at = session_doc.get("answersSubmittedAt")
+            if isinstance(prior_submission_at, datetime) and prior_submission_at.tzinfo is None:
+                prior_submission_at = prior_submission_at.replace(tzinfo=timezone.utc)
+            use_frozen_submission = bool(session_doc.get("answersFrozenAt")) or (
+                isinstance(prior_submission_at, datetime) and prior_submission_at <= expires_at
+            )
+            saved_source = (
+                session_doc.get("submittedAnswers")
+                if use_frozen_submission
+                else session_doc.get("draftAnswers")
+            )
+            saved_answers = _sanitize_submitted_answers_dict(saved_source)
+            submitted_answers = {
+                question_id: saved_answers.get(question_id, "")
+                for question_id in question_ids
+            }
         evaluation_language = serializer.validated_data.get("language") or session_doc.get("language", "en")
 
-        now = datetime.now(timezone.utc)
         sessions_collection = collection(MOCK_INTERVIEW_SESSIONS_COLLECTION)
         try:
             save_answers_result = sessions_collection.update_one(
                 {
                     "_id": session_doc["_id"],
                     "studentId": str(request.user.id),
-                    "status": {"$ne": "completed"},
+                    "status": session_doc.get("status", "ready"),
                 },
                 {
                     "$set": {
                         "submittedAnswers": submitted_answers,
                         "answersSubmittedAt": now,
+                        **({"answersFrozenAt": now} if expired else {}),
+                        "status": "evaluating",
+                        "evaluationStartedAt": now,
                         "updatedAt": now,
                     }
                 },
@@ -986,11 +1338,19 @@ class MockInterviewSessionSubmitView(StudentAPIView):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
+            return Response(
+                {"message": "Interview evaluation is already in progress. Please wait."},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         if not settings.GEMINI_API_KEY:
             try:
                 sessions_collection.update_one(
-                    {"_id": session_doc["_id"], "studentId": str(request.user.id)},
+                    {
+                        "_id": session_doc["_id"],
+                        "studentId": str(request.user.id),
+                        "status": "evaluating",
+                    },
                     {"$set": {"status": "evaluation_failed", "updatedAt": datetime.now(timezone.utc)}},
                 )
             except PyMongoError:
@@ -1020,7 +1380,7 @@ class MockInterviewSessionSubmitView(StudentAPIView):
                     {
                         "_id": session_doc["_id"],
                         "studentId": str(request.user.id),
-                        "status": {"$ne": "completed"},
+                        "status": "evaluating",
                     },
                     {"$set": {"status": "evaluation_failed", "updatedAt": datetime.now(timezone.utc)}},
                 )
@@ -1042,12 +1402,23 @@ class MockInterviewSessionSubmitView(StudentAPIView):
                 {
                     "_id": session_doc["_id"],
                     "studentId": str(request.user.id),
-                    "status": {"$ne": "completed"},
+                    "status": "evaluating",
                 },
                 {"$set": completed_updates},
             )
         except PyMongoError:
             logger.exception("Could not persist mock interview evaluation.")
+            try:
+                sessions_collection.update_one(
+                    {
+                        "_id": session_doc["_id"],
+                        "studentId": str(request.user.id),
+                        "status": "evaluating",
+                    },
+                    {"$set": {"status": "evaluation_failed", "updatedAt": datetime.now(timezone.utc)}},
+                )
+            except PyMongoError:
+                logger.warning("Could not release the mock interview evaluation claim.")
             return Response(
                 {"message": "Your answers are saved, but the evaluation results could not be saved. Please try again."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,

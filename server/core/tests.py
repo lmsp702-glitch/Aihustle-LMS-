@@ -529,6 +529,7 @@ class CloudinaryStorageTests(SimpleTestCase):
             "secure_url": "https://res.cloudinary.com/test-cloud/image/upload/thumbnail.png",
             "public_id": "aihustle-lms/course-thumbnail/thumbnail",
             "resource_type": "image",
+            "type": "upload",
             "format": "png",
             "bytes": 20,
             "width": 100,
